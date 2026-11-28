@@ -62,12 +62,15 @@ pub struct Insn {
     pub c: u8,
     pub aux: u32,
     word: u32,
+    // a target set by the lifter, for a jump threaded past one that only jumps on (it may be
+    // further than the instruction's own field reaches)
+    pub jump: Option<usize>,
 }
 
 impl Insn {
     // (for rewriting code: an instruction from its fields, pc 0)
     pub fn from_parts(op: Op, a: u8, b: u8, c: u8, aux: u32, word: u32) -> Insn {
-        Insn { pc: 0, op, a, b, c, aux, word }
+        Insn { pc: 0, op, a, b, c, aux, word, jump: None }
     }
 
     pub fn d(&self) -> i32 {
@@ -85,6 +88,9 @@ impl Insn {
     // where a jump lands, for every instruction that has one
     pub fn target(&self) -> Option<usize> {
         use Op::*;
+        if self.jump.is_some() {
+            return self.jump;
+        }
         let offset = match self.op {
             JUMP | JUMPBACK | JUMPIF | JUMPIFNOT | JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ
             | JUMPIFNOTLE | JUMPIFNOTLT | FORNPREP | FORNLOOP | FORGLOOP | FORGPREP | FORGPREP_INEXT
@@ -194,7 +200,7 @@ impl Proto {
         let word = self.code[pc];
         let op = Op::from_byte(word as u8).expect("opcodes are checked when reading");
         let aux = if op.has_aux() { self.code.get(pc + 1).copied().unwrap_or(0) } else { 0 };
-        Insn { pc, op, a: (word >> 8) as u8, b: (word >> 16) as u8, c: (word >> 24) as u8, aux, word }
+        Insn { pc, op, a: (word >> 8) as u8, b: (word >> 16) as u8, c: (word >> 24) as u8, aux, word, jump: None }
     }
 
     pub fn insns(&self) -> Vec<Insn> {

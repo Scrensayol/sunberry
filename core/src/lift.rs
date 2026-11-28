@@ -109,6 +109,9 @@ struct Lifter<'a> {
     live: Vec<Regs>,
     live_in: Vec<Regs>,
     insns: Vec<Insn>,
+    // for each instruction, the backward jumps (JUMPBACK, JUMP, JUMPX) that land on it, in order:
+    // looking for a loop's back-edge by scanning the region was quadratic in a long function
+    jumps_back_to: Vec<Vec<usize>>,
     // pc -> instruction index (usize::MAX on AUX words); code.len() maps to insns.len()
     index_of: Vec<usize>,
     // registers each enclosing branch writes that are read after it joins: writes to them
@@ -311,6 +314,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         live: Vec::new(),
         live_in: Vec::new(),
         insns: Vec::new(),
+        jumps_back_to: Vec::new(),
         index_of: Vec::new(),
         joins: Vec::new(),
         loop_captures: Vec::new(),
@@ -347,6 +351,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     }
     index_of[proto.code.len()] = insns.len();
     drop_junk(&mut insns, &index_of);
+    thread_long_jumps(&mut insns, &index_of);
     // (nothing to drop: the retry would only fail the same way)
     if drop_idle && !drop_idle_code(&mut insns, &index_of) {
         return Err(Error::Unsupported { proto: proto_id, pc: 0, what: "no idle code".into() });
@@ -354,6 +359,18 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     let liveness = liveness::analyze(&insns, &index_of);
     lifter.live = liveness.live_after;
     lifter.live_in = liveness.live_in;
+    let mut jumps_back_to = vec![Vec::new(); insns.len()];
+    for (b, i) in insns.iter().enumerate() {
+        if matches!(i.op, Op::JUMPBACK | Op::JUMP | Op::JUMPX)
+            && let Some(t) = i.target()
+            && i.pc >= t
+            && let Some(&h) = index_of.get(t)
+            && h < insns.len()
+        {
+            jumps_back_to[h].push(b);
+        }
+    }
+    lifter.jumps_back_to = jumps_back_to;
     lifter.insns = insns;
     lifter.index_of = index_of;
     // (retries that multiply with each nested `if` can take minutes on junk the compiler never
@@ -524,6 +541,51 @@ fn pin(body: Vec<Stmt>, assigned: &[bool], by_ref: &[bool], powered: &[bool], co
         }
     }
     out
+}
+
+// Luau's long jumps: a conditional jump that can't reach its target (32767 instructions away at
+// most) goes to a JUMPX the compiler put next to it instead, behind a JUMP over it, and the JUMPX
+// goes the rest of the way. A jump landing on a JUMPX goes where that goes; then a JUMPX nothing
+// reaches any more, and the JUMP over it, are nothing. (Only through a JUMPX: the compiler writes
+// one for nothing else, so this never touches other code)
+fn thread_long_jumps(insns: &mut [Insn], index_of: &[usize]) {
+    if !insns.iter().any(|i| i.op == Op::JUMPX) {
+        return;
+    }
+    let n = insns.len();
+    let at = |pc: usize| index_of.get(pc).copied().filter(|&i| i < n);
+    for k in 0..insns.len() {
+        let threadable = matches!(
+            insns[k].op,
+            Op::JUMP | Op::JUMPBACK | Op::JUMPIF | Op::JUMPIFNOT | Op::JUMPIFEQ | Op::JUMPIFLE | Op::JUMPIFLT | Op::JUMPIFNOTEQ | Op::JUMPIFNOTLE | Op::JUMPIFNOTLT | Op::JUMPXEQKNIL | Op::JUMPXEQKB | Op::JUMPXEQKN | Op::JUMPXEQKS
+        );
+        let Some(mut target) = insns[k].target().filter(|_| threadable) else { continue };
+        let mut moved = false;
+        for _ in 0..4 {
+            match at(target).map(|j| insns[j]) {
+                Some(j) if j.op == Op::JUMPX && j.target().is_some_and(|t| t != target) => {
+                    target = j.target().unwrap();
+                    moved = true;
+                }
+                _ => break,
+            }
+        }
+        if moved {
+            insns[k].jump = Some(target);
+        }
+    }
+    let mut reached = vec![false; insns.len()];
+    for i in insns.iter() {
+        if let Some(j) = i.target().and_then(at) {
+            reached[j] = true;
+        }
+    }
+    for k in 0..insns.len().saturating_sub(1) {
+        if insns[k].op == Op::JUMP && insns[k + 1].op == Op::JUMPX && !reached[k + 1] && insns[k].target().and_then(at) == Some(k + 2) {
+            insns[k].op = Op::NOP;
+            insns[k + 1].op = Op::NOP;
+        }
+    }
 }
 
 // Luau allows 200 locals in scope at once. The source kept that by scoping them in blocks,
@@ -2937,11 +2999,7 @@ impl Lifter<'_> {
 impl Lifter<'_> {
     // a backward jump to here from inside the region: a while or repeat loop starts here
     fn back_edge(&self, head: usize, end: usize) -> Option<usize> {
-        let pc = self.insns[head].pc;
-        (head..end).rev().find(|&b| {
-            let i = self.insns[b];
-            matches!(i.op, Op::JUMPBACK | Op::JUMP | Op::JUMPX) && i.target() == Some(pc) && i.pc >= pc
-        })
+        self.jumps_back_to.get(head)?.iter().rev().copied().find(|&b| b >= head && b < end)
     }
 
     // Lifts a loop's body. Registers it writes that the next iteration or the code after the

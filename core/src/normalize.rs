@@ -677,6 +677,14 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
     // a constant loaded into a scratch register just for arithmetic with it: the K form
     // (worked out once: folding a pair only drops a load and the one read of it)
     let mut live: Option<Vec<crate::liveness::Regs>> = None;
+    // which instructions something jumps to (the loop only drops loads, which jump nowhere, so
+    // this holds throughout; scanning every instruction per candidate was quadratic)
+    let mut targeted = vec![false; ns.len()];
+    for n in ns.iter().filter(|n| !n.gone) {
+        if let Some(t) = n.target.filter(|&t| t < ns.len()) {
+            targeted[t] = true;
+        }
+    }
     for k in 0..ns.len() {
         if ns[k].gone || !matches!(ns[k].op, Op::LOADK | Op::LOADN) {
             continue;
@@ -707,7 +715,7 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
         // (the scratch register isn't read again before it's loaded anew, and nothing jumps
         // between the two)
         let live = live.get_or_insert_with(|| live_after(ns));
-        if (u.a != s && live[j].has(s)) || ns.iter().any(|n| !n.gone && n.target == Some(j)) {
+        if (u.a != s && live[j].has(s)) || targeted[j] {
             continue;
         }
         ns[j].op = op;
