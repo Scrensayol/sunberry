@@ -362,8 +362,14 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.block(0, lifter.insns.len(), &[proto.code.len()])?;
     lifter.flush()?;
     let raw = lifter.body.clone();
+    let too_many = lifter.unsupported("more than 200 locals in scope at once");
     let body = pin_constants(lifter.body, &lifter.ever_by_ref);
     let body = limit_locals(body, proto.num_params as usize);
+    // what scoping can't bring under the limit (locals that each outlive their block, in rewritten
+    // code) would come out as source that doesn't compile
+    if most_locals(&body, proto.num_params as usize) > 200 {
+        return Err(too_many);
+    }
     Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, param_types: proto.param_types(chunk.types_version, &chunk.userdata_types) }, raw, extra: lifter.extra })
 }
 
@@ -544,6 +550,26 @@ fn limit_locals(body: Vec<Stmt>, outer: usize) -> Vec<Stmt> {
         running += declares(stmt).len();
     }
     body
+}
+
+// the most locals in scope at once in `body`, counting a for loop's own registers the way
+// limit_locals does
+fn most_locals(body: &[Stmt], outer: usize) -> usize {
+    let mut running = outer;
+    let mut most = outer;
+    for stmt in body {
+        let held = match stmt {
+            Stmt::NumericFor { .. } => 4,
+            Stmt::GenericFor { vars, .. } => 3 + vars.len(),
+            _ => 0,
+        };
+        for nested in stmt.bodies() {
+            most = most.max(most_locals(nested, running + held));
+        }
+        running += declares(stmt).len();
+        most = most.max(running);
+    }
+    most
 }
 
 // wraps runs of statements whose locals are done with by the run's end in `do ... end`
