@@ -114,6 +114,11 @@ struct Lifter<'a> {
     // registers each enclosing branch writes that are read after it joins: writes to them
     // assign the variable declared before the `if`
     joins: Vec<Vec<u8>>,
+    // registers each enclosing loop's body captures (by value or by reference): a write to one in
+    // the loop is a new local, not an assignment to a variable from before the capture, since a
+    // closure made later in the body would see the next iteration's write. (One carried around
+    // the loop is a join instead, and one still captured by reference is assigned)
+    loop_captures: Vec<Vec<u8>>,
     loops: Vec<LoopCtx>,
     // how many value regions deep lifting is, and the literals pinned inside them so far:
     // their locals are declared ahead of the outermost region, which stays an expression
@@ -308,6 +313,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         insns: Vec::new(),
         index_of: Vec::new(),
         joins: Vec::new(),
+        loop_captures: Vec::new(),
         loops: Vec::new(),
         regions: 0,
         hoisted: Vec::new(),
@@ -779,6 +785,15 @@ impl Lifter<'_> {
             return Some(l);
         }
         if self.by_value[l as usize] || self.starts_local(reg) {
+            return None;
+        }
+        if !self.by_ref[l as usize] && self.loop_captures.iter().any(|v| v.contains(&reg)) {
+            return None;
+        }
+        // a local a closure captured by reference, since closed: the closure keeps its own copy,
+        // so the source can't assign this variable again (the closure would see it), whatever
+        // the debug info says
+        if self.ever_by_ref[l as usize] && !self.by_ref[l as usize] {
             return None;
         }
         let continues = self.proto.locals.iter().any(|v| v.register == reg && v.start_pc <= self.pc && self.pc < v.end_pc);
@@ -2947,7 +2962,11 @@ impl Lifter<'_> {
                 self.insns.get(k + 1).is_some_and(|n| n.op == Op::RETURN || matches!(n.op, Op::JUMP | Op::JUMPX) && n.target().is_some_and(|t| t >= self.pc_at(exit)))
             };
             let closed = (start..back).any(|k| self.insns[k].op == Op::CLOSEUPVALS && self.insns[k].a <= r && !leaves(k));
-            if captured && closed {
+            // and one captured by value: the closure keeps the value it had then, where a variable
+            // around the loop would show it every later iteration's value. The compiler captures
+            // by value only a local that's never written again, so only rewritten code gets here
+            let by_value = (start..back).any(|k| self.insns[k].op == Op::CAPTURE && self.insns[k].a == 0 && self.insns[k].b == r);
+            if captured && closed || by_value {
                 return Err(self.unsupported("a variable around a loop that each iteration captures anew"));
             }
         }
@@ -2956,6 +2975,8 @@ impl Lifter<'_> {
             self.join_variable(r, live)?;
         }
         self.joins.push(joined);
+        let captures = (start..back).filter(|&k| self.insns[k].op == Op::CAPTURE && self.insns[k].a <= 1).map(|k| self.insns[k].b).collect();
+        self.loop_captures.push(captures);
         let (far_pcs, flag) = match far {
             Some((pcs, _, flag)) => (pcs.clone(), Some(*flag)),
             None => (Vec::new(), None),
@@ -2983,6 +3004,7 @@ impl Lifter<'_> {
         });
         let ctx = self.loops.pop().unwrap();
         self.joins.pop();
+        self.loop_captures.pop();
         let body = body?;
         self.slots = before;
         Ok((body, ctx.continued, split))
