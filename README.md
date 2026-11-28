@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/sunberry.svg" alt="" width="128"></p>
+
 # Sunberry
 
 A fast Luau decompiler built for Linux on ARM64: Raspberry Pis, ARM single-board computers and ARM servers. It ships as one static binary with nothing to install, and `sunberry serve` turns a Pi on your network into a decompile server your executor can call. Forked from [shiny](https://github.com/ActualMasterOogway/shiny), which is forked from [medal](https://github.com/shrimp-nz/medal).
