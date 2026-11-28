@@ -121,6 +121,10 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) 
         name_called_closures(&mut function.body, &mut function.names);
         tidy(&mut function.body);
     }
+    // inlined closures nested a few deep would print as hundreds of megabytes of source
+    if names::printed_statements(&functions, chunk.main) > 1_000_000 {
+        return Err(Error::Unsupported { proto: chunk.main, pc: 0, what: "inlined closures that would print as more than a million statements".into() });
+    }
     let protos = chunk.protos.iter().map(|p| p.debug_name.clone()).collect::<Vec<_>>();
     names::infer(&mut functions, &protos, chunk.main, script);
     Ok(print::print_chunk(&functions, chunk.main, roblox))

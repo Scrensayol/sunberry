@@ -248,13 +248,18 @@ fn getter_locals(body: &[Stmt], names: &mut [Name], upvalues: &[Name]) {
 
 // each function's upvalues by name, following captures down from the main chunk
 fn upvalue_names(functions: &[Function], main: usize) -> Vec<Vec<Name>> {
-    fn walk(functions: &[Function], id: usize, up: Vec<Name>, depth: usize, out: &mut Vec<Vec<Name>>) {
+    // (`walked`: the shallowest depth each function was walked from. A function's names come from
+    // its first walk, and so do its children's, so walking it again from as deep or deeper
+    // changes nothing; without that, a closure inlined into many places is walked once per path
+    // to it, which is exponential in the nesting)
+    fn walk(functions: &[Function], id: usize, up: Vec<Name>, depth: usize, out: &mut Vec<Vec<Name>>, walked: &mut Vec<Option<usize>>) {
         if out[id].is_empty() {
             out[id] = up.clone();
         }
-        if depth > 64 {
+        if depth > 64 || walked[id].is_some_and(|d| d <= depth) {
             return;
         }
+        walked[id] = Some(depth);
         let function = &functions[id];
         let mut found = Vec::new();
         visit(&function.body, &mut |e| {
@@ -282,11 +287,12 @@ fn upvalue_names(functions: &[Function], main: usize) -> Vec<Vec<Name>> {
                     crate::ast::Capture::Upvalue(u) => up.get(*u as usize).cloned().flatten(),
                 })
                 .collect::<Vec<_>>();
-            walk(functions, c.proto, child, depth + 1, out);
+            walk(functions, c.proto, child, depth + 1, out, walked);
         }
     }
     let mut out = vec![Vec::new(); functions.len()];
-    walk(functions, main, Vec::new(), 0, &mut out);
+    let mut walked = vec![None; functions.len()];
+    walk(functions, main, Vec::new(), 0, &mut out, &mut walked);
     out
 }
 
@@ -493,7 +499,19 @@ fn call_site_names(functions: &[Function], main: usize) -> HashMap<(usize, usize
         }
         local_closures(body, out);
     }
-    fn walk(functions: &[Function], id: usize, up: &[Option<usize>], depth: usize, out: &mut HashMap<(usize, usize), Name>) {
+    // (`seen`: a function walked again with the same upvalues finds the same call sites, and a
+    // closure inlined into many places would otherwise be walked once per path to it)
+    fn walk(
+        functions: &[Function],
+        id: usize,
+        up: &[Option<usize>],
+        depth: usize,
+        out: &mut HashMap<(usize, usize), Name>,
+        seen: &mut std::collections::HashSet<(usize, Vec<Option<usize>>)>,
+    ) {
+        if !seen.insert((id, up.to_vec())) {
+            return;
+        }
         let function = &functions[id];
         let mut locals = HashMap::new();
         let mut assigned = HashMap::new();
@@ -533,11 +551,11 @@ fn call_site_names(functions: &[Function], main: usize) -> HashMap<(usize, usize
                     crate::ast::Capture::Upvalue(u) => up.get(*u as usize).copied().flatten(),
                 })
                 .collect::<Vec<_>>();
-            walk(functions, c.proto, &child, depth + 1, out);
+            walk(functions, c.proto, &child, depth + 1, out, seen);
         }
     }
     let mut out = HashMap::new();
-    walk(functions, main, &[], 0, &mut out);
+    walk(functions, main, &[], 0, &mut out, &mut std::collections::HashSet::new());
     out
 }
 
@@ -737,4 +755,47 @@ fn event_handlers(body: &[Stmt], functions: &mut HashMap<u32, usize>, params: &m
             event_handlers(nested, functions, params);
         }
     }
+}
+
+// How many statements printing the chunk writes: a function's body is written once for every
+// closure expression that makes it, since source can't share one body between two `function`s.
+// Where the compiler inlined a function that makes closures into several places, a few levels
+// deep, that doubles with each level: twenty levels is ninety megabytes of source
+pub(crate) fn printed_statements(functions: &[Function], main: usize) -> u64 {
+    fn statements(body: &[Stmt]) -> u64 {
+        body.iter().map(|s| 1 + s.bodies().into_iter().map(|b| statements(b)).sum::<u64>()).sum()
+    }
+    fn sites(body: &[Stmt], out: &mut Vec<usize>) {
+        visit(body, &mut |e| {
+            if let Expr::Closure(c) = e {
+                out.push(c.proto);
+            }
+        });
+        fn local(body: &[Stmt], out: &mut Vec<usize>) {
+            for stmt in body {
+                if let Stmt::LocalFunction { closure, .. } = stmt {
+                    out.push(closure.proto);
+                }
+                for nested in stmt.bodies() {
+                    local(nested, out);
+                }
+            }
+        }
+        local(body, out);
+    }
+    fn weight(functions: &[Function], id: usize, memo: &mut Vec<Option<u64>>, depth: usize) -> u64 {
+        if let Some(w) = memo[id] {
+            return w;
+        }
+        // (a function can't make a closure of itself, so this ends; the depth is only a net)
+        if depth > 512 {
+            return u64::MAX / 4;
+        }
+        let mut children = Vec::new();
+        sites(&functions[id].body, &mut children);
+        let w = children.iter().fold(statements(&functions[id].body), |w, &c| w.saturating_add(weight(functions, c, memo, depth + 1)));
+        memo[id] = Some(w);
+        w
+    }
+    weight(functions, main, &mut vec![None; functions.len()], 0)
 }

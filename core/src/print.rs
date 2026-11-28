@@ -303,6 +303,10 @@ struct Printer<'a> {
     functions: &'a [Function],
     reserved: HashSet<Vec<u8>>,
     taken: HashSet<String>,
+    // for each name, the number its next numbered copy starts looking from: names are never
+    // given back, so the smallest free one only goes up (without this, n locals wanting one name
+    // take n² tries)
+    next_number: std::collections::HashMap<String, usize>,
     counter: usize,
     scopes: Vec<Scope>,
     // names called with `:` somewhere: a function stored under one is likely a method
@@ -352,7 +356,7 @@ pub fn print_chunk(functions: &[Function], main: usize, roblox: bool) -> String 
             used
         })
         .collect();
-    let mut printer = Printer { functions, reserved, taken: HashSet::new(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { functions, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -571,10 +575,12 @@ impl Printer<'_> {
         let free = |p: &Self, n: &str| !p.taken.contains(n) && !p.reserved.contains(n.as_bytes()) && n != "self";
         let name = match wanted.map(|n| String::from_utf8(n).unwrap()) {
             // a name of its own, numbered from 2 when it's taken
-            Some(base) => (1..)
-                .map(|i| if i == 1 { base.clone() } else { format!("{base}{i}") })
-                .find(|c| free(self, c))
-                .unwrap(),
+            Some(base) => {
+                let from = self.next_number.get(&base).copied().unwrap_or(1);
+                let (i, name) = (from..).map(|i| (i, if i == 1 { base.clone() } else { format!("{base}{i}") })).find(|(_, c)| free(self, c)).unwrap();
+                self.next_number.insert(base, i);
+                name
+            }
             None => loop {
                 self.counter += 1;
                 let candidate = format!("{prefix}{}", self.counter);
