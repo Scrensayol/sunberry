@@ -2940,7 +2940,19 @@ impl Lifter<'_> {
         if let Some((_, landing, _)) = far {
             live = live.union(self.live_in.get(*landing).copied().unwrap_or_default());
         }
-        let joined = written.intersect(live).without(internal).iter().collect::<Vec<_>>();
+        let mut joined = written.intersect(live).without(internal);
+        // the loop's own registers (a generic for's iterator state) are free again where a far exit
+        // lands, and the code there can read them: a far exit that writes one on its way out (a
+        // copy of what follows the loop, in rewritten code) writes a variable from before the loop
+        if let Some((_, landing, _)) = far {
+            let mut own = Regs::default();
+            for &(r, _) in vars {
+                own.add_range(r as usize, r as usize + 1);
+            }
+            let landing_live = self.live_in.get(*landing).copied().unwrap_or_default();
+            joined = joined.union(written.intersect(landing_live).intersect(internal).without(own));
+        }
+        let joined = joined.iter().collect::<Vec<_>>();
         // `repeat ... until c` with a `continue` (which goes to c): what c reads from the body
         // has to be in variables on every path there, which only loop variables are
         if let Some(t) = until {
