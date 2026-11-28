@@ -585,6 +585,10 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
             let m = &ns[k];
             crate::liveness::writes(&crate::bytecode::Insn::from_parts(m.op, m.a, m.b, m.c, m.aux, word_of(m)))
         };
+        // (worked out once a round: the fixpoints below go over every instruction many times)
+        let succs = (0..n).map(|k| if ns[k].gone { Vec::new() } else { succ(k).into_iter().filter(|&s| s < n).collect::<Vec<_>>() }).collect::<Vec<_>>();
+        let reads = (0..n).map(|k| if ns[k].gone { Regs::default() } else { reads_of(k) }).collect::<Vec<_>>();
+        let writes = (0..n).map(|k| if ns[k].gone { Regs::default() } else { writes_of(k) }).collect::<Vec<_>>();
         let mut live_in = vec![Regs::default(); n + 1];
         loop {
             let mut changed = false;
@@ -592,8 +596,8 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
                 if ns[k].gone {
                     continue;
                 }
-                let out = succ(k).into_iter().filter(|&s| s < n).fold(Regs::default(), |a, s| a.union(live_in[s]));
-                let inn = reads_of(k).union(out.without(writes_of(k)));
+                let out = succs[k].iter().fold(Regs::default(), |a, &s| a.union(live_in[s]));
+                let inn = reads[k].union(out.without(writes[k]));
                 if inn != live_in[k] {
                     live_in[k] = inn;
                     changed = true;
@@ -622,7 +626,7 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
                     closed.add_range(m.a as usize, 256);
                     open = open.without(closed);
                 }
-                for s in succ(k).into_iter().filter(|&s| s < n) {
+                for &s in &succs[k] {
                     let joined = open_in[s].union(open);
                     if joined != open_in[s] {
                         open_in[s] = joined;
@@ -647,7 +651,7 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
                 Op::MUL | Op::ADD | Op::SUB => numeric_at(ns, &leader, k, m.b, &numeric_load, 0) && numeric_at(ns, &leader, k, m.c, &numeric_load, 0),
                 _ => false,
             };
-            let out = succ(k).into_iter().filter(|&s| s < n).fold(Regs::default(), |a, s| a.union(live_in[s]));
+            let out = succs[k].iter().fold(Regs::default(), |a, &s| a.union(live_in[s]));
             // (`local f; f = function() ... f ... end` declares f before the closure captures it)
             let declares = || {
                 let mut j = k + 1;
