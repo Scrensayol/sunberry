@@ -1,5 +1,5 @@
 {
-  "generator": "typed-v2",
+  "generator": "typed-v3",
   "failing": {
     "sunberry": [
       "called_local_function O2g1",
