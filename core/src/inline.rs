@@ -340,6 +340,61 @@ fn visit_closures(body: &[Stmt], f: &mut dyn FnMut(&Closure, Option<u32>)) {
     }
 }
 
+// Whether `local` is visible at every closure of `proto` made in `body` (`visible`: whether
+// it is on entry)
+fn in_scope_at(body: &[Stmt], local: u32, proto: usize, mut visible: bool) -> bool {
+    fn makes(e: &Expr, proto: usize) -> bool {
+        match e {
+            Expr::Closure(c) => c.proto == proto,
+            Expr::Index(a, b) | Expr::Binary(_, a, b) => makes(a, proto) || makes(b, proto),
+            Expr::Unary(_, a) => makes(a, proto),
+            Expr::IfElse(a, b, c) => makes(a, proto) || makes(b, proto) || makes(c, proto),
+            Expr::Call { func, args, .. } => makes(func, proto) || args.iter().any(|a| makes(a, proto)),
+            Expr::MethodCall { object, args, .. } => makes(object, proto) || args.iter().any(|a| makes(a, proto)),
+            Expr::Table(fields) => fields.iter().any(|field| match field {
+                Field::Positional(v) => makes(v, proto),
+                Field::Keyed(k, v) => makes(k, proto) || makes(v, proto),
+            }),
+            _ => false,
+        }
+    }
+    for stmt in body {
+        let own: Vec<&Expr> = match stmt {
+            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().collect(),
+            Stmt::LocalFunction { closure, .. } => {
+                if closure.proto == proto && !visible {
+                    return false;
+                }
+                Vec::new()
+            }
+            Stmt::Assign { targets, values } => targets.iter().chain(values).collect(),
+            Stmt::Call(e) => vec![e],
+            Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => vec![cond],
+            Stmt::NumericFor { from, to, step, .. } => [from, to].into_iter().chain(step).collect(),
+            Stmt::GenericFor { values, .. } => values.iter().collect(),
+            Stmt::Break | Stmt::Continue | Stmt::Do(_) => Vec::new(),
+        };
+        if !visible && own.iter().any(|e| makes(e, proto)) {
+            return false;
+        }
+        let declares = match stmt {
+            Stmt::Local { locals, .. } => locals.contains(&local),
+            Stmt::LocalFunction { local: l, .. } => *l == local,
+            _ => false,
+        };
+        let in_body = match stmt {
+            Stmt::NumericFor { var, .. } => *var == local,
+            Stmt::GenericFor { vars, .. } => vars.contains(&local),
+            _ => false,
+        };
+        if stmt.bodies().into_iter().any(|b| !in_scope_at(b, local, proto, visible || in_body)) {
+            return false;
+        }
+        visible |= declares;
+    }
+    true
+}
+
 // what lifting a candidate region on its own gave
 pub struct Sub {
     pub stmts: Vec<Stmt>,
@@ -1078,7 +1133,9 @@ pub fn add_captures(chunk: &Chunk, ctx: &Ctx, functions: &mut [Function], extra:
                         found = kept;
                     }
                 });
-                found.map(Capture::Local)
+                // (the callee's local can be out of scope where this closure is made: the
+                // compiler inlined the call, so nothing kept the local alive that far)
+                found.filter(|&l| in_scope_at(&functions[par].body, l, e, false)).map(Capture::Local)
             } else if let Some(k) = ctx.holder[callee].and_then(|h| ctx.origin[par].iter().position(|o| *o == Some(h))) {
                 Some(Capture::Upvalue(k as u8))
             } else {

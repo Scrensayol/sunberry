@@ -156,6 +156,10 @@ struct Lifter<'a> {
     work_limit: usize,
     too_big: Option<usize>,
     allow_big: bool,
+    // the most any one path's value may weigh in the outermost value region being lifted: no
+    // path is bigger than the whole, and an if-chain that keeps copying a value into every arm
+    // (broken jumps make one out of statements) grows exponentially long before the end
+    region_cap: usize,
 }
 
 // a region lifted as a function body (see `Lifter::sandbox`)
@@ -335,6 +339,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         work_limit: usize::MAX,
         too_big: None,
         allow_big: false,
+        region_cap: usize::MAX,
     };
     let params = (0..proto.num_params)
         .map(|reg| {
@@ -348,6 +353,23 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     let mut index_of = vec![usize::MAX; proto.code.len() + 1];
     for (i, insn) in insns.iter().enumerate() {
         index_of[insn.pc] = i;
+    }
+    // broken bytecode (a dump cut short, bits flipped) is refused here rather than trusted
+    // further in: jumps that leave the function or land inside an instruction, upvalues the
+    // function doesn't have
+    for insn in &insns {
+        let bad = if insn.target().is_some_and(|t| index_of.get(t).is_none_or(|&i| i == usize::MAX)) {
+            Some("a jump out of the function or into an instruction")
+        } else if matches!(insn.op, Op::GETUPVAL | Op::SETUPVAL) && insn.b >= proto.num_upvalues
+            || insn.op == Op::CAPTURE && insn.a == 2 && insn.b >= proto.num_upvalues
+        {
+            Some("an upvalue the function doesn't have")
+        } else {
+            None
+        };
+        if let Some(what) = bad {
+            return Err(Error::Unsupported { proto: proto_id, pc: insn.pc, what: what.into() });
+        }
     }
     index_of[proto.code.len()] = insns.len();
     drop_junk(&mut insns, &index_of);
@@ -381,7 +403,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     let raw = lifter.body.clone();
     let too_many = lifter.unsupported("more than 200 locals in scope at once");
     let body = pin_constants(lifter.body, &lifter.ever_by_ref);
-    let body = limit_locals(body, proto.num_params as usize);
+    let body = limit_locals(body, proto.num_params as usize, &[]);
     // what scoping can't bring under the limit (locals that each outlive their block, in rewritten
     // code) would come out as source that doesn't compile
     if most_locals(&body, proto.num_params as usize) > 200 {
@@ -594,10 +616,11 @@ fn thread_long_jumps(insns: &mut [Insn], index_of: &[usize]) {
 // mention what they capture), and each run goes in `do ... end`.
 const LOCALS_BEFORE_SCOPING: usize = 150;
 
-// `outer`: locals already in scope from the enclosing blocks (registers are per function)
-fn limit_locals(body: Vec<Stmt>, outer: usize) -> Vec<Stmt> {
+// `outer`: locals already in scope from the enclosing blocks (registers are per function);
+// `after`: locals read past the block's end while still in its scope (a repeat's `until`)
+fn limit_locals(body: Vec<Stmt>, outer: usize, after: &[u32]) -> Vec<Stmt> {
     let declared = body.iter().map(|s| declares(s).len()).sum::<usize>();
-    let mut body = if outer + declared <= LOCALS_BEFORE_SCOPING { body } else { scope_runs(body) };
+    let mut body = if outer + declared <= LOCALS_BEFORE_SCOPING { body } else { scope_runs(body, after) };
     let mut running = outer;
     for stmt in &mut body {
         // a for loop's own registers: three hidden ones and its variables
@@ -606,8 +629,12 @@ fn limit_locals(body: Vec<Stmt>, outer: usize) -> Vec<Stmt> {
             Stmt::GenericFor { vars, .. } => 3 + vars.len(),
             _ => 0,
         };
+        let mut until = Vec::new();
+        if let Stmt::Repeat { cond, .. } = stmt {
+            expr_refs(cond, &mut until);
+        }
         for nested in stmt.bodies_mut() {
-            *nested = limit_locals(std::mem::take(nested), running + held);
+            *nested = limit_locals(std::mem::take(nested), running + held, &until);
         }
         running += declares(stmt).len();
     }
@@ -635,7 +662,7 @@ fn most_locals(body: &[Stmt], outer: usize) -> usize {
 }
 
 // wraps runs of statements whose locals are done with by the run's end in `do ... end`
-fn scope_runs(body: Vec<Stmt>) -> Vec<Stmt> {
+fn scope_runs(body: Vec<Stmt>, after: &[u32]) -> Vec<Stmt> {
     // the last statement mentioning each local
     let mut last = std::collections::HashMap::new();
     for (i, stmt) in body.iter().enumerate() {
@@ -645,8 +672,11 @@ fn scope_runs(body: Vec<Stmt>) -> Vec<Stmt> {
             last.insert(l, i);
         }
     }
-    // how far each statement's own locals reach
+    // how far each statement's own locals reach (what's read after the block reaches its end)
     let n = body.len();
+    for &l in after {
+        last.insert(l, n.saturating_sub(1));
+    }
     let reach = body
         .iter()
         .enumerate()
@@ -1517,7 +1547,10 @@ impl Lifter<'_> {
                 let Some(Constant::Import(path)) = self.proto.constants.get(i.d() as usize) else {
                     return Err(self.unsupported("GETIMPORT of a non-import constant"));
                 };
-                let mut expr = Expr::Global(self.name(path[0])?);
+                let Some(&root) = path.first() else {
+                    return Err(self.unsupported("an empty import path"));
+                };
+                let mut expr = Expr::Global(self.name(root)?);
                 for &part in &path[1..] {
                     expr = Expr::Index(Box::new(expr), Box::new(Expr::String(self.name(part)?)));
                 }
@@ -1702,6 +1735,9 @@ impl Lifter<'_> {
                 self.write(a, Expr::Binary(op, Box::new(l), Box::new(r)))?
             }
             CONCAT => {
+                if c < b {
+                    return Err(self.unsupported("a CONCAT over no registers"));
+                }
                 let values = self.take_exprs(&(b..=c).collect::<Vec<_>>())?;
                 let expr = values.into_iter().rev().reduce(|right, left| Expr::Binary(BinOp::Concat, Box::new(left), Box::new(right))).unwrap();
                 self.write(a, expr)?
@@ -2133,7 +2169,7 @@ impl Lifter<'_> {
                     if target == insn.pc + 1 || (i + 1 == end && exits.contains(&target)) {
                         i += 1;
                     } else if far {
-                        for stmt in self.far_exit_stmts() {
+                        for stmt in self.far_exit_stmts()? {
                             self.emit(stmt)?;
                         }
                         i += 1;
@@ -2437,6 +2473,10 @@ impl Lifter<'_> {
                     self.join_variable(r, live)?;
                 }
                 self.joins.push(out);
+                // a part that ends in a plain JUMP only runs on the way to where that jump goes
+                // (`if c then break end` with a capture in the loop is CLOSEUPVALS; JUMP), so
+                // the variables it closes stay shared for the code after the condition
+                let by_ref_before = (!is_test(self.insns[k].op)).then(|| self.by_ref.clone());
                 let pre = self.sub_body(|l| {
                     let exits = [l.insns[k].pc];
                     l.block(tests[n - 1] + 1, k, &exits)?;
@@ -2447,6 +2487,11 @@ impl Lifter<'_> {
                 });
                 self.joins.pop();
                 let pre = pre?;
+                if let Some(before) = by_ref_before {
+                    for (now, was) in self.by_ref.iter_mut().zip(before) {
+                        *now |= was;
+                    }
+                }
                 if !pre.is_empty() {
                     if !statements {
                         return Err(self.unsupported("condition code with statements"));
@@ -2543,7 +2588,7 @@ impl Lifter<'_> {
                     self.loops.last_mut().unwrap().continued = true;
                     vec![Stmt::Continue]
                 }
-                _ => self.far_exit_stmts(),
+                _ => self.far_exit_stmts()?,
             };
             self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: stmts, else_body: Vec::new() });
             return Ok(then_index);
@@ -2818,11 +2863,18 @@ impl Lifter<'_> {
         // times the size of the code, statements say it better (and linearly)
         // (only the outermost region is judged: one inside another is part of its value)
         let allow_big = self.allow_big;
+        let cap = self.region_cap;
+        if self.regions == 0 {
+            // (a value allowed to be big still gets a bound, just a generous one)
+            let len = join_index - first;
+            self.region_cap = if allow_big { 64 * len + 100_000 } else { 8 * len + 200 };
+        }
         self.allow_big = true;
         self.regions += 1;
         let paths = self.value_paths(first, join, result);
         self.regions -= 1;
         self.allow_big = allow_big;
+        self.region_cap = cap;
         let paths = match paths {
             Ok(Some(expr)) if !allow_big && expr_size(&expr) > 8 * (join_index - first) + 200 => {
                 self.too_big = Some(first);
@@ -2985,6 +3037,9 @@ impl Lifter<'_> {
             return Err(self.unsupported("a value region that leaves other values behind"));
         }
         match &self.pending.last().unwrap() {
+            Pending { span: Span::One, value: Value::Expr(e), .. } if expr_size(e) > self.region_cap => {
+                Err(self.unsupported("value region too large"))
+            }
             Pending { span: Span::One, value: Value::Expr(e), .. } => Ok(e.clone()),
             Pending { span: Span::One, value: Value::Table(fields, _), .. } => Ok(table(fields.clone())),
             _ => Err(self.unsupported("a value region ending in a value list")),
@@ -3144,9 +3199,12 @@ impl Lifter<'_> {
         Ok(Some((pcs, landing, flag)))
     }
 
-    fn far_exit_stmts(&self) -> Vec<Stmt> {
-        let flag = self.loops.last().and_then(|l| l.flag).expect("far exits only exist with a flag");
-        vec![Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![Expr::Bool(true)] }, Stmt::Break]
+    fn far_exit_stmts(&self) -> Result<Vec<Stmt>, Error> {
+        // (a jump past the loop's end without the flag a far exit sets up: broken bytecode)
+        let Some(flag) = self.loops.last().and_then(|l| l.flag) else {
+            return Err(self.unsupported("a far exit from a loop without its flag"));
+        };
+        Ok(vec![Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![Expr::Bool(true)] }, Stmt::Break])
     }
 
     // after a loop with a far exit: the code it skips runs only when the loop ended normally
@@ -3384,14 +3442,31 @@ fn tidy_condition(e: Expr) -> Expr {
             Expr::Unary(UnOp::Not, x) => tidy_condition(*x),
             Expr::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
                 let flipped = if op == BinOp::And { BinOp::Or } else { BinOp::And };
-                let pushed = Expr::Binary(flipped, Box::new(tidy_condition(negate(*a.clone()))), Box::new(tidy_condition(negate(*b.clone()))));
-                let kept = Expr::Unary(UnOp::Not, Box::new(Expr::Binary(op, Box::new(tidy_condition(*a)), Box::new(tidy_condition(*b)))));
+                let pushed = drop_literal_truth(flipped, tidy_condition(negate(*a.clone())), tidy_condition(negate(*b.clone())));
+                let kept = Expr::Unary(UnOp::Not, Box::new(drop_literal_truth(op, tidy_condition(*a), tidy_condition(*b))));
                 if count_nots(&pushed) < count_nots(&kept) { pushed } else { kept }
             }
             other => Expr::Unary(UnOp::Not, Box::new(tidy_condition(other))),
         },
-        Expr::Binary(op @ (BinOp::And | BinOp::Or), a, b) => Expr::Binary(op, Box::new(tidy_condition(*a)), Box::new(tidy_condition(*b))),
+        Expr::Binary(op @ (BinOp::And | BinOp::Or), a, b) => drop_literal_truth(op, tidy_condition(*a), tidy_condition(*b)),
         e => e,
+    }
+}
+
+// Only truth counts in a condition: `c and true` (an `if c then break end` whose break closes
+// upvalues first reads as one) and `c or false` test just c
+fn drop_literal_truth(op: BinOp, a: Expr, b: Expr) -> Expr {
+    match (op, literal_truth(&b)) {
+        (BinOp::And, Some(true)) | (BinOp::Or, Some(false)) => a,
+        _ => Expr::Binary(op, Box::new(a), Box::new(b)),
+    }
+}
+
+fn literal_truth(e: &Expr) -> Option<bool> {
+    match e {
+        Expr::Bool(b) => Some(*b),
+        Expr::Unary(UnOp::Not, inner) => literal_truth(inner).map(|t| !t),
+        _ => None,
     }
 }
 
@@ -4021,6 +4096,17 @@ impl Lifter<'_> {
                         }
                         continue;
                     };
+                    // a register the copy writes that is read after it has to be one the call
+                    // writes: a parameter the callee assigns and then returns is one register in
+                    // the copy, and a call leaves the argument as it was
+                    // (a write to a captured local's register is the call's too: the callee
+                    // writes it through its upvalue)
+                    let live_after = self.live_in.get(end).copied().unwrap_or_default();
+                    let clobbers = |r: u8| plan.binds.contains(&Bind::Reg(r)) && !sub.targets.contains(&r);
+                    if (at..end).any(|k| liveness::writes(&self.insns[k]).intersect(live_after).iter().any(clobbers)) {
+                        note(&mut why, "the copy writes a register read after it");
+                        continue;
+                    }
                     // (a local bound as an argument says nothing: Luau passes it without a copy)
                     let binds_reg = plan.binds.iter().any(|b| matches!(b, Bind::Reg(_)));
                     if strict
