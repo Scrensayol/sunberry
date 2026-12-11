@@ -18,7 +18,7 @@ local function matches(p2, p3)
 	end
 	return "yes"
 end
-local function v4()
+local v4 = function()
 	print(
 		matches({kind = 1, name = {"a", "b"}}, {kind = 1, name = "b"}),
 		matches({kind = 1, name = "x"}, {kind = 1, name = "y"})

@@ -1,4 +1,4 @@
-local function v6()
+local v6 = function()
 	local function escape(name)
 		if name ~= "" then
 			return "%00"

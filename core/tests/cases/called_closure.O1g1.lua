@@ -6,7 +6,7 @@ local v3 = {
 }
 local v4 = {delivery = "https://delivery/", plain = "https://plain/"}
 local function resolveHost()
-	local function v6()
+	local v6 = function()
 		if v1.force then
 			return v4.delivery
 		end
@@ -24,7 +24,7 @@ print(resolveHost())
 v1.edge = false
 print(resolveHost())
 local function pick()
-	local function v9()
+	local v9 = function()
 		if v1.force then
 			return v4.delivery
 		end

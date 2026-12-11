@@ -8,7 +8,7 @@ end
 if __rosetta then
 	return
 end
-local function v2()
+local v2 = function()
 	print(bump(), bump())
 end
 local v3 = v2()

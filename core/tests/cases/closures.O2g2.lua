@@ -10,13 +10,13 @@ end
 local value2 = 10
 local v1
 v1 = 5
-local function v2()
+local v2 = function()
 	value2 += v1
 	return value2
 end
 local v3
 v3 = 10
-local function reset()
+local reset = function()
 	value2 = v3
 end
 print(v2(), v2())

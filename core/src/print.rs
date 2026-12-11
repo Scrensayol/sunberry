@@ -301,6 +301,8 @@ struct Scope {
 
 struct Printer<'a> {
     functions: &'a [Function],
+    // per function: anonymous in the source, so printed in a form that doesn't name it
+    anonymous: &'a [bool],
     reserved: HashSet<Vec<u8>>,
     taken: HashSet<String>,
     // for each name, the number its next numbered copy starts looking from: names are never
@@ -329,7 +331,7 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool) -> String {
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool]) -> String {
     let mut reserved = HashSet::new();
     let mut methods = HashSet::new();
     for function in functions {
@@ -356,7 +358,7 @@ pub fn print_chunk(functions: &[Function], main: usize, roblox: bool) -> String 
             used
         })
         .collect();
-    let mut printer = Printer { functions, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -628,8 +630,9 @@ impl Printer<'_> {
             self.class_tables.insert(path);
         }
         match stmt {
-            // `local f = function` can't see f, so it is `local function f`
-            Stmt::Local { locals, values } if locals.len() == 1 && matches!(values[..], [Expr::Closure(_)]) => {
+            // `local f = function` can't see f, so it is `local function f` (unless the function
+            // had no name: `local function` would give it one)
+            Stmt::Local { locals, values } if locals.len() == 1 && matches!(&values[..], [Expr::Closure(c)] if !self.anonymous[c.proto]) => {
                 let Expr::Closure(closure) = &values[0] else { unreachable!() };
                 let function = self.closure(closure, indent);
                 let name = self.declare(locals[0]);
@@ -640,7 +643,7 @@ impl Printer<'_> {
                 let names = locals.iter().map(|&l| self.declare(l)).collect::<Vec<_>>();
                 format!("local {}", names.join(", "))
             }
-            Stmt::Assign { targets, values } if targets.len() == 1 && matches!(values[..], [Expr::Closure(_)]) && self.path(&targets[0]).is_some() => {
+            Stmt::Assign { targets, values } if targets.len() == 1 && matches!(&values[..], [Expr::Closure(c)] if !self.anonymous[c.proto]) && self.path(&targets[0]).is_some() => {
                 let Expr::Closure(closure) = &values[0] else { unreachable!() };
                 let path = self.path(&targets[0]).unwrap();
                 let method = match &targets[0] {
@@ -1072,7 +1075,7 @@ impl Printer<'_> {
             .map(|(i, field)| match field {
                 Field::Positional(v) if i == last => self.expr_last(v, indent + 1),
                 Field::Positional(v) => self.expr(v, indent + 1),
-                Field::Keyed(Expr::String(k), v) if is_identifier(k) => {
+                Field::Keyed(Expr::String(k), v) if is_identifier(k) && !matches!(v, Expr::Closure(c) if self.anonymous[c.proto]) => {
                     format!("{} = {}", String::from_utf8_lossy(k), self.expr(v, indent + 1))
                 }
                 Field::Keyed(k, v) => format!("[{}] = {}", self.expr(k, indent + 1), self.expr(v, indent + 1)),

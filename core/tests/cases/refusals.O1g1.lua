@@ -1,6 +1,6 @@
 local v1 = 0
 local v2
-function v2(p3)
+v2 = function(p3)
 	v1 += 1
 	if p3 > 0 then
 		v2(p3 - 1)

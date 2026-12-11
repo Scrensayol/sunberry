@@ -1,6 +1,6 @@
 local count = 0
 local tick
-function tick(n)
+tick = function(n)
 	count += 1
 	if n > 0 then
 		tick(n - 1)

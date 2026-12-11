@@ -8,7 +8,7 @@ local urls = {}
 urls.delivery = "https://delivery/"
 urls.plain = "https://plain/"
 local function resolveHost()
-	local function v1()
+	local v1 = function()
 		if flags.force then
 			return urls.delivery
 		end
@@ -66,7 +66,7 @@ else
 end
 v6(urls.plain)
 local function pick()
-	local function v10()
+	local v10 = function()
 		if flags.force then
 			return urls.delivery
 		end

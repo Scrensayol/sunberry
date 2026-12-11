@@ -127,7 +127,11 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) 
     }
     let protos = chunk.protos.iter().map(|p| p.debug_name.clone()).collect::<Vec<_>>();
     names::infer(&mut functions, &protos, chunk.main, script);
-    Ok(print::print_chunk(&functions, chunk.main, roblox))
+    // with debug info, a function without a name was anonymous in the source, and the forms
+    // that would give it one (`local function f`, `function t.f`, `{f = function}`) change what
+    // debug.info(f, "n") says
+    let anonymous = chunk.protos.iter().map(|p| p.lines.is_some() && p.debug_name.is_none()).collect::<Vec<_>>();
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous))
 }
 
 // a second lift of every function with inlined copies in it, which turns those back into
