@@ -1038,6 +1038,9 @@ impl Lifter<'_> {
         }
         let current = match self.slots[r as usize] {
             Slot::Local(l) if live => Some(Expr::Local(l)),
+            // (a variable without its value would be wrong without a word)
+            // (not in code being put back into shape, whose branches that never run look like this)
+            Slot::Free if live && !self.chunk.retry => return Err(self.unsupported(format!("R{r} is read on a way that never set it"))),
             _ => None,
         };
         let local = self.new_local(r, self.pc);
@@ -2820,6 +2823,8 @@ impl Lifter<'_> {
         // which locals closures share is per path too: a branch that returns closes them
         // (CLOSEUPVALS) on its way out, which says nothing about the code after the `if`
         let by_ref_before = self.by_ref.clone();
+        // (and so is which ones a closure copied)
+        let by_value_before = self.by_value.clone();
         let then_exits = if then_end == end { exits.to_vec() } else { self.exits_from(then_end) };
         let then_body = self.sub_body(|l| {
             l.block(then_index, then_end, &then_exits)?;
@@ -2835,6 +2840,8 @@ impl Lifter<'_> {
         let then_slots = std::mem::replace(&mut self.slots, before.clone());
         let then_by_ref = self.by_ref.clone();
         self.by_ref[..by_ref_before.len()].copy_from_slice(&by_ref_before);
+        let then_by_value = self.by_value.clone();
+        self.by_value[..by_value_before.len()].copy_from_slice(&by_value_before);
         let mut else_body = Vec::new();
         let mut else_slots = before;
         if let Some((s, e)) = else_range {
@@ -2852,6 +2859,9 @@ impl Lifter<'_> {
             else_slots = self.slots.clone();
         }
         let (then_returns, else_returns) = (then_body.last().is_some_and(Stmt::terminates), else_body.last().is_some_and(Stmt::terminates));
+        for l in 0..by_value_before.len() {
+            self.by_value[l] |= then_by_value[l];
+        }
         for l in 0..by_ref_before.len() {
             let (then_ref, else_ref) = (then_by_ref[l], self.by_ref[l]);
             self.by_ref[l] = if then_returns {

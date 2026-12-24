@@ -196,6 +196,16 @@ fn import_path(p: &Proto, n: &N) -> Option<String> {
     Some(parts.join("."))
 }
 
+// Reading a path can't fail: a global is nil at worst, but a field of one that isn't there is an
+// error, so only the libraries' count past that
+fn safe_import(p: &Proto, n: &N) -> bool {
+    import_path(p, n).is_some_and(|path| {
+        path.split_once('.').is_none_or(|(root, rest)| {
+            !rest.contains('.') && matches!(root, "math" | "bit32" | "string" | "table" | "buffer" | "vector" | "utf8" | "os" | "coroutine" | "debug" | "Vector3")
+        })
+    })
+}
+
 fn constant(p: &mut Proto, c: Constant) -> Option<i32> {
     let i = p.constants.iter().position(|x| *x == c).unwrap_or_else(|| {
         p.constants.push(c);
@@ -360,9 +370,8 @@ fn kinds(ns: &[N], p: &Proto) -> Kinds {
                     for r in base..(base + count).min(256) {
                         past[r] = b'?';
                     }
-                    if count > 0
-                        && let Some(b) = builtin(n.a)
-                    {
+                    // (its first result is there even when none are asked for)
+                    if let Some(b) = builtin(n.a).filter(|b| count > 0 || b.gives > 0) {
                         set(&mut past, base, returns(b.paths[0]));
                     }
                     feed(&mut state, &mut work, t + 1, &past);
@@ -899,7 +908,12 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
         }
         // where it can't be told whether the fast path takes them, the code asks what the VM does
         let Some((mut new, tests)) = tests(&ns[at], p, &args, &unsure) else { continue };
-        let Some(made) = plain_call(&ns[at], &ns[call], p, &args, &path) else { continue };
+        // (asked for no results, the fast path still leaves its first where the call was)
+        let mut lands = ns[call];
+        if results == 0 && known.gives > 0 && read_after(p, &ns[call]) {
+            lands.c = 2;
+        }
+        let Some(made) = plain_call(&ns[at], &lands, p, &args, &path) else { continue };
         let shift = new.len();
         new.extend(made.into_iter().map(|mut n| {
             n.target = n.target.map(|t| t + shift);
@@ -920,6 +934,34 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
     changed
 }
 
+// whether anything reads the register a call was in once the call is done
+fn read_after(p: &Proto, call: &N) -> bool {
+    let (index, insns) = (index(p), p.insns());
+    let after = |pc: usize| index.get(pc).copied().filter(|&i| i != usize::MAX && i < insns.len());
+    let Some(from) = after(call.old_pc) else { return false };
+    let mut seen = vec![false; insns.len()];
+    let mut work = liveness::successors(&insns, &index, from);
+    while let Some(i) = work.pop() {
+        if i >= insns.len() || std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let insn = &insns[i];
+        if liveness::reads(insn).has(call.a) {
+            return true;
+        }
+        // (a fast call may skip what would write it)
+        if is_fast(insn.op)
+            && let Some(skipped) = after(insn.pc + 1 + insn.c as usize)
+        {
+            work.extend(liveness::successors(&insns, &index, skipped));
+        }
+        if !liveness::writes(insn).has(call.a) {
+            work.extend(liveness::successors(&insns, &index, i));
+        }
+    }
+    false
+}
+
 // A call whose results run to the top, made to give the one result it always has: whatever reads up
 // to the top then reads up to that. False when it can give another number, or nothing that reads
 // them is found
@@ -929,7 +971,9 @@ fn close_results(ns: &mut [N], p: &Proto, k: usize, call: usize) -> bool {
         return false;
     }
     let last = ns[call].a;
-    let Some(reader) = (call + 1..ns.len()).find(|&j| !ns[j].gone && !loads(ns[j].op) && !is_fast(ns[j].op)) else { return false };
+    // (what closures share is closed on the way to a `return`, which leaves the results alone)
+    let passes = |op: Op| loads(op) || is_fast(op) || op == Op::CLOSEUPVALS;
+    let Some(reader) = (call + 1..ns.len()).find(|&j| !ns[j].gone && !passes(ns[j].op)) else { return false };
     let n = &mut ns[reader];
     match n.op {
         op if is_call(op) && n.b == 0 && n.a < last => n.b = last - n.a + 1,
@@ -1181,7 +1225,7 @@ fn drop_unread(ns: &mut [N], p: &Proto) {
         let mut any = false;
         for (i, &k) in live.iter().enumerate() {
             let n = ns[k];
-            if !loads(n.op) || shared.contains(&n.a) || now.live_after[i].has(n.a) {
+            if !loads(n.op) || shared.contains(&n.a) || now.live_after[i].has(n.a) || n.op == Op::GETIMPORT && !safe_import(p, &n) {
                 continue;
             }
             // (one that was as unread before stays: the compiler left it, or the source has it)
