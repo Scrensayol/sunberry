@@ -11,6 +11,7 @@ mod liveness;
 mod names;
 mod normalize;
 pub mod print;
+mod validate;
 
 use rayon::prelude::*;
 
@@ -19,6 +20,8 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     Read(bytecode::ReadError),
+    // bytecode Luau couldn't run either
+    Invalid { proto: usize, pc: usize, what: String },
     // bytecode the core can't turn into source yet (or ever); never a wrong guess
     Unsupported { proto: usize, pc: usize, what: String },
 }
@@ -27,8 +30,16 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::Read(e) => write!(f, "can't read bytecode: {e}"),
+            Error::Invalid { proto, pc, what } => write!(f, "broken bytecode in function {proto} at pc {pc}: {what}"),
             Error::Unsupported { proto, pc, what } => write!(f, "unsupported in function {proto} at pc {pc}: {what}"),
         }
+    }
+}
+
+impl Error {
+    // there is no right source for it, from this core or any other
+    pub fn is_broken(&self) -> bool {
+        !matches!(self, Error::Unsupported { .. })
     }
 }
 
@@ -62,6 +73,11 @@ pub fn disassemble(data: &[u8], key: u8) -> Result<String, Error> {
     Ok(disasm::disassemble(&chunk))
 }
 
+// whether it's bytecode Luau could run
+pub fn check(data: &[u8], key: u8) -> Result<(), Error> {
+    validate::validate(&bytecode::read(data, key)?)
+}
+
 pub fn decompile(data: &[u8], key: u8) -> Result<String, Error> {
     decompile_named(data, key, None)
 }
@@ -69,6 +85,7 @@ pub fn decompile(data: &[u8], key: u8) -> Result<String, Error> {
 // `script`: the script's name, which the table a module returns is named after
 pub fn decompile_named(data: &[u8], key: u8, script: Option<&str>) -> Result<String, Error> {
     let mut chunk = bytecode::read(data, key)?;
+    validate::validate(&chunk)?;
     if chunk.protos.iter().any(bytecode::Proto::debug_info_lies) {
         chunk.protos.iter_mut().for_each(bytecode::Proto::strip_debug_info);
     }

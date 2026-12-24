@@ -386,7 +386,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
                 0 => Constant::Nil,
                 1 => Constant::Boolean(r.u8()? != 0),
                 2 => Constant::Number(r.f64()?),
-                3 => Constant::String(r.string_ref(&strings)?.unwrap_or_default()),
+                3 => Constant::String(r.string_ref(&strings)?.ok_or_else(|| ReadError("a string constant without a string".into()))?),
                 4 => {
                     let id = r.u32()?;
                     let len = (id >> 30) as usize;
@@ -467,7 +467,12 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
 
         match size {
             // the size covers feedback vectors, cost and anything newer, so skip by it
-            Some(size) => r.at = start + size,
+            Some(size) => {
+                if r.at > start + size {
+                    return Err(ReadError(format!("function {} is longer than it says", protos.len())));
+                }
+                r.at = start + size
+            }
             None if version >= 11 => {
                 for _ in 0..r.count()? {
                     r.u8()?;

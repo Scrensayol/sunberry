@@ -20,9 +20,10 @@ where
         Core::Old => luau_lifter::decompile_script(&bytecode, encode_key, name),
         Core::Next => match next(&bytecode, encode_key, name) {
             Ok(text) => text,
+            Err((why, true)) => format!("-- sunberry: {why}\n"),
             // the new core refuses what it can't do exactly; the old one still gives something
             // to read, marked so nobody mistakes it for an exact decompile
-            Err(why) => {
+            Err((why, false)) => {
                 let old = luau_lifter::decompile_script(&bytecode, encode_key, name);
                 format!("-- sunberry: the new core refused this script ({why})\n-- below is the old core's output, which may not be exact\n\n{old}")
             }
@@ -30,11 +31,12 @@ where
     }
 }
 
-fn next(bytecode: &[u8], encode_key: u8, name: Option<&str>) -> Result<String, String> {
+// a refusal says why, and whether the bytecode itself is broken (then any source would be made up)
+fn next(bytecode: &[u8], encode_key: u8, name: Option<&str>) -> Result<String, (String, bool)> {
     match std::panic::catch_unwind(|| sunberry_core::decompile_named(bytecode, encode_key, name)) {
         Ok(Ok(text)) => Ok(text),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err("it panicked".to_string()),
+        Ok(Err(e)) => Err((e.to_string(), e.is_broken())),
+        Err(_) => Err(("it panicked".to_string(), false)),
     }
 }
 
@@ -65,6 +67,13 @@ pub fn decompile(
                 std::process::exit(3);
             }
         };
+    }
+    if !lua51 && matches!(core, Core::Next) {
+        let bytecode = BASE64_STANDARD.decode(&bytecode).unwrap_or_else(|_| bytecode.clone());
+        if let Err(e) = sunberry_core::check(&bytecode, encode_key) {
+            eprintln!("{e}");
+            std::process::exit(3);
+        }
     }
     let out = decompile_no_io(bytecode, encode_key, lua51, name.as_deref(), core);
     std::fs::write(output, out)
