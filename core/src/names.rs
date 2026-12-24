@@ -35,6 +35,14 @@ pub fn infer(functions: &mut [Function], protos: &[Name], main: usize, script: O
     for (id, function) in functions.iter_mut().enumerate() {
         let mut hints = vec![None; function.names.len()];
         walk(&function.body, &mut hints, &function.names, protos);
+        // (a variable declared empty that's given two things named differently is neither)
+        let mut given = HashMap::new();
+        given_names(&function.body, &mut given);
+        for (local, name) in given {
+            if name.is_none() {
+                hints[local as usize] = None;
+            }
+        }
         for (&param, name) in function.params.iter().zip(params.get(&id).into_iter().flatten()) {
             set(&mut hints, param, Some(name.as_bytes().to_vec()));
         }
@@ -114,6 +122,39 @@ fn set(hints: &mut [Name], local: u32, name: Name) {
     {
         *slot = Some(name);
     }
+}
+
+// what the assignments to each variable declared without a value suggest to call it: nothing
+// where two of them disagree
+fn given_names(body: &[Stmt], out: &mut HashMap<u32, Name>) {
+    fn declared(body: &[Stmt], out: &mut std::collections::HashSet<u32>) {
+        for stmt in body {
+            if let Stmt::Local { locals, values } = stmt
+                && values.iter().all(|v| *v == Expr::Nil)
+            {
+                out.extend(locals);
+            }
+            stmt.bodies().iter().for_each(|b| declared(b, out));
+        }
+    }
+    fn assigned(body: &[Stmt], bare: &std::collections::HashSet<u32>, out: &mut HashMap<u32, Name>) {
+        for stmt in body {
+            if let Stmt::Assign { targets, values } = stmt
+                && let ([Expr::Local(l)], [value]) = (&targets[..], &values[..])
+                && bare.contains(l)
+                && let Some(name) = hint(value)
+            {
+                let seen = out.entry(*l).or_insert_with(|| Some(name.clone()));
+                if seen.as_ref() != Some(&name) {
+                    *seen = None;
+                }
+            }
+            stmt.bodies().iter().for_each(|b| assigned(b, bare, out));
+        }
+    }
+    let mut bare = std::collections::HashSet::new();
+    declared(body, &mut bare);
+    assigned(body, &bare, out);
 }
 
 fn walk(body: &[Stmt], hints: &mut [Name], names: &[Name], protos: &[Name]) {

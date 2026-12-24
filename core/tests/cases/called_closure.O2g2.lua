@@ -82,79 +82,79 @@ local function pick()
 	return host
 end
 local v11 = print
-local delivery5
+local v12
 if flags.force then
-	delivery5 = urls.delivery
+	v12 = urls.delivery
 else
-	local v12
+	local v13
 	local edge3 = flags.edge
 	if edge3 then
-		v12 = layers:get("edge")
-		edge3 = v12
+		v13 = layers:get("edge")
+		edge3 = v13
 	end
-	local v13 = not edge3
-	if not v13 then
-		local v14 = not v12.fromEdge
-		if not v14 then
-			delivery5 = urls.delivery
-			v14 = false
+	local v14 = not edge3
+	if not v14 then
+		local v15 = not v13.fromEdge
+		if not v15 then
+			v12 = urls.delivery
+			v15 = false
 		end
-		v13 = v14
+		v14 = v15
 	end
-	if v13 then
-		delivery5 = urls.plain
+	if v14 then
+		v12 = urls.plain
 	end
 end
-v11(delivery5)
+v11(v12)
 flags.edge = true
-local v15 = print
-local delivery6
+local v16 = print
+local v17
 if flags.force then
-	delivery6 = urls.delivery
+	v17 = urls.delivery
 else
-	local v16
+	local v18
 	local edge4 = flags.edge
 	if edge4 then
-		v16 = layers:get("edge")
-		edge4 = v16
+		v18 = layers:get("edge")
+		edge4 = v18
 	end
-	local v17 = not edge4
-	if not v17 then
-		local v18 = not v16.fromEdge
-		if not v18 then
-			delivery6 = urls.delivery
-			v18 = false
+	local v19 = not edge4
+	if not v19 then
+		local v20 = not v18.fromEdge
+		if not v20 then
+			v17 = urls.delivery
+			v20 = false
 		end
-		v17 = v18
+		v19 = v20
 	end
-	if v17 then
-		delivery6 = urls.plain
+	if v19 then
+		v17 = urls.plain
 	end
 end
-v15(delivery6)
+v16(v17)
 flags.force = true
-local v19 = print
-local delivery7
+local v21 = print
+local v22
 if flags.force then
-	delivery7 = urls.delivery
+	v22 = urls.delivery
 else
-	local v20
+	local v23
 	local edge5 = flags.edge
 	if edge5 then
-		v20 = layers:get("edge")
-		edge5 = v20
+		v23 = layers:get("edge")
+		edge5 = v23
 	end
-	local v21 = not edge5
-	if not v21 then
-		local v22 = not v20.fromEdge
-		if not v22 then
-			delivery7 = urls.delivery
-			v22 = false
+	local v24 = not edge5
+	if not v24 then
+		local v25 = not v23.fromEdge
+		if not v25 then
+			v22 = urls.delivery
+			v25 = false
 		end
-		v21 = v22
+		v24 = v25
 	end
-	if v21 then
-		delivery7 = urls.plain
+	if v24 then
+		v22 = urls.plain
 	end
 end
-v19(delivery7)
+v21(v22)

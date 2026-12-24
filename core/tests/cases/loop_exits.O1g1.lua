@@ -62,53 +62,56 @@ print(findKey({"x", "y", "z"}, "y"), findKey({"x"}, "q"))
 local function conv(p12)
 	local v13 = {}
 	for _, v5 in p12 do
-		local v14 = typeof(v5)
-		table.insert(v13, (if v14 == "number" then v5 else tonumber(v5) or -1) * 2)
+		if typeof(v5) ~= "number" then
+			v5 = tonumber(v5) or -1
+		end
+		table.insert(v13, v5 * 2)
 	end
 	return table.concat(v13, ",")
 end
-local function conv2(p15)
-	local v16 = {}
-	for i2 = 1, p15 do
-		local v17 = i2
-		local v18 = v17 % 2
-		local v19 = if v18 == 0 then v17 * 100 else v17
-		table.insert(v16, v19)
+local function conv2(p14)
+	local v15 = {}
+	for i2 = 1, p14 do
+		local v16 = i2
+		if v16 % 2 == 0 then
+			v16 *= 100
+		end
+		table.insert(v15, v16)
 	end
-	return table.concat(v16, ",")
+	return table.concat(v15, ",")
 end
 print(conv({1, "2", "x", 4}), conv2(4))
-local function m(p20, p21)
-	local v22 = {}
-	for _, v6 in p20 do
+local function m(p17, p18)
+	local v19 = {}
+	for _, v6 in p17 do
 		if v6.name then
 			local name = v6.name
-			if p21 and p21.skip and p21.skip[name .. "*"] then
-				v22[name] = "skip*"
-			elseif p21 and p21.skip and p21.skip[name] then
-				v22[name] = "skip"
+			if p18 and p18.skip and p18.skip[name .. "*"] then
+				v19[name] = "skip*"
+			elseif p18 and p18.skip and p18.skip[name] then
+				v19[name] = "skip"
 			else
 				local kind = v6.kind
 				if kind == 1 then
-					v22[name] = "one"
+					v19[name] = "one"
 				elseif kind == 2 then
-					v22[name] = "two"
+					v19[name] = "two"
 				elseif kind == 3 then
-					v22[name] = "three"
+					v19[name] = "three"
 				end
 			end
 		elseif v6.kind == 9 then
-			v22.schema = "s"
+			v19.schema = "s"
 		end
 	end
-	local v23 = {}
-	for k3, v9 in v22 do
-		table.insert(v23, k3 .. "=" .. v9)
+	local v20 = {}
+	for k3, v9 in v19 do
+		table.insert(v20, k3 .. "=" .. v9)
 	end
-	table.sort(v23)
-	return table.concat(v23, ",")
+	table.sort(v20)
+	return table.concat(v20, ",")
 end
-local v24 = {
+local v21 = {
 	{name = "a", kind = 1},
 	{name = "b", kind = 2},
 	{name = "c", kind = 3},
@@ -117,6 +120,6 @@ local v24 = {
 	{name = "e", kind = 1},
 	{name = "f", kind = 1}
 }
-print(m(v24, nil))
-print(m(v24, {skip = {["a*"] = true, b = true}}))
-print(m(v24, {}))
+print(m(v21, nil))
+print(m(v21, {skip = {["a*"] = true, b = true}}))
+print(m(v21, {}))

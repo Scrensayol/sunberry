@@ -971,8 +971,9 @@ fn close_results(ns: &mut [N], p: &Proto, k: usize, call: usize) -> bool {
         return false;
     }
     let last = ns[call].a;
-    // (what closures share is closed on the way to a `return`, which leaves the results alone)
-    let passes = |op: Op| loads(op) || is_fast(op) || op == Op::CLOSEUPVALS;
+    // (what can stand between an open list and what takes it, by the compiler's own rules: see
+    // validateVariadic in Luau's BytecodeBuilder.cpp)
+    let passes = |op: Op| loads(op) || is_fast(op) || matches!(op, Op::CLOSEUPVALS | Op::NAMECALL | Op::NAMECALLUDATA | Op::GETGLOBAL | Op::GETTABLEKS | Op::COVERAGE);
     let Some(reader) = (call + 1..ns.len()).find(|&j| !ns[j].gone && !passes(ns[j].op)) else { return false };
     let n = &mut ns[reader];
     match n.op {

@@ -455,214 +455,185 @@ else
 	v45 = if v46 < v1 then v45 - 1 else v45 * 2
 end
 print(v45)
-local v47 = if v1 == 0 then (if v1 == 3 then
-			(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1 elseif v1 == 0 then 0 + 1 else 0) + 1
-				elseif v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1
-				elseif v1 == 0 then 0 + 1
-				else 0) + 1
-		elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1 elseif v1 == 0 then 0 + 1 else 0) + 1
-		elseif v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1
-		elseif v1 == 0 then 0 + 1
-		else 0) + 1
-	elseif v1 == 3 then
-		(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1 elseif v1 == 0 then 0 + 1 else 0) + 1
-			elseif v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1
-			elseif v1 == 0 then 0 + 1
-			else 0) + 1
-	elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1 elseif v1 == 0 then 0 + 1 else 0) + 1
-	elseif v1 == 1 then (if v1 == 0 then 0 + 1 else 0) + 1
-	elseif v1 == 0 then 0 + 1
-	else 0
+local v47 = 0
+if v1 == 0 then
+	v47 += 1
+end
 if v1 == 1 then
 	v47 += 1
 end
-local v48 = if v1 == 2 then (if v1 == 1 then
-			(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1 elseif v1 == 2 then v47 + 1 else v47) + 1
-				elseif v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1
-				elseif v1 == 2 then v47 + 1
-				else v47) + 1
-		elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1 elseif v1 == 2 then v47 + 1 else v47) + 1
-		elseif v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1
-		elseif v1 == 2 then v47 + 1
-		else v47) + 1
-	elseif v1 == 1 then
-		(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1 elseif v1 == 2 then v47 + 1 else v47) + 1
-			elseif v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1
-			elseif v1 == 2 then v47 + 1
-			else v47) + 1
-	elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1 elseif v1 == 2 then v47 + 1 else v47) + 1
-	elseif v1 == 3 then (if v1 == 2 then v47 + 1 else v47) + 1
-	elseif v1 == 2 then v47 + 1
-	else v47
-if v1 == 3 then
-	v48 += 1
+if v1 == 2 then
+	v47 += 1
 end
-local v49 = if v1 == 0 then (if v1 == 3 then
-			(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1 elseif v1 == 0 then v48 + 1 else v48) + 1
-				elseif v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1
-				elseif v1 == 0 then v48 + 1
-				else v48) + 1
-		elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1 elseif v1 == 0 then v48 + 1 else v48) + 1
-		elseif v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1
-		elseif v1 == 0 then v48 + 1
-		else v48) + 1
-	elseif v1 == 3 then
-		(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1 elseif v1 == 0 then v48 + 1 else v48) + 1
-			elseif v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1
-			elseif v1 == 0 then v48 + 1
-			else v48) + 1
-	elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1 elseif v1 == 0 then v48 + 1 else v48) + 1
-	elseif v1 == 1 then (if v1 == 0 then v48 + 1 else v48) + 1
-	elseif v1 == 0 then v48 + 1
-	else v48
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
 if v1 == 1 then
-	v49 += 1
+	v47 += 1
 end
-local v50 = if v1 == 2 then (if v1 == 1 then
-			(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1 elseif v1 == 2 then v49 + 1 else v49) + 1
-				elseif v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1
-				elseif v1 == 2 then v49 + 1
-				else v49) + 1
-		elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1 elseif v1 == 2 then v49 + 1 else v49) + 1
-		elseif v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1
-		elseif v1 == 2 then v49 + 1
-		else v49) + 1
-	elseif v1 == 1 then
-		(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1 elseif v1 == 2 then v49 + 1 else v49) + 1
-			elseif v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1
-			elseif v1 == 2 then v49 + 1
-			else v49) + 1
-	elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1 elseif v1 == 2 then v49 + 1 else v49) + 1
-	elseif v1 == 3 then (if v1 == 2 then v49 + 1 else v49) + 1
-	elseif v1 == 2 then v49 + 1
-	else v49
+if v1 == 2 then
+	v47 += 1
+end
 if v1 == 3 then
-	v50 += 1
+	v47 += 1
 end
-local v51 = if v1 == 0 then (if v1 == 3 then
-			(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1 elseif v1 == 0 then v50 + 1 else v50) + 1
-				elseif v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1
-				elseif v1 == 0 then v50 + 1
-				else v50) + 1
-		elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1 elseif v1 == 0 then v50 + 1 else v50) + 1
-		elseif v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1
-		elseif v1 == 0 then v50 + 1
-		else v50) + 1
-	elseif v1 == 3 then
-		(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1 elseif v1 == 0 then v50 + 1 else v50) + 1
-			elseif v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1
-			elseif v1 == 0 then v50 + 1
-			else v50) + 1
-	elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1 elseif v1 == 0 then v50 + 1 else v50) + 1
-	elseif v1 == 1 then (if v1 == 0 then v50 + 1 else v50) + 1
-	elseif v1 == 0 then v50 + 1
-	else v50
+if v1 == 0 then
+	v47 += 1
+end
 if v1 == 1 then
-	v51 += 1
+	v47 += 1
 end
-local v52 = if v1 == 2 then (if v1 == 1 then
-			(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1 elseif v1 == 2 then v51 + 1 else v51) + 1
-				elseif v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1
-				elseif v1 == 2 then v51 + 1
-				else v51) + 1
-		elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1 elseif v1 == 2 then v51 + 1 else v51) + 1
-		elseif v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1
-		elseif v1 == 2 then v51 + 1
-		else v51) + 1
-	elseif v1 == 1 then
-		(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1 elseif v1 == 2 then v51 + 1 else v51) + 1
-			elseif v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1
-			elseif v1 == 2 then v51 + 1
-			else v51) + 1
-	elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1 elseif v1 == 2 then v51 + 1 else v51) + 1
-	elseif v1 == 3 then (if v1 == 2 then v51 + 1 else v51) + 1
-	elseif v1 == 2 then v51 + 1
-	else v51
+if v1 == 2 then
+	v47 += 1
+end
 if v1 == 3 then
-	v52 += 1
+	v47 += 1
 end
-local v53 = if v1 == 0 then (if v1 == 3 then
-			(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1 elseif v1 == 0 then v52 + 1 else v52) + 1
-				elseif v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1
-				elseif v1 == 0 then v52 + 1
-				else v52) + 1
-		elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1 elseif v1 == 0 then v52 + 1 else v52) + 1
-		elseif v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1
-		elseif v1 == 0 then v52 + 1
-		else v52) + 1
-	elseif v1 == 3 then
-		(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1 elseif v1 == 0 then v52 + 1 else v52) + 1
-			elseif v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1
-			elseif v1 == 0 then v52 + 1
-			else v52) + 1
-	elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1 elseif v1 == 0 then v52 + 1 else v52) + 1
-	elseif v1 == 1 then (if v1 == 0 then v52 + 1 else v52) + 1
-	elseif v1 == 0 then v52 + 1
-	else v52
+if v1 == 0 then
+	v47 += 1
+end
 if v1 == 1 then
-	v53 += 1
+	v47 += 1
 end
-local v54 = if v1 == 2 then (if v1 == 1 then
-			(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1 elseif v1 == 2 then v53 + 1 else v53) + 1
-				elseif v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1
-				elseif v1 == 2 then v53 + 1
-				else v53) + 1
-		elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1 elseif v1 == 2 then v53 + 1 else v53) + 1
-		elseif v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1
-		elseif v1 == 2 then v53 + 1
-		else v53) + 1
-	elseif v1 == 1 then
-		(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1 elseif v1 == 2 then v53 + 1 else v53) + 1
-			elseif v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1
-			elseif v1 == 2 then v53 + 1
-			else v53) + 1
-	elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1 elseif v1 == 2 then v53 + 1 else v53) + 1
-	elseif v1 == 3 then (if v1 == 2 then v53 + 1 else v53) + 1
-	elseif v1 == 2 then v53 + 1
-	else v53
+if v1 == 2 then
+	v47 += 1
+end
 if v1 == 3 then
-	v54 += 1
+	v47 += 1
 end
-local v55 = if v1 == 0 then (if v1 == 3 then
-			(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1 elseif v1 == 0 then v54 + 1 else v54) + 1
-				elseif v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1
-				elseif v1 == 0 then v54 + 1
-				else v54) + 1
-		elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1 elseif v1 == 0 then v54 + 1 else v54) + 1
-		elseif v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1
-		elseif v1 == 0 then v54 + 1
-		else v54) + 1
-	elseif v1 == 3 then
-		(if v1 == 2 then (if v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1 elseif v1 == 0 then v54 + 1 else v54) + 1
-			elseif v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1
-			elseif v1 == 0 then v54 + 1
-			else v54) + 1
-	elseif v1 == 2 then (if v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1 elseif v1 == 0 then v54 + 1 else v54) + 1
-	elseif v1 == 1 then (if v1 == 0 then v54 + 1 else v54) + 1
-	elseif v1 == 0 then v54 + 1
-	else v54
+if v1 == 0 then
+	v47 += 1
+end
 if v1 == 1 then
-	v55 += 1
+	v47 += 1
 end
-local v56 = if v1 == 2 then (if v1 == 1 then
-			(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1 elseif v1 == 2 then v55 + 1 else v55) + 1
-				elseif v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1
-				elseif v1 == 2 then v55 + 1
-				else v55) + 1
-		elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1 elseif v1 == 2 then v55 + 1 else v55) + 1
-		elseif v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1
-		elseif v1 == 2 then v55 + 1
-		else v55) + 1
-	elseif v1 == 1 then
-		(if v1 == 0 then (if v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1 elseif v1 == 2 then v55 + 1 else v55) + 1
-			elseif v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1
-			elseif v1 == 2 then v55 + 1
-			else v55) + 1
-	elseif v1 == 0 then (if v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1 elseif v1 == 2 then v55 + 1 else v55) + 1
-	elseif v1 == 3 then (if v1 == 2 then v55 + 1 else v55) + 1
-	elseif v1 == 2 then v55 + 1
-	else v55
+if v1 == 2 then
+	v47 += 1
+end
 if v1 == 3 then
-	v56 += 1
+	v47 += 1
 end
-print(v56)
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+if v1 == 0 then
+	v47 += 1
+end
+if v1 == 1 then
+	v47 += 1
+end
+if v1 == 2 then
+	v47 += 1
+end
+if v1 == 3 then
+	v47 += 1
+end
+print(v47)

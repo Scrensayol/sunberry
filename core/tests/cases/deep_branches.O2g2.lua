@@ -324,64 +324,184 @@ local v60 = (n + 59) % 5
 acc = if v60 == 0 then acc + 59 elseif n > 7 then acc - 1 else acc * 2
 print(acc)
 local hits = 0
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
-hits = if n == 0 then hits + 1 else hits
-hits = if n == 1 then hits + 1 else hits
-hits = if n == 2 then hits + 1 else hits
-hits = if n == 3 then hits + 1 else hits
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
+if n == 0 then
+	hits += 1
+end
+if n == 1 then
+	hits += 1
+end
+if n == 2 then
+	hits += 1
+end
+if n == 3 then
+	hits += 1
+end
 print(hits)

@@ -6,15 +6,12 @@ local function bound(v)
 	calls += 1
 	return v
 end
-local v1 = __rosetta
-calls = if v1 then calls else calls + 1
-local v2 = 1
-local v3 = __rosetta
-calls = if v3 then calls else calls + 1
-local v4 = 3
-local v5 = __rosetta
-calls = if v5 then calls else calls + 1
-for i = v2, v4 do
+bound()
+local v1 = 1
+bound()
+local v2 = 3
+bound()
+for i = v1, v2 do
 	print("bounded", i)
 end
 print("bound calls", calls)

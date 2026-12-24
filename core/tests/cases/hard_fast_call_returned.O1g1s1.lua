@@ -13,17 +13,17 @@ local function fn3(_, _, p2)
 	local v6 = 1
 	local v7
 	v7 = 8
-	local min
+	local v8
 	if type(p2) == "number" then
-		local v8 = p2
-		min = math.min
-		min = min(v7, v8)
-	else
 		local v9 = p2
-		min = math.max
-		min = min(v7, v9)
+		v8 = math.min
+		v8 = v8(v7, v9)
+	else
+		local v10 = p2
+		v8 = math.max
+		v8 = v8(v7, v10)
 	end
-	return v6, min
+	return v6, v8
 end
 note(fn3(3, 2, 7))
 print(2)

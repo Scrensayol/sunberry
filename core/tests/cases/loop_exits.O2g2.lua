@@ -90,8 +90,9 @@ print(findKey({"x", "y", "z"}, "y"), (findKey({"x"}, "q")))
 local function conv(list)
 	local out = {}
 	for _, v5 in list do
-		local v6 = typeof(v5)
-		v5 = if v6 == "number" then v5 else tonumber(v5) or -1
+		if typeof(v5) ~= "number" then
+			v5 = tonumber(v5) or -1
+		end
 		table.insert(out, v5 * 2)
 	end
 	return table.concat(out, ",")
@@ -100,8 +101,9 @@ local function conv2(n)
 	local out2 = {}
 	for i6 = 1, n do
 		local i7 = i6
-		local v7 = i7 % 2
-		i7 = if v7 == 0 then i7 * 100 else i7
+		if i7 % 2 == 0 then
+			i7 *= 100
+		end
 		table.insert(out2, i7)
 	end
 	return table.concat(out2, ",")
@@ -131,8 +133,8 @@ local function m(items, opts)
 		end
 	end
 	local keys = {}
-	for k3, v8 in res do
-		table.insert(keys, k3 .. "=" .. v8)
+	for k3, v6 in res do
+		table.insert(keys, k3 .. "=" .. v6)
 	end
 	table.sort(keys)
 	return table.concat(keys, ",")

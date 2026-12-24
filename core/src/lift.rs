@@ -135,6 +135,8 @@ struct Lifter<'a> {
     rescue: Option<Rescue>,
     // only look for inlined calls that end within their block
     bounded: bool,
+    // the last test that turned out to be an `if` assigning a variable (see value_region)
+    assigned_at: usize,
     // every jump's target and index, by target
     jumps: Vec<(usize, usize)>,
     // the debug info's locals: where each register's start and end, and the starts and ends by pc
@@ -428,6 +430,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         region_cap: usize::MAX,
         rescue,
         bounded,
+        assigned_at: usize::MAX,
         jumps: Vec::new(),
         locals_of,
         starts_at,
@@ -1847,6 +1850,17 @@ impl Lifter<'_> {
                 self.emit(Stmt::Return(values))?
             }
             ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR => {
+                // `x and y` as one instruction has worked y out already, whatever x is: y is a
+                // variable (the compiler jumps over anything else), and written into the
+                // expression it would only run when x lets it
+                if matches!(i.op, AND | OR)
+                    && let Slot::Pending(id) = self.slots[c as usize]
+                {
+                    let index = self.index_of(id);
+                    if !matches!(&self.pending[index].value, Value::Expr(e) if calls_nothing(e)) {
+                        self.flush_keeping(index + 1, &[b, c])?;
+                    }
+                }
                 let mut v = self.take_exprs(&[b, c])?.into_iter();
                 let (mut l, mut r) = (v.next().unwrap(), v.next().unwrap());
                 // a runtime `x ^ y` is pow(); with y a constant 2, 0.5 or 3 the recompiled code
@@ -2962,6 +2976,39 @@ impl Lifter<'_> {
             }
             return Ok(None);
         };
+        // A register that has its value and gets another one only on some ways through is a
+        // variable an `if` assigns (`n = 0; if c then n += 1 end`), not a conditional value:
+        // the compiler gives each side of those its own write. Written as one, it would copy what
+        // the variable held into each side, and work it out after the test instead of before.
+        // Two values do start like that: `x and y` tests its own result, and a comparison's
+        // `false` is there first
+        let preset = |k: usize| match (first..k).rev().find(|&j| liveness::writes(&self.insns[j]).has(result)) {
+            Some(j) => self.insns[j].op == Op::LOADB,
+            None => matches!(self.slots[result as usize], Slot::Pending(id) if matches!(&self.pending[self.index_of(id)].value, Value::Expr(Expr::Bool(_)))),
+        };
+        let own = |i: &Insn| matches!(i.op, Op::JUMPIF | Op::JUMPIFNOT) && i.a == result;
+        // (whether what the register holds before each instruction can still be there at the join)
+        // (and whether it can be replaced on the way there)
+        let mut stays = vec![false; join_index - first + 1];
+        let mut replaced = stays.clone();
+        stays[join_index - first] = true;
+        for k in (first..join_index).rev() {
+            let i = &self.insns[k];
+            let on = !matches!(i.op, Op::JUMP | Op::JUMPX) && !(i.op == Op::LOADB && i.c != 0) && stays[k + 1 - first];
+            let away = i.target().and_then(|t| self.index_of.get(t)).is_some_and(|&t| t > k && t <= join_index && stays[t - first]);
+            let writes = liveness::writes(i).has(result);
+            stays[k - first] = i.op == Op::RETURN || !writes && (on || away);
+            let falls = !matches!(i.op, Op::JUMP | Op::JUMPX | Op::RETURN) && !(i.op == Op::LOADB && i.c != 0);
+            let ahead = |s: &[bool]| falls && s[k + 1 - first] || i.target().and_then(|t| self.index_of.get(t)).is_some_and(|&t| t > k && t <= join_index && s[t - first]);
+            replaced[k - first] = writes || ahead(&replaced);
+        }
+        if (first..join_index).any(|k| is_test(self.insns[k].op) && !own(&self.insns[k]) && stays[k - first] && replaced[k - first] && self.live_in[k].has(result) && !preset(k)) {
+            if self.trace {
+                eprintln!("       no value region at {}: R{result} is a variable", insn.pc);
+            }
+            self.assigned_at = first;
+            return Ok(None);
+        }
         // a value still pending in the result register that the region never reads is
         // settled before it starts (it still has to be evaluated, just not in here), and before
         // the target is chosen: settling a pending assignment leaves the local in the register
@@ -3172,6 +3219,10 @@ impl Lifter<'_> {
                     }
                     i = next;
                     continue;
+                }
+                // (a statement, then, and there's no room for one here)
+                if self.assigned_at == i {
+                    return Err(self.unsupported("an assignment inside an expression"));
                 }
             }
             if is_test(insn.op) {
