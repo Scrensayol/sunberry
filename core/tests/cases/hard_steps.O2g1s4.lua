@@ -1,0 +1,33 @@
+local function counter(p1)
+	local v2 = p1
+	return function(p3)
+		v2 += p3
+		return v2
+	end, function()
+		return v2
+	end
+end
+local v4 = 2
+local function add(p5)
+	v4 += p5
+	return v4
+end
+local v6 = v4
+local v7 = function()
+	return v6
+end
+add(1)
+add(2)
+add(3)
+local v8 = {}
+for v in string.gmatch("one two three", "%a+") do
+	if #v > 3 then
+		v8[#v8 + 1] = string.upper(v)
+	else
+		v8[#v8 + 1] = v
+	end
+end
+local function pick(...)
+	return select("#", ...), (select(2, ...))
+end
+print(v7(), table.concat(v8, ","), pick("a", "b", "c"))

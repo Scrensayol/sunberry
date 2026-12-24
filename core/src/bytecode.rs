@@ -143,9 +143,25 @@ pub struct Proto {
     pub upvalue_names: Vec<Vec<u8>>,
     // the compiler's type info for the function, as stored (see `param_types`)
     pub type_info: Vec<u8>,
+    // not in the file: it had line info and names for its locals, and they were lies
+    pub stripped: bool,
 }
 
 impl Proto {
+    // Line info and names no compiler writes: both words of an instruction are on its line, and a
+    // name is an identifier
+    pub fn debug_info_lies(&self) -> bool {
+        let lines = self.lines.as_ref().is_some_and(|l| self.insns().iter().any(|i| i.len() == 2 && l.get(i.pc) != l.get(i.pc + 1)));
+        let names = self.locals.iter().map(|l| &l.name).chain(&self.upvalue_names);
+        lines || names.filter(|n| !n.is_empty()).any(|n| !crate::print::is_identifier(n))
+    }
+
+    pub fn strip_debug_info(&mut self) {
+        self.stripped = self.lines.take().is_some();
+        self.locals.clear();
+        self.upvalue_names.clear();
+    }
+
     // Parameter types from the compiler's type info, as annotation text: only those an
     // annotation can say exactly (`number`, `string?`, a userdata type the host named), not
     // `any` or the ones that need a shape (tables, functions)
@@ -232,6 +248,9 @@ pub struct Chunk {
     pub types_version: u8,
     // userdata type names the compiler was given, by index from 1 (types version 3)
     pub userdata_types: Vec<(u8, Vec<u8>)>,
+    // not in the file: this is a changed copy of code that didn't lift as it was, and gets less
+    // work before the next one is tried
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -472,6 +491,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             locals,
             upvalue_names,
             type_info,
+            stripped: false,
         });
     }
 
@@ -484,7 +504,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             return Err(ReadError("child proto out of range".into()));
         }
     }
-    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types })
+    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false })
 }
 
 fn decode_ops(mut code: Vec<u32>, key: u8) -> Result<Vec<u32>, ReadError> {

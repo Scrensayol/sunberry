@@ -13,11 +13,12 @@ for source in "$root"/core/tests/cases/*.luau "$root"/luau-lifter/tests/cases/*.
 		"$rosetta" compile "$source" --profile "$profile" -o "$root/core/tests/cases/$name.$profile.luauc"
 	done
 done
-# the hard_* cases also keep the hard tier's rewrite they were added for (name.O1g1x2.luauc is
-# O1g1+x2): Rosetta seeds each rewrite from the bytecode, so a new Rosetta may rewrite it apart
-for bytecode in "$root"/core/tests/cases/hard_*.*x*.luauc; do
+# the hard_* cases also keep the hostile tier's rewrite they were added for (name.O1g1x2.luauc is
+# O1g1+x2, name.O2g1s4.luauc is O2g1+s4): Rosetta seeds each rewrite from the bytecode, so a new
+# Rosetta may rewrite it apart
+for bytecode in "$root"/core/tests/cases/hard_*.*[xs][0-9]*.luauc; do
 	file=$(basename "$bytecode" .luauc)
 	name=${file%%.*}
-	profile=$(echo "${file#*.}" | sed 's/x/+x/')
+	profile=$(echo "${file#*.}" | sed 's/[xs]/+&/')
 	"$rosetta" compile "$root/core/tests/cases/$name.luau" --profile "$profile" -o "$bytecode"
 done

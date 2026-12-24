@@ -58,15 +58,6 @@ enum Operand {
     Method(Expr, Vec<u8>),
 }
 
-impl Operand {
-    fn expr(self) -> Expr {
-        match self {
-            Operand::Expr(e) => e,
-            Operand::Method(..) => unreachable!("methods are only read by CALL"),
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Fastcall {
     call_pc: usize,
@@ -397,7 +388,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.index_of = index_of;
     // (retries that multiply with each nested `if` can take minutes on junk the compiler never
     // writes; five times the most the cases and generated programs take is enough)
-    lifter.work_limit = 1_000_000 + 200 * lifter.insns.len();
+    lifter.work_limit = (1_000_000 + 200 * lifter.insns.len()) / if chunk.retry { 8 } else { 1 };
     lifter.block(0, lifter.insns.len(), &[proto.code.len()])?;
     lifter.flush()?;
     let raw = lifter.body.clone();
@@ -1307,11 +1298,16 @@ impl Lifter<'_> {
         Ok(out)
     }
 
-    fn take_exprs(&mut self, regs: &[u8]) -> Result<Vec<Expr>, Error> {
-        self.take(regs)?.into_iter().map(|o| match o {
+    // (only a CALL reads a method)
+    fn plain(&self, o: Operand) -> Result<Expr, Error> {
+        match o {
             Operand::Expr(e) => Ok(e),
             Operand::Method(..) => Err(self.unsupported("NAMECALL result read as a value")),
-        }).collect()
+        }
+    }
+
+    fn take_exprs(&mut self, regs: &[u8]) -> Result<Vec<Expr>, Error> {
+        self.take(regs)?.into_iter().map(|o| self.plain(o)).collect()
     }
 
     fn take1(&mut self, reg: u8) -> Result<Expr, Error> {
@@ -1399,10 +1395,10 @@ impl Lifter<'_> {
                 }
                 let mut values = self.take(&operands)?.into_iter();
                 let key = match key {
-                    Some(_) => values.next().unwrap().expr(),
+                    Some(_) => self.plain(values.next().unwrap())?,
                     None => key_const.unwrap(),
                 };
-                let value = values.next().unwrap().expr();
+                let value = self.plain(values.next().unwrap())?;
                 // taking the operands can turn older values into locals, the table included
                 if self.slots[table_reg as usize] == Slot::Pending(table_id)
                     && self.index_of(table_id) + 1 == self.pending.len()
@@ -1439,6 +1435,15 @@ impl Lifter<'_> {
 
     fn closure(&mut self, at: usize, target: u8, proto: usize) -> Result<usize, Error> {
         let captures = self.insns[at + 1..].iter().take_while(|i| i.op == Op::CAPTURE).copied().collect::<Vec<_>>();
+        // (the register is set to the closure before its captures are, so one that takes its own
+        // register by value takes itself, whatever was there: a dead local's register used again)
+        let own = captures.iter().any(|c| c.a == 0 && c.b == target);
+        // (into a variable from outside: a function of its own first, then that)
+        let into = own && matches!(self.slots[target as usize], Slot::Local(_)) && self.assigns(target).is_some();
+        if own && !into {
+            self.clear(target)?;
+            self.slots[target as usize] = Slot::Free;
+        }
         let self_capture = captures.iter().any(|c| c.a != 2 && c.b == target) && self.slots[target as usize] == Slot::Free;
         // captured registers have to hold locals: their values (and everything older) become
         // locals, the rest can stay pending
@@ -1459,7 +1464,10 @@ impl Lifter<'_> {
         if let Some(index) = newest {
             self.flush_keeping(index + 1, &captured)?;
         }
-        let local = if self_capture {
+        let local = if into {
+            self.flush_for_statement()?;
+            Some(self.new_local(u8::MAX, self.pc))
+        } else if self_capture {
             self.flush_for_statement()?;
             let local = self.new_local(target, self.pc);
             self.slots[target as usize] = Slot::Local(local);
@@ -1470,6 +1478,7 @@ impl Lifter<'_> {
         let mut list = Vec::new();
         for c in &captures {
             list.push(match c.a {
+                0 if into && c.b == target => Capture::Local(local.unwrap()),
                 0 | 1 => match self.slots[c.b as usize] {
                     Slot::Local(l) => {
                         if c.a == 0 {
@@ -1494,7 +1503,10 @@ impl Lifter<'_> {
         match local {
             Some(local) => {
                 self.made.push((proto, local, closure.captures.clone()));
-                self.emit(Stmt::LocalFunction { local, closure })?
+                self.emit(Stmt::LocalFunction { local, closure })?;
+                if into {
+                    self.write(target, Expr::Local(local))?
+                }
             }
             None => self.write(target, Expr::Closure(Box::new(closure)))?,
         }
@@ -1680,7 +1692,7 @@ impl Lifter<'_> {
                     self.slots[a as usize] = Slot::Local(local);
                 }
                 let func = operands.next().unwrap();
-                let args = operands.map(Operand::expr).collect::<Vec<_>>();
+                let args = operands.map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?;
                 let multret = c == 0 || c > 2;
                 let call = match (func, method) {
                     (Operand::Method(object, name), _) => Expr::MethodCall { object: Box::new(object), method: name, args, multret },
@@ -1846,7 +1858,7 @@ impl Lifter<'_> {
         if let Some(table_id) = constructing {
             // a constructor copies its items into their registers in order, like call arguments
             self.args_in_order = true;
-            let values = self.take(&regs);
+            let values = self.take_exprs(&regs);
             self.args_in_order = false;
             let values = values?;
             // anything else above the table (an inlined body's own locals, say) was evaluated
@@ -1858,25 +1870,55 @@ impl Lifter<'_> {
             if self.slots[table_reg as usize] == Slot::Pending(table_id) && self.index_of(table_id) + 1 == self.pending.len() {
                 let index = self.index_of(table_id);
                 let Value::Table(fields, positional) = &mut self.pending[index].value else { unreachable!() };
-                for operand in values {
+                for value in values {
                     *positional += 1;
-                    fields.push(Field::Positional(operand.expr()));
+                    fields.push(Field::Positional(value));
                 }
                 return Ok(());
             }
             if count == 0 {
-                return Err(self.unsupported("open SETLIST into a constructor that had to become a local"));
+                if start != 1 || !self.untouched_table(table_reg) {
+                    return Err(self.unsupported("open SETLIST into a constructor that had to become a local"));
+                }
+                return self.fill_table(table_reg, values);
             }
             let table = self.take1(table_reg)?;
-            let values = values.into_iter().map(Operand::expr).collect::<Vec<_>>();
             return self.store_list(table, values, start);
         }
         if count == 0 {
-            return Err(self.unsupported("open SETLIST outside a constructor"));
+            if start != 1 || !self.untouched_table(table_reg) {
+                return Err(self.unsupported("open SETLIST outside a constructor"));
+            }
+            let values = self.take_exprs(&regs)?;
+            return self.fill_table(table_reg, values);
         }
         let table = self.take1(table_reg)?;
         let values = self.take_exprs(&regs)?;
         self.store_list(table, values, start)
+    }
+
+    // The table in a register is as empty as when it was made, and nothing has seen it: an inlined
+    // body's statements among a constructor's items made it a local before it had any
+    fn untouched_table(&self, reg: u8) -> bool {
+        for insn in self.insns[..self.at].iter().rev() {
+            if insn.op == Op::NEWTABLE && insn.a == reg {
+                return true;
+            }
+            if liveness::reads(insn).has(reg) || liveness::writes(insn).has(reg) {
+                return false;
+            }
+        }
+        false
+    }
+
+    // so it can be made again with all of them, the last one open
+    fn fill_table(&mut self, reg: u8, values: Vec<Expr>) -> Result<(), Error> {
+        let table = self.take1(reg)?;
+        if !matches!(table, Expr::Local(_)) {
+            return Err(self.unsupported("SETLIST into a table that is not a local"));
+        }
+        let fields = values.into_iter().map(Field::Positional).collect();
+        self.emit(Stmt::Assign { targets: vec![table], values: vec![Expr::Table(fields)] })
     }
 
     fn store_list(&mut self, table: Expr, values: Vec<Expr>, start: u32) -> Result<(), Error> {
@@ -2214,7 +2256,8 @@ impl Lifter<'_> {
                     _ => None,
                 };
                 let ignore = pending.map(|_| a).into_iter().collect::<Vec<_>>();
-                let pred = self.take_ignoring(&[a], &ignore)?.pop().unwrap().expr();
+                let pred = self.take_ignoring(&[a], &ignore)?.pop().unwrap();
+                let pred = self.plain(pred)?;
                 let subject = pending.filter(|_| self.slots[a as usize] == Slot::Free);
                 Test { pred, jump_when: insn.op == JUMPIF, subject }
             }
@@ -2412,7 +2455,7 @@ impl Lifter<'_> {
             let first_pc = self.insns[nodes[0]].pc;
             let inner = nodes.iter().copied().find(|&t| {
                 let target = normalize(self.insns[t].target().unwrap());
-                target > first_pc && target < then_pc && !starts.contains(&target)
+                target > first_pc && target < then_pc && starts.binary_search(&target).is_err()
             });
             match inner {
                 // the last test decides the then branch; the first starts the condition
@@ -3080,16 +3123,21 @@ impl Lifter<'_> {
             live = live.union(self.live_in.get(*landing).copied().unwrap_or_default());
         }
         let mut joined = written.intersect(live).without(internal);
-        // the loop's own registers (a generic for's iterator state) are free again where a far exit
-        // lands, and the code there can read them: a far exit that writes one on its way out (a
+        // the loop's own registers (a generic for's iterator state) are free again past its end and
+        // where a far exit lands, and the code there can read them: a way out that writes one (a
         // copy of what follows the loop, in rewritten code) writes a variable from before the loop
+        let mut own = Regs::default();
+        for &(r, _) in vars {
+            own.add(r as usize);
+        }
+        let mut after = self.live_in.get(exit).copied().unwrap_or_default();
         if let Some((_, landing, _)) = far {
-            let mut own = Regs::default();
-            for &(r, _) in vars {
-                own.add_range(r as usize, r as usize + 1);
-            }
-            let landing_live = self.live_in.get(*landing).copied().unwrap_or_default();
-            joined = joined.union(written.intersect(landing_live).intersect(internal).without(own));
+            after = after.union(self.live_in.get(*landing).copied().unwrap_or_default());
+        }
+        joined = joined.union(written.intersect(after).intersect(internal).without(own));
+        // (what the loop itself left in them, a limit or a step, no source can say)
+        if written.intersect(after).intersect(own) != Regs::default() || after.intersect(internal).without(written) != Regs::default() {
+            return Err(self.unsupported("a loop's own registers read past the loop"));
         }
         let joined = joined.iter().collect::<Vec<_>>();
         // `repeat ... until c` with a `continue` (which goes to c): what c reads from the body
@@ -3296,7 +3344,8 @@ impl Lifter<'_> {
         // (the loop instruction reads its registers on every iteration: that's the loop, not
         // a reason to keep the values in locals)
         let header = [a + 2, a, a + 1];
-        let mut v = self.take_ignoring(&header, &header)?.into_iter().map(Operand::expr);
+        let v = self.take_ignoring(&header, &header)?;
+        let mut v = v.into_iter().map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?.into_iter();
         let (from, to, step) = (v.next().unwrap(), v.next().unwrap(), v.next().unwrap());
         let step = (step != Expr::Number(1.0)).then_some(step);
         let var = self.new_local(a + 2, self.insns[prep + 1].pc);
@@ -3334,7 +3383,8 @@ impl Lifter<'_> {
             }
             _ => {
                 let header = [a, a + 1, a + 2];
-                let mut values = self.take_ignoring(&header, &header)?.into_iter().map(Operand::expr).collect::<Vec<_>>();
+                let values = self.take_ignoring(&header, &header)?;
+                let mut values = values.into_iter().map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?;
                 while values.len() > 1 && values.last() == Some(&Expr::Nil) {
                     values.pop();
                 }
@@ -4235,7 +4285,8 @@ impl Lifter<'_> {
     // an early `return` from a region lifted as a function body: the result registers' values
     fn ret_from(&mut self, targets: &[u8]) -> Result<(), Error> {
         // (the reads after the end are this return's own)
-        let values = self.take_ignoring(targets, targets)?.into_iter().map(Operand::expr).collect();
+        let values = self.take_ignoring(targets, targets)?;
+        let values = values.into_iter().map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?;
         self.emit(Stmt::Return(values))
     }
 
@@ -4432,10 +4483,7 @@ impl Lifter<'_> {
         let operands = self
             .take_ignoring(&regs, &ignore)?
             .into_iter()
-            .map(|o| match o {
-                Operand::Expr(e) => Ok(e),
-                Operand::Method(..) => Err(self.unsupported("NAMECALL result read as a value")),
-            })
+            .map(|o| self.plain(o))
             .collect::<Result<Vec<_>, _>>()?;
         let mut operands = operands.into_iter();
         let mut args = plan

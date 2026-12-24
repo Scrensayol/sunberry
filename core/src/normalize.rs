@@ -4,27 +4,31 @@
 // do the same, and registers moved away from where the compiler puts them. The lifter replays
 // the compiler, so it needs those shapes back. Only used when a script doesn't lift as it is.
 
-use crate::bytecode::{Constant, Insn, Op, Proto};
+use crate::{
+    bytecode::{Constant, Insn, Op, Proto},
+    simplify::{Level, finish, simplify},
+    structure::structure,
+};
 
 #[derive(Clone, Copy)]
-struct N {
-    op: Op,
-    a: u8,
-    b: u8,
-    c: u8,
-    d: i32,
-    aux: u32,
+pub struct N {
+    pub op: Op,
+    pub a: u8,
+    pub b: u8,
+    pub c: u8,
+    pub d: i32,
+    pub aux: u32,
     // the instruction it jumps to, by index
-    target: Option<usize>,
-    line: u32,
-    old_pc: usize,
-    gone: bool,
+    pub target: Option<usize>,
+    pub line: u32,
+    pub old_pc: usize,
+    pub gone: bool,
     // for a FORNLOOP nothing reaches, kept as where its loop ends: its FORNPREP's index
-    paired: Option<usize>,
+    pub paired: Option<usize>,
 }
 
 // D shares its bits with B and C
-fn set_d(n: &mut N, d: i32) {
+pub(crate) fn set_d(n: &mut N, d: i32) {
     n.d = d;
     n.b = d as u16 as u8;
     n.c = (d as u16 >> 8) as u8;
@@ -35,7 +39,7 @@ fn word_of(n: &N) -> u32 {
 }
 
 // never falls through to the next instruction
-fn ends(n: &N) -> bool {
+pub(crate) fn ends(n: &N) -> bool {
     matches!(n.op, Op::JUMP | Op::JUMPBACK | Op::JUMPX | Op::RETURN | Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT)
         || n.op == Op::LOADB && n.c != 0
 }
@@ -45,7 +49,7 @@ fn jumps_in_c(op: Op) -> bool {
     matches!(op, Op::LOADB | Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL)
 }
 
-fn decode(p: &Proto) -> Vec<N> {
+pub(crate) fn decode(p: &Proto) -> Vec<N> {
     let insns = p.insns();
     let mut index_of = vec![usize::MAX; p.code.len() + 1];
     for (k, i) in insns.iter().enumerate() {
@@ -59,7 +63,8 @@ fn decode(p: &Proto) -> Vec<N> {
     insns
         .iter()
         .map(|i| N {
-            op: i.op,
+            // (CALLFB is a CALL that also counts what it calls: the same thing to everything here)
+            op: if i.op == Op::CALLFB { Op::CALL } else { i.op },
             a: i.a,
             b: i.b,
             c: i.c,
@@ -75,7 +80,7 @@ fn decode(p: &Proto) -> Vec<N> {
 }
 
 // the surviving instruction control reaches from k on: k itself, or the next one that isn't gone
-fn live_from(ns: &[N], mut k: usize) -> usize {
+pub(crate) fn live_from(ns: &[N], mut k: usize) -> usize {
     while k < ns.len() && ns[k].gone {
         k += 1;
     }
@@ -131,7 +136,7 @@ fn reg_fields(n: &N) -> (Vec<u32>, Vec<u32>, Option<(u8, i32)>) {
     (main, aux, range)
 }
 
-fn regs_of(n: &N) -> Vec<u8> {
+pub(crate) fn regs_of(n: &N) -> Vec<u8> {
     let (main, aux, range) = reg_fields(n);
     let w = word_of(n);
     let mut out = main.iter().map(|&s| (w >> s) as u8).chain(aux.iter().map(|&s| (n.aux >> s) as u8)).collect::<Vec<_>>();
@@ -176,13 +181,61 @@ impl Known {
 // loaded with a boolean and tested, b <= a * a) always go one way: they become a jump, or
 // nothing. Returns whether any did.
 fn fold_branches(ns: &mut [N], p: &Proto) -> bool {
-    // (only on the top two registers of the frame, past everything the code itself uses: where
-    // the always-one-way branches put theirs. The compiler's own constant tests, which -O0
-    // leaves, test the code's registers, and stay)
-    let mut scratch = [false; 256];
-    for r in (p.max_stack as usize).saturating_sub(2)..(p.max_stack as usize).min(256) {
-        scratch[r] = true;
+    let test = |n: &N| matches!(n.op, Op::JUMPIF | Op::JUMPIFNOT | Op::JUMPIFLE | Op::JUMPIFLT | Op::JUMPIFNOTLE | Op::JUMPIFNOTLT);
+    let decided = decided_tests(ns, p);
+    // (only on registers the code itself never uses: ones nothing reads but tests, and arithmetic
+    // for another of them. The compiler's own constant tests, which -O0 leaves, test the code's
+    // registers, and stay. What only such a test's other way gets to doesn't count: junk reads
+    // anything)
+    let mut live = vec![false; ns.len()];
+    let mut work = vec![0];
+    while let Some(k) = work.pop() {
+        if k < ns.len() && !std::mem::replace(&mut live[k], true) {
+            if decided[k] != Some(false) {
+                work.extend(ns[k].target);
+            }
+            if decided[k] != Some(true) && falls(&ns[k]) {
+                work.push(k + 1);
+            }
+        }
     }
+    let highest = ns.iter().filter(|n| n.op == Op::CALL && n.c == 0 || n.op == Op::GETVARARGS && n.b == 0).map(|n| n.a).max().unwrap_or(0);
+    let mut scratch = [true; 256];
+    loop {
+        let before = scratch;
+        for (k, n) in ns.iter().enumerate().filter(|(k, n)| live[*k] && !n.gone && !test(n)) {
+            if matches!(n.op, Op::MUL | Op::ADD | Op::SUB) && scratch[n.a as usize] {
+                continue;
+            }
+            let open = matches!(n.op, Op::CALL | Op::RETURN) && n.b == 0 || n.op == Op::SETLIST && n.c == 0;
+            for r in reads_at(ns, k).into_iter().chain((n.op == Op::CAPTURE && n.a <= 1).then_some(n.b)) {
+                if !open || r <= highest {
+                    scratch[r as usize] = false;
+                }
+            }
+        }
+        if scratch == before {
+            break;
+        }
+    }
+    let mut changed = false;
+    for (n, decided) in ns.iter_mut().zip(decided) {
+        let two = matches!(n.op, Op::JUMPIFLE | Op::JUMPIFLT | Op::JUMPIFNOTLE | Op::JUMPIFNOTLT);
+        let Some(jumps) = decided.filter(|_| scratch[n.a as usize] && (!two || scratch[(n.aux & 0xff) as usize])) else { continue };
+        if jumps {
+            n.op = Op::JUMP;
+            n.a = 0;
+        } else {
+            n.gone = true;
+        }
+        changed = true;
+    }
+    changed
+}
+
+// Tests of constants worked out in the same straight run: whether each always jumps, or never does
+fn decided_tests(ns: &[N], p: &Proto) -> Vec<Option<bool>> {
+    let mut out = vec![None; ns.len()];
     let mut leader = vec![false; ns.len() + 1];
     for n in ns.iter() {
         if let Some(t) = n.target {
@@ -190,7 +243,6 @@ fn fold_branches(ns: &mut [N], p: &Proto) -> bool {
         }
     }
     let mut known: [Option<Known>; 256] = [None; 256];
-    let mut changed = false;
     for k in 0..ns.len() {
         if leader[k] || (k > 0 && ends(&ns[k - 1])) {
             known = [None; 256];
@@ -203,9 +255,7 @@ fn fold_branches(ns: &mut [N], p: &Proto) -> bool {
             Some(Known::Num(x)) => Some(x),
             _ => None,
         };
-        // Some(true): always jumps, Some(false): never
-        let tested_scratch = scratch[n.a as usize] && (!matches!(n.op, Op::JUMPIFLE | Op::JUMPIFLT | Op::JUMPIFNOTLE | Op::JUMPIFNOTLT) || scratch[(n.aux & 0xff) as usize]);
-        let decided = if !tested_scratch { None } else { match n.op {
+        out[k] = match n.op {
             Op::JUMPIF => known[n.a as usize].map(Known::truthy),
             Op::JUMPIFNOT => known[n.a as usize].map(|v| !v.truthy()),
             Op::JUMPIFLE | Op::JUMPIFLT | Op::JUMPIFNOTLE | Op::JUMPIFNOTLT => match (num(n.a, &known), num(n.aux as u8, &known)) {
@@ -218,15 +268,8 @@ fn fold_branches(ns: &mut [N], p: &Proto) -> bool {
                 _ => None,
             },
             _ => None,
-        } };
-        if let Some(jumps) = decided {
-            if jumps {
-                ns[k].op = Op::JUMP;
-                ns[k].a = 0;
-            } else {
-                ns[k].gone = true;
-            }
-            changed = true;
+        };
+        if out[k].is_some() {
             known = [None; 256];
             continue;
         }
@@ -270,10 +313,10 @@ fn fold_branches(ns: &mut [N], p: &Proto) -> bool {
             known[n.a as usize] = Some(v);
         }
     }
-    changed
+    out
 }
 
-fn falls(n: &N) -> bool {
+pub(crate) fn falls(n: &N) -> bool {
     !ends(n)
 }
 
@@ -452,6 +495,9 @@ fn reads(n: &N) -> Vec<u8> {
                 out.extend((n.a as u32..n.a as u32 + n.b as u32).map(|r| r as u8));
             }
         }
+        // (only these: where the result goes, and self, are written)
+        Op::CONCAT => return (n.b..=n.c.max(n.b)).collect(),
+        Op::NAMECALL => return vec![n.b],
         Op::RETURN | Op::SETLIST => {
             if let (_, _, Some((s, -1))) = reg_fields(n) {
                 out.extend(s..=255);
@@ -475,7 +521,7 @@ fn reads(n: &N) -> Vec<u8> {
 // arithmetic on numbers, and everything reading it is that arithmetic for another such register.
 // what instruction k reads: a run to the top only up to where the open results it takes start,
 // which the instruction just before it (a call or GETVARARGS) wrote itself
-fn reads_at(ns: &[N], k: usize) -> Vec<u8> {
+pub(crate) fn reads_at(ns: &[N], k: usize) -> Vec<u8> {
     let n = &ns[k];
     if let (_, _, Some((s, -1))) = reg_fields(n)
         && matches!(n.op, Op::CALL | Op::RETURN | Op::SETLIST)
@@ -489,47 +535,6 @@ fn reads_at(ns: &[N], k: usize) -> Vec<u8> {
         return out;
     }
     reads(n)
-}
-
-// what's read later along some path from just after each instruction
-fn live_after(ns: &[N]) -> Vec<crate::liveness::Regs> {
-    use crate::liveness::Regs;
-    let n = ns.len();
-    let succ = |k: usize| {
-        let mut v = Vec::new();
-        if let Some(t) = ns[k].target {
-            v.push(live_from(ns, t));
-        }
-        if falls(&ns[k]) {
-            v.push(live_from(ns, k + 1));
-        }
-        v
-    };
-    let mut live_in = vec![Regs::default(); n + 1];
-    loop {
-        let mut changed = false;
-        for k in (0..n).rev() {
-            if ns[k].gone {
-                continue;
-            }
-            let out = succ(k).into_iter().filter(|&s| s < n).fold(Regs::default(), |a, s| a.union(live_in[s]));
-            let mut reads = Regs::default();
-            for x in reads_at(ns, k) {
-                reads.add(x as usize);
-            }
-            let m = &ns[k];
-            let writes = crate::liveness::writes(&crate::bytecode::Insn::from_parts(m.op, m.a, m.b, m.c, m.aux, word_of(m)));
-            let inn = reads.union(out.without(writes));
-            if inn != live_in[k] {
-                live_in[k] = inn;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    (0..n).map(|k| if ns[k].gone { Regs::default() } else { succ(k).into_iter().filter(|&s| s < n).fold(Regs::default(), |a, s| a.union(live_in[s])) }).collect()
 }
 
 fn drop_dead_loads(ns: &mut [N], p: &Proto) {
@@ -574,68 +579,29 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
             }
             v
         };
-        let reads_of = |k: usize| {
-            let mut r = Regs::default();
-            for x in reads_at(ns, k) {
-                r.add(x as usize);
-            }
-            r
-        };
-        let writes_of = |k: usize| {
-            let m = &ns[k];
-            crate::liveness::writes(&crate::bytecode::Insn::from_parts(m.op, m.a, m.b, m.c, m.aux, word_of(m)))
-        };
-        // (worked out once a round: the fixpoints below go over every instruction many times)
         let succs = (0..n).map(|k| if ns[k].gone { Vec::new() } else { succ(k).into_iter().filter(|&s| s < n).collect::<Vec<_>>() }).collect::<Vec<_>>();
-        let reads = (0..n).map(|k| if ns[k].gone { Regs::default() } else { reads_of(k) }).collect::<Vec<_>>();
-        let writes = (0..n).map(|k| if ns[k].gone { Regs::default() } else { writes_of(k) }).collect::<Vec<_>>();
-        let mut live_in = vec![Regs::default(); n + 1];
-        loop {
-            let mut changed = false;
-            for k in (0..n).rev() {
-                if ns[k].gone {
-                    continue;
-                }
-                let out = succs[k].iter().fold(Regs::default(), |a, &s| a.union(live_in[s]));
-                let inn = reads[k].union(out.without(writes[k]));
-                if inn != live_in[k] {
-                    live_in[k] = inn;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let live = crate::simplify::live_after(ns);
         // registers a closure captured by reference and nothing has closed yet, on some path to
         // each instruction: the closure reads them through its upvalue, which no read here shows
         let mut open_in = vec![Regs::default(); n + 1];
-        loop {
-            let mut changed = false;
-            for k in 0..n {
-                if ns[k].gone {
-                    continue;
-                }
-                let m = &ns[k];
-                let mut open = open_in[k];
-                if m.op == Op::CAPTURE && m.a == 1 {
-                    open.add(m.b as usize);
-                }
-                if m.op == Op::CLOSEUPVALS {
-                    let mut closed = Regs::default();
-                    closed.add_range(m.a as usize, 256);
-                    open = open.without(closed);
-                }
-                for &s in &succs[k] {
-                    let joined = open_in[s].union(open);
-                    if joined != open_in[s] {
-                        open_in[s] = joined;
-                        changed = true;
-                    }
-                }
+        let mut work = (0..n).rev().filter(|&k| ns[k].op == Op::CAPTURE && ns[k].a == 1 && !ns[k].gone).collect::<Vec<_>>();
+        while let Some(k) = work.pop() {
+            let m = &ns[k];
+            let mut open = open_in[k];
+            if m.op == Op::CAPTURE && m.a == 1 {
+                open.add(m.b as usize);
             }
-            if !changed {
-                break;
+            if m.op == Op::CLOSEUPVALS {
+                let mut closed = Regs::default();
+                closed.add_range(m.a as usize, 256);
+                open = open.without(closed);
+            }
+            for &s in &succs[k] {
+                let joined = open_in[s].union(open);
+                if joined != open_in[s] {
+                    open_in[s] = joined;
+                    work.push(s);
+                }
             }
         }
         let mut drop = Vec::new();
@@ -651,7 +617,7 @@ fn drop_dead_loads(ns: &mut [N], p: &Proto) {
                 Op::MUL | Op::ADD | Op::SUB => numeric_at(ns, &leader, k, m.b, &numeric_load, 0) && numeric_at(ns, &leader, k, m.c, &numeric_load, 0),
                 _ => false,
             };
-            let out = succs[k].iter().fold(Regs::default(), |a, &s| a.union(live_in[s]));
+            let out = live[k];
             // (`local f; f = function() ... f ... end` declares f before the closure captures it)
             let declares = || {
                 let mut j = k + 1;
@@ -681,14 +647,9 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
     // a constant loaded into a scratch register just for arithmetic with it: the K form
     // (worked out once: folding a pair only drops a load and the one read of it)
     let mut live: Option<Vec<crate::liveness::Regs>> = None;
-    // which instructions something jumps to (the loop only drops loads, which jump nowhere, so
+    // how many ways lead to each instruction (the loop only drops loads something falls into, so
     // this holds throughout; scanning every instruction per candidate was quadratic)
-    let mut targeted = vec![false; ns.len()];
-    for n in ns.iter().filter(|n| !n.gone) {
-        if let Some(t) = n.target.filter(|&t| t < ns.len()) {
-            targeted[t] = true;
-        }
-    }
+    let into = crate::simplify::ways_into(ns);
     for k in 0..ns.len() {
         if ns[k].gone || !matches!(ns[k].op, Op::LOADK | Op::LOADN) {
             continue;
@@ -707,7 +668,8 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
         if !matches!(p.constants.get(kidx), Some(Constant::Number(_))) || kidx > 255 {
             continue;
         }
-        let Some(j) = (k + 1..ns.len()).find(|&j| !ns[j].gone) else { continue };
+        // (the instruction control gets to next, a jump or not on the way, and only from here)
+        let Some(j) = (k + 1..ns.len()).find(|&j| !ns[j].gone).map(|j| crate::simplify::go(ns, j)) else { continue };
         let u = ns[j];
         let (op, b, c) = match u.op {
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD if u.c == s && u.b != s => (Op::from_byte(u.op as u8 + 6).unwrap(), u.b, kidx as u8),
@@ -718,8 +680,8 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
         };
         // (the scratch register isn't read again before it's loaded anew, and nothing jumps
         // between the two)
-        let live = live.get_or_insert_with(|| live_after(ns));
-        if (u.a != s && live[j].has(s)) || targeted[j] {
+        let live = live.get_or_insert_with(|| crate::simplify::live_after(ns));
+        if (u.a != s && live[j].has(s)) || into[j] != 1 {
             continue;
         }
         ns[j].op = op;
@@ -761,6 +723,45 @@ fn unsubstitute(ns: &mut [N], p: &Proto) {
 
 }
 
+// `f = x.name; f(x, ...)` with x put in place first is a method call, which looks the method up right
+// before the call
+fn join_methods(ns: &mut [N]) {
+    let into = crate::simplify::ways_into(ns);
+    let next = |ns: &[N], k: usize| (k + 1..ns.len()).find(|&j| !ns[j].gone).map(|j| crate::simplify::go(ns, j)).filter(|&j| into[j] == 1);
+    for k in 0..ns.len() {
+        if ns[k].gone || ns[k].op != Op::MOVE || into[k] == 0 {
+            continue;
+        }
+        let Some(get) = next(ns, k) else { continue };
+        let Some(call) = next(ns, get) else { continue };
+        let (m, g, c) = (ns[k], ns[get], ns[call]);
+        let looked = g.op == Op::GETTABLEKS && m.a as u32 == g.a as u32 + 1 && (g.b == m.a || g.b == m.b);
+        if looked && c.op == Op::CALL && c.a == g.a && c.b != 1 {
+            ns[get].op = Op::NAMECALL;
+            ns[get].b = m.b;
+            ns[k].gone = true;
+        }
+    }
+}
+
+// Several jumps back to where a loop starts are one that goes round, from its end, and `continue`s
+// to that
+fn join_rounds(ns: &mut [N]) {
+    let mut last = std::collections::HashMap::new();
+    let back = |ns: &[N], k: usize| (!ns[k].gone && matches!(ns[k].op, Op::JUMP | Op::JUMPX | Op::JUMPBACK)).then(|| ns[k].target.map(|t| live_from(ns, t)).filter(|&t| t <= k)).flatten();
+    for k in 0..ns.len() {
+        if let Some(t) = back(ns, k) {
+            last.insert(t, k);
+        }
+    }
+    for k in 0..ns.len() {
+        if let Some(&end) = back(ns, k).and_then(|t| last.get(&t)).filter(|&&end| end != k) {
+            ns[k].op = Op::JUMP;
+            ns[k].target = Some(end);
+        }
+    }
+}
+
 // Renumbers registers past the parameters so they sit where the compiler puts them: in the
 // order the code first writes them, from right after the parameters. What has to stay together
 // does: a run of registers an instruction reaches moves as one, nothing moves across the first
@@ -789,6 +790,10 @@ fn renumber(ns: &mut [N], p: &mut Proto, sort: bool) {
                 runs.push((s as usize, (s as usize + count as usize).min(256)));
             }
         }
+    }
+    // (a run that reaches past where nothing moves alone is part of that)
+    while let Some(&(s, _)) = runs.iter().find(|&&(s, e)| s < fixed_from && e > fixed_from) {
+        fixed_from = s;
     }
     // (a run among the parameters can't move, and neither can one across a cut)
     if !sort || runs.iter().any(|&(s, e)| s < np && e > np) || runs.iter().any(|&(s, e)| cuts.iter().any(|&c| c > s && c < e)) {
@@ -867,7 +872,21 @@ fn renumber(ns: &mut [N], p: &mut Proto, sort: bool) {
             }
         }
     }
+    // (CLOSEUPVALS closes every register from its own up: once they've moved apart, from the
+    // lowest of the ones it did close. Where one it left open would come after that, they stay)
+    let shared = live.iter().filter(|n| n.op == Op::CAPTURE && n.a == 1).map(|n| n.b).collect::<std::collections::BTreeSet<_>>();
+    let mut closing = Vec::new();
+    for (k, n) in ns.iter().enumerate().filter(|(_, n)| !n.gone && n.op == Op::CLOSEUPVALS) {
+        let Some(lowest) = shared.range(n.a..).map(|&r| map[r as usize]).min() else { continue };
+        if shared.range(..n.a).any(|&r| map[r as usize] >= lowest) {
+            return renumber(ns, p, false);
+        }
+        closing.push((k, lowest));
+    }
     apply(ns, p, &map);
+    for (k, a) in closing {
+        ns[k].a = a;
+    }
 }
 
 fn apply(ns: &mut [N], p: &mut Proto, map: &[u8; 256]) {
@@ -883,7 +902,7 @@ fn apply(ns: &mut [N], p: &mut Proto, map: &[u8; 256]) {
 
 // Lays the surviving instructions back out as code, with jumps' offsets worked out again.
 // Returns None when a jump no longer fits its field.
-fn encode(ns: &[N], p: &mut Proto) -> Option<()> {
+pub(crate) fn encode(ns: &[N], p: &mut Proto) -> Option<()> {
     let order = (0..ns.len()).filter(|&k| !ns[k].gone).collect::<Vec<_>>();
     let mut pc_of = vec![0usize; ns.len() + 1];
     let mut pc = 0;
@@ -955,7 +974,7 @@ fn encode(ns: &[N], p: &mut Proto) -> Option<()> {
 }
 
 // the same test with the opposite outcome, for the conditional jumps that have one
-fn invert(n: &mut N) -> bool {
+pub(crate) fn invert(n: &mut N) -> bool {
     use Op::*;
     n.op = match n.op {
         JUMPIF => JUMPIFNOT,
@@ -1107,15 +1126,29 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
     let forgprep = |b: usize| matches!(last(b).op, Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT);
     let edges = |b: usize| if forgprep(b) { glued[b].into_iter().collect() } else { fall[b].into_iter().chain(jump[b]).collect::<Vec<_>>() };
     let idom = dominators(nb, &edges);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
+    // (a block dominates what's under it in that tree: numbered on the way in and out, so asking
+    // doesn't climb it)
+    let mut under = vec![Vec::new(); nb];
+    let mut work = Vec::new();
+    for b in 0..nb {
         match idom[b] {
-            Some(d) if d != b => b = d,
-            _ => return false,
+            Some(d) if d != b => under[d].push(b),
+            _ => work.push((b, false)),
         }
-    };
+    }
+    let (mut into, mut out) = (vec![0usize; nb], vec![0usize; nb]);
+    let mut clock = 0;
+    while let Some((b, done)) = work.pop() {
+        clock += 1;
+        if done {
+            out[b] = clock;
+        } else {
+            into[b] = clock;
+            work.push((b, true));
+            work.extend(under[b].iter().map(|&x| (x, false)));
+        }
+    }
+    let dominates = |a: usize, b: usize| into[a] <= into[b] && out[b] <= out[a];
     let latch = (0..nb).map(|b| edges(b).iter().any(|&s| dominates(s, b))).collect::<Vec<_>>();
     let line = |b: usize| ns[live[starts[b]]].line;
     // each loop's blocks (its header, and what reaches a back edge into it without passing the
@@ -1319,7 +1352,7 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
     }
     // (and a dead jump kept after a return: right after it, still)
     for b in 0..nb {
-        let Some(after) = last(b).paired.filter(|_| matches!(last(b).op, Op::JUMP | Op::JUMPX)).map(|r| block_of[pos[r]]) else { continue };
+        let Some(after) = last(b).paired.filter(|_| matches!(last(b).op, Op::JUMP | Op::JUMPX)).and_then(|r| block_of.get(pos[r]).copied()) else { continue };
         if !seen[b]
             && after < nb
             && seen[after]
@@ -1534,7 +1567,7 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
 
 // each block's immediate dominator (None where unreachable; the entry is its own), Cooper,
 // Harvey and Kennedy's iteration over a reverse postorder
-fn dominators(nb: usize, edges: &dyn Fn(usize) -> Vec<usize>) -> Vec<Option<usize>> {
+pub(crate) fn dominators(nb: usize, edges: &dyn Fn(usize) -> Vec<usize>) -> Vec<Option<usize>> {
     let mut post = Vec::with_capacity(nb);
     let mut seen = vec![false; nb];
     let mut stack = vec![(0usize, 0usize)];
@@ -1695,15 +1728,34 @@ fn restore_imports(ns: &mut [N], p: &mut Proto) {
     }
 }
 
+// How to put code back into the compiler's shape (see normalize)
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub sort_registers: bool,
+    pub keep_chains: bool,
+    pub merges_first: bool,
+    // `true` and a jump over `false` is one LOADB that skips, as a comparison's value has it
+    pub fuse_skips: bool,
+    // blocks laid out by what contains what rather than by where they came from (see structure)
+    pub nested: bool,
+    pub undo: Level,
+}
+
 // Rewrites p's code the way the compiler would have written it; false if it couldn't, and p is
 // left as it was
 // `sort_registers`: also put registers in the order the code first writes them (undoing a
 // shuffle), not only close the gap past the parameters
 // `keep_chains`: lay blocks that are only a jump out as they are rather than going straight to
 // where they jump (see relayout)
-pub fn normalize(p: &mut Proto, sort_registers: bool, keep_chains: bool, merges_first: bool) -> bool {
+// `undo`: how much of a rewritten control flow to undo first (see simplify)
+pub fn normalize(p: &mut Proto, shape: Shape) -> bool {
+    let ns = clean(p);
+    lay_out(p, ns, shape)
+}
+
+// The code with what does nothing taken out, the same for every shape it's then laid out in
+pub fn clean(p: &Proto) -> Vec<N> {
     let mut ns = decode(p);
-    let before = p.clone();
     fold_branches(&mut ns, p);
     for n in ns.iter_mut() {
         if n.op == Op::NOP || n.op == Op::COVERAGE {
@@ -1713,9 +1765,25 @@ pub fn normalize(p: &mut Proto, sort_registers: bool, keep_chains: bool, merges_
     drop_unreachable(&mut ns);
     unsubstitute(&mut ns, p);
     drop_dead_loads(&mut ns, p);
+    // (what's undone shows more that can be, and the other way round)
+    for _ in 0..8 {
+        if !simplify(&mut ns) {
+            break;
+        }
+        unsubstitute(&mut ns, p);
+        drop_dead_loads(&mut ns, p);
+    }
+    join_methods(&mut ns);
+    ns
+}
+
+pub fn lay_out(p: &mut Proto, mut ns: Vec<N>, Shape { sort_registers, keep_chains, merges_first, fuse_skips, nested, undo }: Shape) -> bool {
+    let before = p.clone();
+    finish(&mut ns, undo);
     drop_jumps_to_next(&mut ns);
     if sort_registers {
-        match relayout(&ns, keep_chains, merges_first) {
+        let out = if nested { structure(&ns, &mut p.max_stack) } else { relayout(&ns, keep_chains, merges_first) };
+        match out {
             Some(out) => ns = out,
             None => {
                 *p = before;
@@ -1724,8 +1792,11 @@ pub fn normalize(p: &mut Proto, sort_registers: bool, keep_chains: bool, merges_
         }
         unsubstitute(&mut ns, p);
         drop_jumps_to_next(&mut ns);
-        fuse_loadb_skips(&mut ns);
+        if fuse_skips {
+            fuse_loadb_skips(&mut ns);
+        }
         restore_imports(&mut ns, p);
+        join_rounds(&mut ns);
     }
     renumber(&mut ns, p, sort_registers);
     if encode(&ns, p).is_none() {

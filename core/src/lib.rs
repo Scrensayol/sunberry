@@ -1,6 +1,10 @@
 pub mod ast;
 pub mod bytecode;
 pub mod disasm;
+mod flat;
+mod simplify;
+mod structure;
+mod hints;
 pub mod inline;
 mod lift;
 mod liveness;
@@ -36,11 +40,23 @@ impl From<bytecode::ReadError> for Error {
 
 pub fn disassemble(data: &[u8], key: u8) -> Result<String, Error> {
     let mut chunk = bytecode::read(data, key)?;
+    if std::env::var_os("SUNBERRY_NORMALIZE").is_some() && chunk.protos.iter().any(bytecode::Proto::debug_info_lies) {
+        chunk.protos.iter_mut().for_each(bytecode::Proto::strip_debug_info);
+    }
+    // for diagnostics: the code once its hints agree with what the VM does
+    if std::env::var_os("SUNBERRY_SETTLE").is_some() {
+        let doubt = chunk.protos.iter().any(hints::imports_disagree);
+        for (id, p) in chunk.protos.iter_mut().enumerate() {
+            if hints::settle_captures(p) | hints::settle(p, doubt) {
+                eprintln!("settled function {id}");
+            }
+        }
+    }
     // for diagnostics: what the lifter sees once normalized (1: registers' gap closed, 2: sorted,
     // 3: jumps to jumps kept, 4: a short circuit's meeting point laid out first)
     if let Some(level) = std::env::var("SUNBERRY_NORMALIZE").ok().and_then(|l| l.parse::<u8>().ok()) {
         for p in &mut chunk.protos {
-            normalize::normalize(p, level >= 2, level >= 3, level >= 4);
+            normalize::normalize(p, SHAPES[usize::from(level.clamp(1, 24)) - 1]);
         }
     }
     Ok(disasm::disassemble(&chunk))
@@ -52,21 +68,89 @@ pub fn decompile(data: &[u8], key: u8) -> Result<String, Error> {
 
 // `script`: the script's name, which the table a module returns is named after
 pub fn decompile_named(data: &[u8], key: u8, script: Option<&str>) -> Result<String, Error> {
-    let chunk = bytecode::read(data, key)?;
-    // bytecode rewritten away from the compiler's shapes lifts once they're back (see normalize)
+    let mut chunk = bytecode::read(data, key)?;
+    if chunk.protos.iter().any(bytecode::Proto::debug_info_lies) {
+        chunk.protos.iter_mut().for_each(bytecode::Proto::strip_debug_info);
+    }
+    let doubt = chunk.protos.iter().any(hints::imports_disagree);
+    let rewritten = rewritten(&chunk);
+    for p in &mut chunk.protos {
+        if !rewritten {
+            hints::settle_captures(p);
+        }
+        hints::settle(p, doubt);
+    }
     let roblox = key != 1;
-    decompile_chunk(&chunk, script, roblox).or_else(|e| {
-        // (registers only closed up; then sorted and blocks laid out again, jumps to jumps
-        // skipped; then kept; then both again, a short circuit's meeting point laid out first)
-        let attempts = [(false, false, false), (true, false, false), (true, true, false), (true, false, true), (true, true, true)];
-        for (i, &(sort_registers, keep_chains, merges_first)) in attempts.iter().enumerate() {
+    decompile_shapes(&chunk, script, roblox).or_else(|e| {
+        let mut copied = chunk.clone();
+        let mut changed = false;
+        for p in &mut copied.protos {
+            changed |= hints::copy_captures(p);
+        }
+        if !changed {
+            return Err(e);
+        }
+        // (this isn't code the compiler writes either, so see below about panics)
+        match std::panic::catch_unwind(|| decompile_shapes(&copied, script, roblox)) {
+            Ok(Ok(out)) => Ok(out),
+            _ => Err(e),
+        }
+    })
+}
+
+// The ways to put rewritten code back into the compiler's shape, in the order they're tried:
+// registers only closed up; then sorted and blocks laid out again, jumps to jumps skipped; then
+// kept; then both again, a short circuit's meeting point laid out first; then `true` and `false`
+// that skip each other as statements rather than a comparison's value. And all of that again
+// with more of the control flow undone, for functions none of those lift. Last, blocks nested by
+// what contains what, whatever order they came in
+const SHAPES: [normalize::Shape; 24] = {
+    use simplify::Level;
+    let mut out = [normalize::Shape { sort_registers: false, keep_chains: false, merges_first: false, fuse_skips: true, nested: false, undo: Level::Tests }; 24];
+    let mut i = 0;
+    while i < 18 {
+        out[i].sort_registers = i % 6 > 0;
+        out[i].keep_chains = i % 6 == 2 || i % 6 == 4;
+        out[i].merges_first = i % 6 == 3 || i % 6 == 4;
+        out[i].fuse_skips = i % 6 != 5;
+        out[i].undo = [Level::Tests, Level::Returns, Level::Copies][i / 6];
+        i += 1;
+    }
+    while i < 24 {
+        out[i].sort_registers = true;
+        out[i].nested = true;
+        out[i].fuse_skips = i % 2 == 0;
+        out[i].undo = [Level::Tests, Level::Returns, Level::Copies][(i - 18) / 2];
+        i += 1;
+    }
+    out
+};
+
+// the compiler never writes a NOP, so code with one was rewritten
+fn rewritten(chunk: &bytecode::Chunk) -> bool {
+    chunk.protos.iter().any(|p| p.insns().iter().any(|i| i.op == bytecode::Op::NOP))
+}
+
+// bytecode rewritten away from the compiler's shapes lifts once they're back (see normalize)
+fn decompile_shapes(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) -> Result<String, Error> {
+    // (rewritten code goes back into shape before anything is tried)
+    let rewritten = rewritten(chunk);
+    let plain = if rewritten { Err(Error::Unsupported { proto: 0, pc: 0, what: "rewritten code".into() }) } else { decompile_chunk(chunk, script, roblox) };
+    plain.or_else(|mut e| {
+        // (junk no compiler writes can trip this up: then it's just not something to undo)
+        let Ok(cleaned) = std::panic::catch_unwind(|| chunk.protos.par_iter().map(normalize::clean).collect::<Vec<_>>()) else { return Err(e) };
+        for (i, &shape) in SHAPES[..6].iter().enumerate() {
             // (code the compiler never writes can break the lifter's own expectations: a panic
             // in here is this fallback not working, not a crash)
             let attempt = std::panic::catch_unwind(|| {
                 let mut normal = chunk.clone();
+                normal.retry = !rewritten || i > 0;
                 let mut changed = false;
-                for p in &mut normal.protos {
-                    changed |= normalize::normalize(p, sort_registers, keep_chains, merges_first);
+                for (p, ns) in normal.protos.iter_mut().zip(&cleaned) {
+                    changed |= normalize::lay_out(p, ns.clone(), shape);
+                    if rewritten {
+                        hints::settle_captures(p);
+                    }
                 }
                 (changed, decompile_chunk(&normal, script, roblox))
             });
@@ -76,10 +160,13 @@ pub fn decompile_named(data: &[u8], key: u8, script: Option<&str>) -> Result<Str
                 // (for diagnostics: why the normalized code didn't lift either)
                 Err(e2) if changed => {
                     if std::env::var_os("SUNBERRY_TRACE_NORMALIZE").is_some() {
-                        eprintln!("normalized ({sort_registers}): {e2}");
+                        eprintln!("normalized ({}): {e2}", i + 1);
                     }
                     if i == 2 && std::env::var_os("SUNBERRY_REPORT_NORMALIZED").is_some() {
                         return Err(e2);
+                    }
+                    if rewritten && i == 0 {
+                        e = e2;
                     }
                 }
                 _ => {}
@@ -88,27 +175,90 @@ pub fn decompile_named(data: &[u8], key: u8, script: Option<&str>) -> Result<Str
         // (last, each function as the first of these that lifts it on its own: the tries can
         // each stumble on a different function, and normalizing one changes no other)
         let mixed = std::panic::catch_unwind(|| {
+            let mut chunk = chunk.clone();
+            chunk.retry = true;
             let mut variants = vec![chunk.clone()];
-            for &(sort_registers, keep_chains, merges_first) in &attempts {
+            variants.par_extend(SHAPES.par_iter().map(|&shape| {
                 let mut normal = chunk.clone();
-                for p in &mut normal.protos {
-                    normalize::normalize(p, sort_registers, keep_chains, merges_first);
-                }
-                variants.push(normal);
-            }
+                normal.protos.par_iter_mut().zip(&cleaned).for_each(|(p, ns)| {
+                    normalize::lay_out(p, ns.clone(), shape);
+                    if rewritten {
+                        hints::settle_captures(p);
+                    }
+                });
+                normal
+            }));
+            let trace = std::env::var_os("SUNBERRY_TRACE_NORMALIZE").is_some();
+            let found = (0..chunk.protos.len())
+                .into_par_iter()
+                .map(|id| {
+                    (0..variants.len()).find(|&i| {
+                        // (many of them come out the same)
+                        let same = (0..i).any(|j| variants[j].protos[id].code == variants[i].protos[id].code);
+                        let lifted = if same { None } else { Some(lift::lift(&variants[i], id, None)) };
+                        if trace && let Some(Err(e)) = &lifted {
+                            eprintln!("lost {id} shape {i}: {e}");
+                        }
+                        matches!(lifted, Some(Ok(_)))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let lost = found.iter().map(Option::is_none).collect::<Vec<_>>();
             let mut mixed = chunk.clone();
-            for id in 0..chunk.protos.len() {
-                if let Some(v) = variants.iter().find(|v| lift::lift(v, id, None).is_ok()) {
-                    mixed.protos[id] = v.protos[id].clone();
+            for (id, i) in found.into_iter().enumerate() {
+                if let Some(i) = i {
+                    mixed.protos[id] = variants[i].protos[id].clone();
                 }
             }
-            decompile_chunk(&mixed, script, roblox)
+            decompile_chunk(&mixed, script, roblox).or_else(|_| decompile_flat(&mixed, script, roblox, lost))
         });
-        if let Ok(Ok(out)) = mixed {
-            return Ok(out);
+        match mixed {
+            Ok(Ok(out)) => return Ok(out),
+            Ok(Err(e2)) if std::env::var_os("SUNBERRY_TRACE_NORMALIZE").is_some() => eprintln!("as numbered steps: {e2}"),
+            _ => {}
         }
         Err(e)
     })
+}
+
+// The functions nothing could lift written as numbered steps (see flat), the rest as they lift
+fn decompile_flat(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool, lost: Vec<bool>) -> Result<String, Error> {
+    let created = created(chunk);
+    let mut cells = flat::cells(chunk, lost);
+    let functions = loop {
+        let functions = (0..chunk.protos.len())
+            .into_par_iter()
+            .map(|id| {
+                if !created[id] {
+                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), param_types: Vec::new() });
+                }
+                if cells.flat[id] {
+                    return flat::lift(chunk, id, &cells);
+                }
+                lift::lift(chunk, id, None).map(|l| {
+                    let mut f = l.function;
+                    flat::use_cells(&mut f.body, &cells.upvalues[id]);
+                    f
+                })
+            })
+            .collect::<Vec<_>>();
+        // (one that only lifted along with the others' inlined copies)
+        let more = (0..functions.len()).filter(|&id| functions[id].is_err() && !cells.flat[id]).collect::<Vec<_>>();
+        if more.is_empty() {
+            break functions.into_iter().collect::<Result<Vec<_>, _>>()?;
+        }
+        let mut flat = cells.flat;
+        for id in more {
+            flat[id] = true;
+        }
+        cells = flat::cells(chunk, flat);
+    };
+    let count = cells.flat.iter().zip(&created).filter(|(f, c)| **f && **c).count();
+    let note = format!(
+        "-- {count} of the {} functions here have control flow that doesn't fit ifs and loops, and run as numbered steps\n",
+        created.iter().filter(|c| **c).count()
+    );
+    Ok(note + &finish(chunk, functions, script, roblox)?)
 }
 
 fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) -> Result<String, Error> {
@@ -116,7 +266,11 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) 
     // the first failing function by id, so errors don't depend on thread timing
     // a function that fails on its own can still lift once its inlined copies are calls again
     let lifted = (0..chunk.protos.len()).into_par_iter().map(|id| lift::lift(chunk, id, None)).collect::<Vec<_>>();
-    let mut functions = deinline(chunk, lifted)?;
+    let functions = deinline(chunk, lifted)?;
+    finish(chunk, functions, script, roblox)
+}
+
+fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Option<&str>, roblox: bool) -> Result<String, Error> {
     for function in &mut functions {
         name_called_closures(&mut function.body, &mut function.names);
         tidy(&mut function.body);
@@ -130,7 +284,7 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) 
     // with debug info, a function without a name was anonymous in the source, and the forms
     // that would give it one (`local function f`, `function t.f`, `{f = function}`) change what
     // debug.info(f, "n") says
-    let anonymous = chunk.protos.iter().map(|p| p.lines.is_some() && p.debug_name.is_none()).collect::<Vec<_>>();
+    let anonymous = chunk.protos.iter().map(|p| (p.lines.is_some() || p.stripped) && p.debug_name.is_none()).collect::<Vec<_>>();
     Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous))
 }
 
