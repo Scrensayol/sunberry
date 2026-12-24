@@ -4,6 +4,8 @@
 // do the same, and registers moved away from where the compiler puts them. The lifter replays
 // the compiler, so it needs those shapes back. Only used when a script doesn't lift as it is.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::{
     bytecode::{Constant, Insn, Op, Proto},
     simplify::{Level, finish, simplify},
@@ -1687,6 +1689,13 @@ fn drop_jumps_to_next(ns: &mut [N]) {
 // out as GETGLOBAL and GETTABLEKS into the same register, it's that import again. With
 // Rosetta's settings the compiler never writes GETGLOBAL itself.
 fn restore_imports(ns: &mut [N], p: &mut Proto) {
+    let targets = ns.iter().filter(|n| !n.gone).filter_map(|n| n.target).collect::<HashSet<_>>();
+    let mut known = HashMap::new();
+    for (i, c) in p.constants.iter().enumerate() {
+        if let Constant::Import(path) = c {
+            known.entry(path.clone()).or_insert(i);
+        }
+    }
     for k in 0..ns.len() {
         if ns[k].gone || ns[k].op != Op::GETGLOBAL {
             continue;
@@ -1697,7 +1706,7 @@ fn restore_imports(ns: &mut [N], p: &mut Proto) {
         let mut j = k + 1;
         while names.len() < 3 {
             j = live_from(ns, j);
-            if j >= ns.len() || ns[j].op != Op::GETTABLEKS || ns[j].a != r || ns[j].b != r || ns.iter().any(|n| !n.gone && n.target == Some(j)) {
+            if j >= ns.len() || ns[j].op != Op::GETTABLEKS || ns[j].a != r || ns[j].b != r || targets.contains(&j) {
                 break;
             }
             names.push(ns[j].aux);
@@ -1708,9 +1717,10 @@ fn restore_imports(ns: &mut [N], p: &mut Proto) {
             continue;
         }
         let path = names.clone();
-        let index = match p.constants.iter().position(|c| *c == Constant::Import(path.clone())) {
-            Some(i) => i,
+        let index = match known.get(&path) {
+            Some(&i) => i,
             None => {
+                known.insert(path.clone(), p.constants.len());
                 p.constants.push(Constant::Import(path));
                 p.constants.len() - 1
             }

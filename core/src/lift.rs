@@ -131,6 +131,16 @@ struct Lifter<'a> {
     nested: u8,
     // nested sandboxes this function may still try (see try_inline)
     nested_budget: usize,
+    // output past Luau's limits is being lifted again (see `lift`)
+    rescue: Option<Rescue>,
+    // only look for inlined calls that end within their block
+    bounded: bool,
+    // every jump's target and index, by target
+    jumps: Vec<(usize, usize)>,
+    // the debug info's locals: where each register's start and end, and the starts and ends by pc
+    locals_of: Vec<Vec<(usize, usize)>>,
+    starts_at: Vec<(usize, u8)>,
+    ends_at: Vec<(usize, usize, u8)>,
     // the candidates whose sandboxes this is inside: (where, callee)
     trying: Vec<(usize, usize)>,
     // lifting a candidate region as a function body (see `sandbox`): the pcs that mean its
@@ -282,11 +292,96 @@ pub struct Lifted {
 pub fn lift(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>) -> Result<Lifted, Error> {
     // code that can't do anything (see `drop_idle_code`) only goes when it is in the way:
     // dropping it everywhere changes shapes the rest relies on
-    lift_with(chunk, proto_id, inline, false).or_else(|e| lift_with(chunk, proto_id, inline, true).map_err(|_| e))
+    let attempt = |bounded: bool, rescue: Option<Rescue>| {
+        lift_with(chunk, proto_id, inline, false, rescue, bounded).or_else(|e| lift_with(chunk, proto_id, inline, true, rescue, bounded).map_err(|_| e))
+    };
+    // (inlined calls no cut of the code keeps whole stay written out)
+    let either = |rescue: Option<Rescue>| attempt(false, rescue).or_else(|e| if inline.is_some() { attempt(true, rescue).map_err(|_| e) } else { Err(e) });
+    let first = either(None);
+    // source past Luau's own limits doesn't compile
+    let past_limits = match &first {
+        Ok(lifted) => most_registers(&lifted.function.body, chunk.protos[proto_id].num_params as usize) > MOST_REGISTERS,
+        Err(Error::Unsupported { what, .. }) => what == TOO_MANY_LOCALS,
+        Err(_) => false,
+    };
+    let rescue = if first.is_err() { Rescue::Reuse } else { Rescue::Split };
+    if past_limits { either(Some(rescue)).or(first) } else { first }
 }
 
-fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bool) -> Result<Lifted, Error> {
+// how to bring a function back under Luau's limits
+#[derive(Clone, Copy, PartialEq)]
+enum Rescue {
+    // too many locals: a register written again is its variable assigned again
+    Reuse,
+    // too many registers: deep expressions are split into locals
+    Split,
+}
+
+const TOO_MANY_LOCALS: &str = "more than 200 locals in scope at once";
+// (Luau has 255)
+const MOST_REGISTERS: usize = 250;
+// how many registers an expression may take before Rescue::Split splits it
+const SPLIT_REGISTERS: usize = 40;
+
+// about how many registers the compiler needs to work `e` out
+fn registers(e: &Expr) -> usize {
+    match e {
+        Expr::Local(_) => 0,
+        Expr::Unary(_, a) => 1 + registers(a),
+        Expr::Binary(BinOp::And | BinOp::Or, a, b) => registers(a).max(registers(b)).max(1),
+        Expr::Binary(_, a, b) | Expr::Index(a, b) => 1 + registers(a).max(match registers(b) {
+            n @ 0..=1 => n,
+            n => n + 1,
+        }),
+        Expr::IfElse(a, b, c) => registers(a).max(registers(b)).max(registers(c)).max(1),
+        Expr::Call { func, args, .. } => 1 + args.iter().enumerate().map(|(i, a)| i + registers(a).max(1)).max().unwrap_or(0).max(registers(func)),
+        Expr::MethodCall { object, args, .. } => 2 + args.iter().enumerate().map(|(i, a)| i + registers(a).max(1)).max().unwrap_or(0).max(registers(object)),
+        Expr::Table(fields) => {
+            1 + fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| match f {
+                    Field::Positional(v) => i % 16 + registers(v).max(1),
+                    Field::Keyed(k, v) => registers(k).max(1 + registers(v)),
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        _ => 1,
+    }
+}
+
+// the most registers `body` needs at once, its locals included
+fn most_registers(body: &[Stmt], outer: usize) -> usize {
+    let mut running = outer;
+    let mut most = outer;
+    for stmt in body {
+        stmt_exprs(stmt, &mut |e| most = most.max(running + registers(e)));
+        let held = match stmt {
+            Stmt::NumericFor { .. } => 4,
+            Stmt::GenericFor { vars, .. } => 3 + vars.len(),
+            _ => 0,
+        };
+        for nested in stmt.bodies() {
+            most = most.max(most_registers(nested, running + held));
+        }
+        running += declares(stmt).len();
+    }
+    most.max(running)
+}
+
+fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bool, rescue: Option<Rescue>, bounded: bool) -> Result<Lifted, Error> {
     let proto = &chunk.protos[proto_id];
+    let mut locals_of = vec![Vec::new(); 256];
+    let mut starts_at = Vec::new();
+    let mut ends_at = Vec::new();
+    for l in &proto.locals {
+        locals_of[l.register as usize].push((l.start_pc, l.end_pc));
+        starts_at.push((l.start_pc, l.register));
+        ends_at.push((l.end_pc, l.start_pc, l.register));
+    }
+    starts_at.sort_unstable();
+    ends_at.sort_unstable();
     let mut lifter = Lifter {
         proto_id,
         proto,
@@ -331,6 +426,12 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         too_big: None,
         allow_big: false,
         region_cap: usize::MAX,
+        rescue,
+        bounded,
+        jumps: Vec::new(),
+        locals_of,
+        starts_at,
+        ends_at,
     };
     let params = (0..proto.num_params)
         .map(|reg| {
@@ -384,6 +485,8 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         }
     }
     lifter.jumps_back_to = jumps_back_to;
+    lifter.jumps = insns.iter().enumerate().filter_map(|(k, i)| i.target().map(|t| (t, k))).collect();
+    lifter.jumps.sort_unstable();
     lifter.insns = insns;
     lifter.index_of = index_of;
     // (retries that multiply with each nested `if` can take minutes on junk the compiler never
@@ -392,7 +495,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.block(0, lifter.insns.len(), &[proto.code.len()])?;
     lifter.flush()?;
     let raw = lifter.body.clone();
-    let too_many = lifter.unsupported("more than 200 locals in scope at once");
+    let too_many = lifter.unsupported(TOO_MANY_LOCALS);
     let body = pin_constants(lifter.body, &lifter.ever_by_ref);
     let body = limit_locals(body, proto.num_params as usize, &[]);
     // what scoping can't bring under the limit (locals that each outlive their block, in rewritten
@@ -655,7 +758,7 @@ fn most_locals(body: &[Stmt], outer: usize) -> usize {
 // wraps runs of statements whose locals are done with by the run's end in `do ... end`
 fn scope_runs(body: Vec<Stmt>, after: &[u32]) -> Vec<Stmt> {
     // the last statement mentioning each local
-    let mut last = std::collections::HashMap::new();
+    let mut last = HashMap::new();
     for (i, stmt) in body.iter().enumerate() {
         let mut refs = Vec::new();
         stmt_refs(stmt, &mut refs);
@@ -832,13 +935,12 @@ impl Lifter<'_> {
         // an inlined call's parameters are declared where its body starts: if it turns back
         // into a call, they're its arguments, not locals
         let candidate = self.inline.is_some_and(|c| c.callees[self.proto_id].contains_key(&self.at)) && !self.inlining_off;
-        let starting = self
-            .proto
-            .locals
+        let first = self.starts_at.partition_point(|l| l.0 < pc);
+        let starting = self.starts_at[first..]
             .iter()
-            .filter(|l| l.start_pc == pc)
-            .filter_map(|l| match self.slots[l.register as usize] {
-                Slot::Pending(id) => Some((self.index_of(id), l.register)),
+            .take_while(|l| l.0 == pc)
+            .filter_map(|&(_, reg)| match self.slots[reg as usize] {
+                Slot::Pending(id) => Some((self.index_of(id), reg)),
                 _ => None,
             })
             .max()
@@ -848,9 +950,13 @@ impl Lifter<'_> {
         }
         // `local b = a` can share a's register when neither is assigned again (an alias),
         // so a local ending only frees its register if no other one still holds it
-        for l in &self.proto.locals {
-            let reg = l.register;
-            let still_held = self.proto.locals.iter().any(|o| o.register == reg && o.start_pc <= pc && pc < o.end_pc);
+        let first = self.ends_at.partition_point(|l| l.0 < pc);
+        for k in first..self.ends_at.len() {
+            let (end, start, reg) = self.ends_at[k];
+            if end != pc {
+                break;
+            }
+            let still_held = self.named_at(reg, pc);
             // the value can outlive the name: Luau 0.746+ leaves an inlined call's result in its
             // parameter's register (`a, b = f(b), f(a)` keeps the first result there while the
             // second call runs), so a register read again later stays taken
@@ -858,11 +964,16 @@ impl Lifter<'_> {
             // (nor one a branch or loop joins: that's the variable from before it, which the
             // name ending here only shared the register with)
             let joined = self.joins.iter().any(|j| j.contains(&reg));
-            if l.end_pc == pc && l.start_pc < pc && !still_held && !read_later && !joined && matches!(self.slots[reg as usize], Slot::Local(_)) {
+            if start < pc && !still_held && !read_later && !joined && matches!(self.slots[reg as usize], Slot::Local(_)) {
                 self.slots[reg as usize] = Slot::Free;
             }
         }
         Ok(())
+    }
+
+    // does the debug info have a local in `reg` at `pc`
+    fn named_at(&self, reg: u8, pc: usize) -> bool {
+        self.locals_of[reg as usize].iter().any(|&(start, end)| start <= pc && pc < end)
     }
 
     // an instruction that is a statement whatever surrounds it: a call whose results nobody
@@ -879,9 +990,9 @@ impl Lifter<'_> {
         // Luau 0.746+ can put an inlined call's argument straight into the variable its result
         // is assigned to: the callee's parameter starts there while the variable goes on, and
         // the write is an assignment to the variable
-        let continues = self.proto.locals.iter().any(|o| o.register == reg && o.start_pc <= pc && pc + 1 < o.end_pc);
+        let continues = self.locals_of[reg as usize].iter().any(|&(start, end)| start <= pc && pc + 1 < end);
         let inlined_next = self.inline.is_some_and(|c| c.run_at(self.proto_id, self.at + 1).is_some()) && !self.inlining_off;
-        self.proto.locals.iter().any(|l| l.register == reg && l.start_pc == pc + 1) && !(continues && inlined_next)
+        self.locals_of[reg as usize].iter().any(|&(start, _)| start == pc + 1) && !(continues && inlined_next)
     }
 
     // Whether a write to `reg` is an assignment to the local it holds. In straight-line code
@@ -905,8 +1016,8 @@ impl Lifter<'_> {
         if self.ever_by_ref[l as usize] && !self.by_ref[l as usize] {
             return None;
         }
-        let continues = self.proto.locals.iter().any(|v| v.register == reg && v.start_pc <= self.pc && self.pc < v.end_pc);
-        (self.by_ref[l as usize] || continues).then_some(l)
+        let continues = self.named_at(reg, self.pc);
+        (self.by_ref[l as usize] || continues || self.rescue == Some(Rescue::Reuse)).then_some(l)
     }
 
     // A register written on the way to a join is one variable around it, declared before: the
@@ -1238,6 +1349,19 @@ impl Lifter<'_> {
                     }
                 }
                 None => break,
+            }
+        }
+        if self.rescue == Some(Rescue::Split) {
+            let deep = regs
+                .iter()
+                .filter_map(|&r| match self.slots[r as usize] {
+                    Slot::Pending(id) => Some(self.index_of(id)),
+                    _ => None,
+                })
+                .filter(|&i| matches!(&self.pending[i], Pending { span: Span::One, value: Value::Expr(e), .. } if registers(e) > SPLIT_REGISTERS))
+                .max();
+            if let Some(index) = deep {
+                self.flush_keeping(index + 1, regs)?;
             }
         }
         while self.foldable(regs).is_none() {
@@ -2001,7 +2125,13 @@ impl Lifter<'_> {
     // whether code outside insns[from..to) jumps into it (if not, it's dead)
     fn entered(&self, from: usize, to: usize) -> bool {
         let (lo, hi) = (self.pc_at(from), self.pc_at(to));
-        self.insns.iter().enumerate().any(|(k, i)| (k < from || k >= to) && i.target().is_some_and(|t| t >= lo && t < hi))
+        self.jumped_into(from, to, lo, hi)
+    }
+
+    // does anything outside insns[from..to) jump to a pc in lo..hi
+    fn jumped_into(&self, from: usize, to: usize, lo: usize, hi: usize) -> bool {
+        let first = self.jumps.partition_point(|&(t, _)| t < lo);
+        self.jumps[first..].iter().take_while(|&&(t, _)| t < hi).any(|&(_, k)| k < from || k >= to)
     }
 
     fn pc_at(&self, index: usize) -> usize {
@@ -2116,7 +2246,7 @@ impl Lifter<'_> {
                 return Ok(());
             }
             self.enter(i)?;
-            if let Some(n) = self.try_inline(i)? {
+            if let Some(n) = self.try_inline(i, end)? {
                 i += n;
                 continue;
             }
@@ -2360,7 +2490,7 @@ impl Lifter<'_> {
             .iter()
             .filter_map(|&t| self.insns[t].target())
             .map(|t| (t, self.normalize(t, first, end, exits)))
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<HashMap<_, _>>();
         let normalize = move |t: usize| normalized.get(&t).copied().unwrap_or(t);
         // the longest condition that works: a nested `if` with the same exits is the same code.
         // One whose parts need no statements reads as the source did; parts with statements
@@ -3015,7 +3145,8 @@ impl Lifter<'_> {
             self.enter(i)?;
             // (a hoisted literal adds a name but no statement here)
             let clean = |l: &Self| l.body.len() == fork.body && l.names.len() - l.hoisted.len() == fork.names - fork.hoisted;
-            if let Some(n) = self.try_inline(i)? {
+            let join_index = self.idx(join)?;
+            if let Some(n) = self.try_inline(i, join_index)? {
                 if !clean(self) {
                     return Err(self.unsupported("statement inside an expression"));
                 }
@@ -3955,8 +4086,9 @@ fn table(fields: Vec<Field>) -> Expr {
 // ---- de-inlining (see inline.rs) ----
 impl Lifter<'_> {
     // insns[at..] may be an inlined copy of a function: if it is one exactly, it becomes a
-    // call to that function; returns how many instructions that took
-    fn try_inline(&mut self, at: usize) -> Result<Option<usize>, Error> {
+    // call to that function; returns how many instructions that took. A copy can't go on past
+    // `limit`, the end of the block being lifted: what follows would be read twice
+    fn try_inline(&mut self, at: usize, limit: usize) -> Result<Option<usize>, Error> {
         let Some(ctx) = self.inline else { return Ok(None) };
         if self.inlining_off {
             return Ok(None);
@@ -4032,7 +4164,7 @@ impl Lifter<'_> {
             };
             // the longest copy that matches: a shorter one can match by leaving the result out.
             // A copy is about as long as the callee (moves to the result instead of RETURN)
-            let longest = run_end.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
+            let longest = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
             // each length as a value first, then (for a callee with control flow) with its jumps
             // to the end as early returns
             // (and, failing that, with copies of other functions inside made back into calls:
@@ -4185,6 +4317,9 @@ impl Lifter<'_> {
                         ref other => other.clone(),
                     };
                     match self.call_inlined(end, func.clone(), &plan, sub) {
+                        // the block was cut in the middle of the copy (a condition's part that ends
+                        // at a test of the copy's own): another cut may keep it whole
+                        Ok(()) if end > limit => return Err(self.unsupported("an inlined call that goes on past its block")),
                         Ok(()) => {
                             // a CLOSEUPVALS the copy took in still ends the caller's variables
                             // it closes: a write to their registers after it is a new local
@@ -4554,6 +4689,6 @@ impl Lifter<'_> {
             Some(t) => (t > lo && t < hi) || exits.contains(&t) || (t == lo && k > at),
             None => true,
         });
-        inside && !self.insns.iter().enumerate().any(|(k, i)| (k < at || k >= end) && i.target().is_some_and(|t| t > lo && t < hi))
+        inside && !self.jumped_into(at, end, lo + 1, hi)
     }
 }

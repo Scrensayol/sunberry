@@ -13,6 +13,8 @@ for source in "$root"/core/tests/cases/*.luau "$root"/luau-lifter/tests/cases/*.
 		"$rosetta" compile "$source" --profile "$profile" -o "$root/core/tests/cases/$name.$profile.luauc"
 	done
 done
+# (only O2 without local names chains calls deep enough to run out of registers)
+"$rosetta" compile "$root/core/tests/cases/deep_calls.luau" --profile O2g1 -o "$root/core/tests/cases/deep_calls.O2g1.luauc"
 # the hard_* cases also keep the hostile tier's rewrite they were added for (name.O1g1x2.luauc is
 # O1g1+x2, name.O2g1s4.luauc is O2g1+s4): Rosetta seeds each rewrite from the bytecode, so a new
 # Rosetta may rewrite it apart
