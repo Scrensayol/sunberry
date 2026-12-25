@@ -100,7 +100,7 @@ else
 	local v13 = if a2 % 2 == 0 then 1 else 2 - (if d < d then a2 else d)
 end
 b = (f3(6 - c, (f3(b, d))) + d) % 997
-print(-3, if c == b then b - d else (if d > 2 then 1 else d) + g)
+print(-3, if c == b then b - d else f3(d, 1))
 local l9029 = f1(c, a2) - b - d
 local x12 = 3
 local v14, v15 = two(b)

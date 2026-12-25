@@ -58,6 +58,8 @@ pub struct Ctx {
     pub origin: Vec<Vec<Option<(usize, u32)>>>,
     // the local each function is created into, when it is `local f = function` / `local function f`
     pub holder: Vec<Option<(usize, u32)>>,
+    // the variable that holds it gets another value too
+    pub reassigned: Vec<bool>,
     // functions nothing creates: Luau inlined the only use of `(function() ... end)()`, and
     // a copy that matches is called again as that expression, capturing the caller's upvalues
     pub orphan: Vec<bool>,
@@ -69,6 +71,9 @@ pub struct Ctx {
     pub calls: Vec<Vec<usize>>,
     // whether it calls one of its parameters (a function passed in can be inlined with it)
     pub calls_param: Vec<bool>,
+    // tables of constants nothing ever changes, by the local each is made in: Luau folds a
+    // read of one in the function itself, but not always in an inlined copy
+    pub fields: HashMap<(usize, u32), Vec<(Vec<u8>, Expr)>>,
 }
 
 impl Ctx {
@@ -193,6 +198,17 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
             holder[x] = None;
         }
     }
+    // (a variable given another value later doesn't name the function it started with:
+    // `local f = g; f = function() g() end` keeps both in one variable, and g() isn't f())
+    let mut reassigned = vec![false; n];
+    for x in 0..n {
+        if let Some((f, l)) = holder[x]
+            && assigned(&raw, &functions[f].body, &Expr::Local(l))
+        {
+            reassigned[x] = true;
+            holder[x] = None;
+        }
+    }
     // only along functions created in one place: otherwise the variable depends on which
     fn resolve(x: usize, u: usize, site: &[Option<usize>], captures: &[Option<Vec<Capture>>], depth: usize) -> Option<(usize, u32)> {
         if depth > 64 {
@@ -227,7 +243,142 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
         );
         calls_param.push(funcs.iter().any(|e| matches!(e, Expr::Local(l) if raw[f].params.contains(l))));
     }
-    Ctx { raw, site, origin, holder, orphan, runs, callees, calls, calls_param }
+    let fields = constant_tables(&raw, &site, &origin);
+    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, fields }
+}
+
+// Locals holding a table made with constant fields that is only ever read by field: never
+// assigned, written into, passed on, returned or captured by a function that can't be followed.
+fn constant_tables(raw: &[Raw], site: &[Option<usize>], origin: &[Vec<Option<(usize, u32)>>]) -> HashMap<(usize, u32), Vec<(Vec<u8>, Expr)>> {
+    struct Walk<'a> {
+        raw: &'a [Raw],
+        site: &'a [Option<usize>],
+        origin: &'a [Vec<Option<(usize, u32)>>],
+        at: usize,
+        made: HashMap<(usize, u32), Vec<(Vec<u8>, Expr)>>,
+        // used in some other way than reading a field
+        other: HashSet<(usize, u32)>,
+    }
+    impl Walk<'_> {
+        fn variable(&self, e: &Expr) -> Option<(usize, u32)> {
+            match e {
+                Expr::Local(l) => Some((self.at, *l)),
+                Expr::Upvalue(u) => *self.origin[self.at].get(*u as usize)?,
+                _ => None,
+            }
+        }
+        fn closure(&mut self, c: &Closure) {
+            if self.site[c.proto] == Some(self.at) && self.raw[c.proto].ok {
+                return;
+            }
+            for capture in &c.captures {
+                let e = match capture {
+                    Capture::Local(l) => Expr::Local(*l),
+                    Capture::Upvalue(u) => Expr::Upvalue(*u),
+                };
+                self.other.extend(self.variable(&e));
+            }
+        }
+        fn expr(&mut self, e: &Expr) {
+            match e {
+                Expr::Local(_) | Expr::Upvalue(_) => self.other.extend(self.variable(e)),
+                Expr::Index(a, b) => {
+                    if self.variable(a).is_none() {
+                        self.expr(a);
+                    }
+                    self.expr(b);
+                }
+                Expr::Binary(_, a, b) => {
+                    self.expr(a);
+                    self.expr(b);
+                }
+                Expr::Unary(_, a) => self.expr(a),
+                Expr::IfElse(a, b, c) => {
+                    self.expr(a);
+                    self.expr(b);
+                    self.expr(c);
+                }
+                Expr::Call { func, args, .. } => {
+                    self.expr(func);
+                    args.iter().for_each(|a| self.expr(a));
+                }
+                Expr::MethodCall { object, args, .. } => {
+                    self.expr(object);
+                    args.iter().for_each(|a| self.expr(a));
+                }
+                Expr::Table(fields) => fields.iter().for_each(|f| match f {
+                    Field::Positional(v) => self.expr(v),
+                    Field::Keyed(k, v) => {
+                        self.expr(k);
+                        self.expr(v);
+                    }
+                }),
+                Expr::Closure(c) => self.closure(c),
+                _ => {}
+            }
+        }
+        fn body(&mut self, body: &[Stmt]) {
+            for stmt in body {
+                match stmt {
+                    Stmt::Local { locals, values } => {
+                        if let ([l], [Expr::Table(fields)]) = (&locals[..], &values[..])
+                            && let Some(fields) = constant_fields(fields)
+                        {
+                            self.made.insert((self.at, *l), fields);
+                        }
+                        values.iter().for_each(|v| self.expr(v));
+                    }
+                    Stmt::LocalFunction { closure, .. } => self.closure(closure),
+                    Stmt::Assign { targets, values } => {
+                        for t in targets {
+                            // (a field written is the table used some other way)
+                            if let Expr::Index(a, _) = t {
+                                self.expr(a);
+                            }
+                            self.expr(t);
+                        }
+                        values.iter().for_each(|v| self.expr(v));
+                    }
+                    Stmt::Call(e) => self.expr(e),
+                    Stmt::Return(values) => values.iter().for_each(|v| self.expr(v)),
+                    Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => self.expr(cond),
+                    Stmt::NumericFor { from, to, step, .. } => {
+                        self.expr(from);
+                        self.expr(to);
+                        step.iter().for_each(|s| self.expr(s));
+                    }
+                    Stmt::GenericFor { values, .. } => values.iter().for_each(|v| self.expr(v)),
+                    Stmt::Break | Stmt::Continue | Stmt::Do(_) => {}
+                }
+                for b in stmt.bodies() {
+                    self.body(b);
+                }
+            }
+        }
+    }
+    // the constant ones, when every key is a different name
+    fn constant_fields(fields: &[Field]) -> Option<Vec<(Vec<u8>, Expr)>> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for field in fields {
+            let Field::Keyed(Expr::String(k), v) = field else { return None };
+            if !seen.insert(k) {
+                return None;
+            }
+            if literal(v) {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+    let mut walk = Walk { raw, site, origin, at: 0, made: HashMap::new(), other: HashSet::new() };
+    for (at, r) in raw.iter().enumerate() {
+        walk.at = at;
+        walk.body(&r.body);
+    }
+    let Walk { mut made, other, .. } = walk;
+    made.retain(|v, _| !other.contains(v));
+    made
 }
 
 // the function expressions a statement calls, nested statements included (not closures')
@@ -432,12 +583,12 @@ pub enum Upvalues<'a> {
     Infer { found: &'a std::cell::RefCell<Vec<Option<u8>>>, count: usize },
 }
 
-pub fn unify(ctx: &Ctx, callee: usize, upvalues: Upvalues, sub: &Sub) -> Option<Plan> {
+pub fn unify(ctx: &Ctx, callee: usize, caller: usize, upvalues: Upvalues, sub: &Sub) -> Option<Plan> {
     let raw = &ctx.raw[callee];
     if raw.is_vararg || !raw.ok {
         return None;
     }
-    let mutated = raw.params.iter().map(|&p| assigned(ctx, &raw.body, &Expr::Local(p))).collect::<Vec<_>>();
+    let mutated = raw.params.iter().map(|&p| assigned(&ctx.raw, &raw.body, &Expr::Local(p))).collect::<Vec<_>>();
     let upvalue = |u: u8, s: &Expr| -> bool {
         match &upvalues {
             Upvalues::Here(caps) => match caps.get(u as usize) {
@@ -469,6 +620,15 @@ pub fn unify(ctx: &Ctx, callee: usize, upvalues: Upvalues, sub: &Sub) -> Option<
             },
         }
     };
+    // the constant the caller reads from a table nothing changes (see `Ctx::fields`)
+    let field = |table: &Expr, key: &[u8]| -> Option<Expr> {
+        let var = match table {
+            Expr::Local(l) => (caller, *l),
+            Expr::Upvalue(u) => (*ctx.origin[caller].get(*u as usize)?)?,
+            _ => return None,
+        };
+        ctx.fields.get(&var)?.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
     let why = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
     let matcher = || Matcher {
         ctx,
@@ -477,6 +637,7 @@ pub fn unify(ctx: &Ctx, callee: usize, upvalues: Upvalues, sub: &Sub) -> Option<
         mutated: mutated.clone(),
         start: &sub.start,
         upvalue: &upvalue,
+        field: &field,
         map: HashMap::new(),
         taken: HashSet::new(),
         results: None,
@@ -551,7 +712,7 @@ pub fn unify(ctx: &Ctx, callee: usize, upvalues: Upvalues, sub: &Sub) -> Option<
     for (i, bind) in m.binds.iter().enumerate() {
         if let Bind::Reg(r) = bind
             && !mutated[i]
-            && sub.start.iter().any(|(l, &(reg, _))| reg == *r && assigned(ctx, &sub.stmts, &Expr::Local(*l)))
+            && sub.start.iter().any(|(l, &(reg, _))| reg == *r && assigned(&ctx.raw, &sub.stmts, &Expr::Local(*l)))
         {
             return None;
         }
@@ -706,18 +867,18 @@ fn cond_tree(c: &Expr, t: CondTree, f: CondTree) -> CondTree {
 
 // whether `target` (a local of this body, or an upvalue) is assigned in it or by a closure
 // it creates
-fn assigned(ctx: &Ctx, body: &[Stmt], target: &Expr) -> bool {
-    fn in_closure(ctx: &Ctx, c: &Closure, target: &Expr) -> bool {
+fn assigned(raw: &[Raw], body: &[Stmt], target: &Expr) -> bool {
+    fn in_closure(raw: &[Raw], c: &Closure, target: &Expr) -> bool {
         c.captures.iter().enumerate().any(|(u, cap)| {
             let seen = match cap {
                 Capture::Local(l) => Expr::Local(*l),
                 Capture::Upvalue(k) => Expr::Upvalue(*k),
             };
-            seen == *target && (!ctx.raw[c.proto].ok || assigned(ctx, &ctx.raw[c.proto].body, &Expr::Upvalue(u as u8)))
+            seen == *target && (!raw[c.proto].ok || assigned(raw, &raw[c.proto].body, &Expr::Upvalue(u as u8)))
         })
     }
     let mut found = false;
-    visit_closures(body, &mut |c, _| found |= in_closure(ctx, c, target));
+    visit_closures(body, &mut |c, _| found |= in_closure(raw, c, target));
     found || assigns_directly(body, target)
 }
 
@@ -734,6 +895,7 @@ struct Matcher<'a> {
     mutated: Vec<bool>,
     start: &'a HashMap<u32, (u8, bool)>,
     upvalue: &'a dyn Fn(u8, &Expr) -> bool,
+    field: &'a dyn Fn(&Expr, &[u8]) -> Option<Expr>,
     // the pattern's locals and the subject's, declared in the same places
     map: HashMap<u32, u32>,
     taken: HashSet<u32>,
@@ -883,6 +1045,21 @@ impl Matcher<'_> {
         if literal(s) && !literal(p) {
             return self.eval(p).is_some_and(|v| same_literal(&v, s));
         }
+        // folded in the callee, still a read in the copy
+        if literal(p)
+            && let Expr::Index(table, key) = s
+            && let Expr::String(key) = &**key
+        {
+            return (self.field)(table, key).is_some_and(|v| same_literal(p, &v));
+        }
+        // `c and x or y` with a constant x that counts as true is `if c then x else y`
+        if let (Expr::Binary(BinOp::Or, both, y), Expr::IfElse(d, e, f)) = (p, s)
+            && let Expr::Binary(BinOp::And, c, x) = &**both
+            && literal(e)
+            && truthy(e)
+        {
+            return self.expr(c, d) && self.expr(x, e) && self.expr(y, f);
+        }
         match (p, s) {
             (Expr::Local(a), Expr::Local(b)) => self.map.get(a) == Some(b),
             (Expr::Upvalue(u), s) => (self.upvalue)(*u, s),
@@ -969,6 +1146,7 @@ impl Matcher<'_> {
             mutated: Vec::new(),
             start: &empty,
             upvalue: &same,
+            field: &|_, _| None,
             map: HashMap::new(),
             taken: HashSet::new(),
             results: None,
@@ -1135,7 +1313,7 @@ pub fn add_captures(chunk: &Chunk, ctx: &Ctx, functions: &mut [Function], extra:
                 });
                 // (the callee's local can be out of scope where this closure is made: the
                 // compiler inlined the call, so nothing kept the local alive that far)
-                found.filter(|&l| in_scope_at(&functions[par].body, l, e, false)).map(Capture::Local)
+                found.filter(|&l| in_scope_at(&functions[par].body, l, e, false) && !assigned(&ctx.raw, &functions[par].body, &Expr::Local(l))).map(Capture::Local)
             } else if let Some(k) = ctx.holder[callee].and_then(|h| ctx.origin[par].iter().position(|o| *o == Some(h))) {
                 Some(Capture::Upvalue(k as u8))
             } else {

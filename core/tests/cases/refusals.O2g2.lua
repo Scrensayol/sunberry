@@ -42,33 +42,7 @@ local function pick(state)
 	if state == nil then
 		return nil
 	end
-	local payload2 = state.payload
-	local requestType2 = state.request and state.request.kind
-	local kind4
-	local v1
-	local v2 = type(payload2) == "table"
-	if v2 then
-		kind4 = payload2.kind
-		v2 = kind4 == A.Asset or kind4 == A.Bundle or kind4 == A.Look
-	end
-	local v3 = not v2
-	if not v3 then
-		v1 = true
-		v3 = false
-	end
-	local v4 = v3
-	if v4 then
-		local v5 = not (requestType2 == B.GamePass or requestType2 == B.Product)
-		if not v5 then
-			v1 = true
-			v5 = false
-		end
-		v4 = v5
-	end
-	if v4 then
-		v1 = false
-	end
-	if not v1 then
+	if not isSupported(state.payload, state.request and state.request.kind) then
 		return nil
 	end
 	return state.price
@@ -135,19 +109,19 @@ local function hasKeys(folder)
 end
 print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), (hasKeys({Y = curve({1, 2})})))
 local flag = count > 3
-local v6 = print
-local v7 = count
-local v8 = check(tree, "quote")
-local v9 = check(tree, "table")
-local v10 = false
-v6(v7, v8, v9, "outside doc")
+local v1 = print
+local v2 = count
+local v3 = check(tree, "quote")
+local v4 = check(tree, "table")
+local v5 = false
+v1(v2, v3, v4, "outside doc")
 print(
 	pick({payload = {kind = 2}, price = 7}),
 	pick({payload = 1, request = {kind = 5}, price = 8}),
 	(pick({payload = {}, price = 9}))
 )
-local v11 = print
-local v12 = flag
+local v6 = print
+local v7 = flag
 if count > 1000 then
 end
-v11(v12, "no")
+v6(v7, "no")

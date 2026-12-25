@@ -13,6 +13,8 @@ mod normalize;
 pub mod print;
 mod validate;
 
+pub use print::{Casing, Style};
+
 use rayon::prelude::*;
 
 use std::fmt;
@@ -82,8 +84,22 @@ pub fn decompile(data: &[u8], key: u8) -> Result<String, Error> {
     decompile_named(data, key, None)
 }
 
-// `script`: the script's name, which the table a module returns is named after
 pub fn decompile_named(data: &[u8], key: u8, script: Option<&str>) -> Result<String, Error> {
+    decompile_with(data, key, Naming { script, ..Default::default() })
+}
+
+// Where names come from besides the bytecode. The names a first decompile gave can be swapped for
+// others in a second one: only local variables take them, and none can end up meaning another
+#[derive(Clone, Copy, Default)]
+pub struct Naming<'a> {
+    // the script's name, which the table a module returns is named after
+    pub script: Option<&'a str>,
+    // a local's name as printed without this, and what to call it
+    pub renames: Option<&'a std::collections::HashMap<String, String>>,
+    pub style: Style,
+}
+
+pub fn decompile_with(data: &[u8], key: u8, script: Naming) -> Result<String, Error> {
     let mut chunk = bytecode::read(data, key)?;
     validate::validate(&chunk)?;
     if chunk.protos.iter().any(bytecode::Proto::debug_info_lies) {
@@ -149,7 +165,7 @@ fn rewritten(chunk: &bytecode::Chunk) -> bool {
 }
 
 // bytecode rewritten away from the compiler's shapes lifts once they're back (see normalize)
-fn decompile_shapes(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) -> Result<String, Error> {
+fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Result<String, Error> {
     // (rewritten code goes back into shape before anything is tried)
     let rewritten = rewritten(chunk);
     let plain = if rewritten { Err(Error::Unsupported { proto: 0, pc: 0, what: "rewritten code".into() }) } else { decompile_chunk(chunk, script, roblox) };
@@ -239,7 +255,7 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool)
 }
 
 // The functions nothing could lift written as numbered steps (see flat), the rest as they lift
-fn decompile_flat(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool, lost: Vec<bool>) -> Result<String, Error> {
+fn decompile_flat(chunk: &bytecode::Chunk, script: Naming, roblox: bool, lost: Vec<bool>) -> Result<String, Error> {
     let created = created(chunk);
     let mut cells = flat::cells(chunk, lost);
     let functions = loop {
@@ -278,7 +294,7 @@ fn decompile_flat(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool, l
     Ok(note + &finish(chunk, functions, script, roblox)?)
 }
 
-fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) -> Result<String, Error> {
+fn decompile_chunk(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Result<String, Error> {
     // functions lift independently; names are only chosen while printing, top-down
     // the first failing function by id, so errors don't depend on thread timing
     // a function that fails on its own can still lift once its inlined copies are calls again
@@ -287,7 +303,7 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Option<&str>, roblox: bool) 
     finish(chunk, functions, script, roblox)
 }
 
-fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Option<&str>, roblox: bool) -> Result<String, Error> {
+fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Naming, roblox: bool) -> Result<String, Error> {
     for function in &mut functions {
         name_called_closures(&mut function.body, &mut function.names);
         tidy(&mut function.body);
@@ -297,12 +313,37 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Op
         return Err(Error::Unsupported { proto: chunk.main, pc: 0, what: "inlined closures that would print as more than a million statements".into() });
     }
     let protos = chunk.protos.iter().map(|p| p.debug_name.clone()).collect::<Vec<_>>();
-    names::infer(&mut functions, &protos, chunk.main, script);
+    let known = functions.iter().map(|f| f.names.iter().map(Option::is_some).collect::<Vec<_>>()).collect::<Vec<_>>();
+    names::infer(&mut functions, &protos, chunk.main, script.script);
+    restyle_names(&mut functions, &known, &protos, script.style);
     // with debug info, a function without a name was anonymous in the source, and the forms
     // that would give it one (`local function f`, `function t.f`, `{f = function}`) change what
     // debug.info(f, "n") says
     let anonymous = chunk.protos.iter().map(|p| (p.lines.is_some() || p.stripped) && p.debug_name.is_none()).collect::<Vec<_>>();
-    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous))
+    let lines = chunk.protos.iter().map(|p| if p.stripped { 0 } else { p.line_defined }).collect::<Vec<_>>();
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &lines, script.style, script.renames))
+}
+
+// Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode
+// has it, and debug.info tells
+fn restyle_names(functions: &mut [ast::Function], known: &[Vec<bool>], protos: &[Option<Vec<u8>>], style: Style) {
+    if style.guess_names && style.casing == Casing::AsFound {
+        return;
+    }
+    let own = protos.iter().flatten().map(|n| &n[..]).collect::<std::collections::HashSet<_>>();
+    for (function, known) in functions.iter_mut().zip(known) {
+        for (name, &known) in function.names.iter_mut().zip(known) {
+            let Some(guess) = name.as_deref().filter(|n| !known && *n != b"self" && !own.contains(n)) else { continue };
+            if !style.guess_names {
+                *name = None;
+                continue;
+            }
+            let new = std::str::from_utf8(guess).map(|n| style.casing.apply(n).into_bytes());
+            if let Ok(new) = new && !own.contains(&new[..]) {
+                *name = Some(new);
+            }
+        }
+    }
 }
 
 // a second lift of every function with inlined copies in it, which turns those back into

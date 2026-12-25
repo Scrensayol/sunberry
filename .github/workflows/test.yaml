@@ -37,7 +37,7 @@ jobs:
         run: cargo build --release -p sunberry -p lua51-lifter
 
       - name: Test
-        run: cargo test --release -p ast -p cfg -p restructure -p luau-lifter -p sunberry-core
+        run: cargo test --release -p ast -p cfg -p restructure -p luau-lifter -p sunberry-core -p sunberry
 
       - name: Build Rosetta
         run: cargo build --release --manifest-path rosetta/Cargo.toml

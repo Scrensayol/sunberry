@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp};
 
@@ -125,20 +125,91 @@ pub fn number(n: f64) -> String {
     }
 }
 
-pub fn string(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() + 2);
-    out.push('"');
-    escape_into(bytes, '"', &mut out);
-    out.push('"');
-    out
+// How the source is written, where Luau has more than one way to say the same thing: none of these
+// change what a script does. The default is what reads best
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    // name locals after how they're used, when the bytecode doesn't say what they were called
+    pub guess_names: bool,
+    // how guessed names are written
+    pub casing: Casing,
+    // `_` for loop variables and parameters nothing uses
+    pub underscore_unused: bool,
+    // `x += y`
+    pub compound: bool,
+    // `{x}` in backticks, or the `string.format` call it stands for
+    pub interpolation: bool,
+    // `function t:m()`, or `function t.m(self)`
+    pub methods: bool,
+    pub types: bool,
+    // letters outside ASCII as they are, or as `\u{...}`
+    pub unicode: bool,
+    pub single_quotes: bool,
+    // spaces per level, 0 for tabs
+    pub indent: u8,
+    // around functions
+    pub blank_lines: bool,
+    // the line a function was on and what it uses from outside, on its first line
+    pub function_comments: bool,
 }
 
-// the literal text between an interpolated string's `{}` parts
-fn interpolated_text(bytes: &[u8], out: &mut String) {
-    escape_into(bytes, '`', out);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Casing {
+    AsFound,
+    Camel,
+    Pascal,
+    Snake,
 }
 
-fn escape_into(bytes: &[u8], quote: char, out: &mut String) {
+impl Default for Style {
+    fn default() -> Style {
+        Style {
+            guess_names: true,
+            casing: Casing::AsFound,
+            underscore_unused: true,
+            compound: true,
+            interpolation: true,
+            methods: true,
+            types: true,
+            unicode: true,
+            single_quotes: false,
+            indent: 0,
+            blank_lines: false,
+            function_comments: false,
+        }
+    }
+}
+
+impl Casing {
+    // the name in this casing, or as it was when that isn't a name anymore
+    pub fn apply(self, name: &str) -> String {
+        let chars = name.chars().collect::<Vec<_>>();
+        let mut words = vec![String::new()];
+        for (i, &c) in chars.iter().enumerate() {
+            let before = i.checked_sub(1).map(|i| chars[i]);
+            let after = chars.get(i + 1);
+            // `fooBar`, and `HTTPService` before the S
+            let starts = c.is_ascii_uppercase() && before.is_some_and(|b| !b.is_ascii_uppercase() || after.is_some_and(char::is_ascii_lowercase));
+            if c == '_' || starts {
+                words.push(String::new());
+            }
+            if c != '_' {
+                words.last_mut().unwrap().push(c.to_ascii_lowercase());
+            }
+        }
+        words.retain(|w| !w.is_empty());
+        let capital = |w: &String| w[..1].to_ascii_uppercase() + &w[1..];
+        let out = match self {
+            Casing::AsFound => return name.into(),
+            Casing::Snake => words.join("_"),
+            Casing::Pascal => words.iter().map(capital).collect(),
+            Casing::Camel => words.iter().enumerate().map(|(i, w)| if i == 0 { w.clone() } else { capital(w) }).collect::<String>(),
+        };
+        if is_identifier(out.as_bytes()) && !TAKEN.contains(&&out[..]) { out } else { name.into() }
+    }
+}
+
+fn escape_into(bytes: &[u8], quote: char, unicode: bool, out: &mut String) {
     let mut rest = bytes;
     while !rest.is_empty() {
         let (valid, bad) = match std::str::from_utf8(rest) {
@@ -158,6 +229,7 @@ fn escape_into(bytes: &[u8], quote: char, out: &mut String) {
                 '\r' => out.push_str("\\r"),
                 '\t' => out.push_str("\\t"),
                 c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\{:03}", c as u32)),
+                c if !unicode && !c.is_ascii() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
                 c => out.push(c),
             }
         }
@@ -269,6 +341,14 @@ fn compound_symbol(op: BinOp, right: &Expr) -> Option<&'static str> {
     })
 }
 
+// Names a new one shouldn't hide
+const TAKEN: &[&str] = &[
+    "_", "self", "continue", "type", "export", "typeof", "assert", "error", "getmetatable", "setmetatable", "ipairs", "next", "pairs", "pcall", "xpcall",
+    "print", "warn", "rawequal", "rawget", "rawlen", "rawset", "require", "select", "tonumber", "tostring", "unpack", "loadstring", "newproxy", "getfenv",
+    "setfenv", "gcinfo", "bit32", "buffer", "coroutine", "debug", "math", "os", "string", "table", "utf8", "vector", "task", "game", "workspace", "script",
+    "plugin", "shared", "Enum", "Instance", "Vector2", "Vector3", "CFrame", "Color3", "UDim", "UDim2",
+];
+
 // `("%* of %*"):format(a, b)` is exactly what Luau compiles `{a} of {b}` in backticks to:
 // the literal text with `%` doubled and `%*` for each expression
 // (one value, like the call it stands for: one whose results spread stays a call)
@@ -300,6 +380,9 @@ struct Scope {
 }
 
 struct Printer<'a> {
+    style: Style,
+    // per function, the line it started on (0 when that isn't known)
+    lines: &'a [u32],
     functions: &'a [Function],
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
@@ -323,6 +406,9 @@ struct Printer<'a> {
     vector_ctor: &'static str,
     // per function, the locals something reads, writes or captures
     used: Vec<HashSet<u32>>,
+    // what to call a local instead of the name it gets here (see `Naming`), and every name given
+    renames: HashMap<String, String>,
+    given: Vec<String>,
 }
 
 // Globals whose fields Roblox's compiler never imports (its mutable globals), and Enum, whose
@@ -331,7 +417,44 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool]) -> String {
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], style: Style, renames: Option<&HashMap<String, String>>) -> String {
+    let print_with = |renames| print_with(functions, main, roblox, anonymous, lines, style, renames);
+    let (text, given, reserved) = print_with(HashMap::new());
+    let text = match renames.map(|r| settle_names(r, &given, &reserved)) {
+        Some(renames) if !renames.is_empty() => print_with(renames).0,
+        _ => text,
+    };
+    if style.indent == 0 { text } else { spaces(&text, style.indent.into()) }
+}
+
+// (strings never hold a raw line break, so a line that starts with tabs is indented by them)
+fn spaces(text: &str, each: usize) -> String {
+    let mut out = String::with_capacity(text.len() * 5 / 4);
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start_matches('\t');
+        out.extend(std::iter::repeat_n(' ', (line.len() - code.len()) * each));
+        out.push_str(code);
+    }
+    out
+}
+
+// The new names that can be used, each made different from every other name in the script: from
+// the locals that keep theirs, from the globals it reads, and from Luau's own
+fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &HashSet<Vec<u8>>) -> HashMap<String, String> {
+    let wanted = |n: &String| renames.get(n).filter(|w| *w != n && is_identifier(w.as_bytes()) && w.len() <= 64);
+    let mut taken = given.iter().filter(|n| wanted(n).is_none()).cloned().collect::<HashSet<_>>();
+    let mut out = HashMap::new();
+    for name in given {
+        let Some(want) = wanted(name) else { continue };
+        let free = |n: &str| !taken.contains(n) && !reserved.contains(n.as_bytes()) && !TAKEN.contains(&n);
+        let new = std::iter::once(want.clone()).chain((2..).map(|i| format!("{want}{i}"))).find(|n| free(n)).unwrap();
+        taken.insert(new.clone());
+        out.insert(name.clone(), new);
+    }
+    out
+}
+
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
     let mut reserved = HashSet::new();
     let mut methods = HashSet::new();
     for function in functions {
@@ -358,11 +481,11 @@ pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous:
             used
         })
         .collect();
-    let mut printer = Printer { functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, lines, functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
-    out
+    (out, printer.given, printer.reserved)
 }
 
 fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
@@ -592,6 +715,8 @@ impl Printer<'_> {
             },
         };
         self.taken.insert(name.clone());
+        self.given.push(name.clone());
+        let name = self.renames.get(&name).cloned().unwrap_or(name);
         self.scopes.last_mut().unwrap().locals[local as usize] = Some(name.clone());
         name
     }
@@ -600,7 +725,7 @@ impl Printer<'_> {
     // that could be in scope or is a global the chunk reads
     fn declare_maybe_unused(&mut self, local: u32, prefix: &str) -> String {
         let proto = self.scopes.last().unwrap().proto;
-        if !self.used[proto].contains(&local) && !self.taken.contains("_") && !self.reserved.contains(&b"_"[..]) {
+        if self.style.underscore_unused && !self.used[proto].contains(&local) && !self.taken.contains("_") && !self.reserved.contains(&b"_"[..]) {
             self.scopes.last_mut().unwrap().locals[local as usize] = Some("_".into());
             return "_".into();
         }
@@ -687,6 +812,7 @@ impl Printer<'_> {
             // times: a register, a global, or a register's field with a constant or register key
             Stmt::Assign { targets, values }
                 if let ([target], [Expr::Binary(op, left, right)]) = (&targets[..], &values[..])
+                    && self.style.compound
                     && **left == *target
                     && compound(target)
                     && let Some(symbol) = compound_symbol(*op, right) =>
@@ -797,8 +923,16 @@ impl Printer<'_> {
     fn block(&mut self, body: &[Stmt], indent: usize, out: &mut String) {
         let pad = "\t".repeat(indent);
         let mut previous_end = None;
+        let mut previous_function = false;
         for stmt in body {
             let text = self.stmt(stmt, indent);
+            if self.style.blank_lines {
+                let function = text.starts_with("local function ") || text.starts_with("function ");
+                if previous_end.is_some() && (function || previous_function) {
+                    out.push('\n');
+                }
+                previous_function = function;
+            }
             // a statement starting with `(` would otherwise continue the previous line as a call
             if text.starts_with('(')
                 && let Some(end) = previous_end
@@ -826,6 +960,19 @@ impl Printer<'_> {
             .join(", ")
     }
 
+    fn string(&self, bytes: &[u8]) -> String {
+        let quote = if self.style.single_quotes { '\'' } else { '"' };
+        let mut out = String::with_capacity(bytes.len() + 2);
+        out.push(quote);
+        escape_into(bytes, quote, self.style.unicode, &mut out);
+        out.push(quote);
+        out
+    }
+
+    fn interpolation(&self, object: &Expr, method: &[u8], args: &[Expr], multret: bool) -> Option<Vec<Vec<u8>>> {
+        if self.style.interpolation { interpolation(object, method, args, multret) } else { None }
+    }
+
     // an expression list where the last value spreads (arguments, returns)
     fn list(&mut self, values: &[Expr], indent: usize) -> String {
         let last = values.len().saturating_sub(1);
@@ -841,7 +988,7 @@ impl Printer<'_> {
         let truncated = matches!(
             expr,
             Expr::VarArg { multret: false } | Expr::Call { multret: false, .. } | Expr::MethodCall { multret: false, .. }
-        ) && !matches!(expr, Expr::MethodCall { object, method, args, multret } if interpolation(object, method, args, *multret).is_some());
+        ) && !matches!(expr, Expr::MethodCall { object, method, args, multret } if self.interpolation(object, method, args, *multret).is_some());
         let text = self.expr(expr, indent);
         if truncated { format!("({text})") } else { text }
     }
@@ -853,7 +1000,7 @@ impl Printer<'_> {
 
     fn prefix(&mut self, expr: &Expr, indent: usize) -> String {
         // `(`{a}`):upper()`: an interpolated string can't be called or indexed bare
-        let interpolated = matches!(expr, Expr::MethodCall { object, method, args, multret } if interpolation(object, method, args, *multret).is_some());
+        let interpolated = matches!(expr, Expr::MethodCall { object, method, args, multret } if self.interpolation(object, method, args, *multret).is_some());
         let wrap = !is_prefix(expr) || interpolated;
         self.operand(expr, wrap, indent)
     }
@@ -863,7 +1010,7 @@ impl Printer<'_> {
             Expr::Nil => "nil".into(),
             Expr::Bool(b) => b.to_string(),
             Expr::Number(n) => number(*n),
-            Expr::String(s) | Expr::RuntimeKey(s) => string(s),
+            Expr::String(s) | Expr::RuntimeKey(s) => self.string(s),
             Expr::Vector(v) => format!("{}({}, {}, {})", self.vector_ctor, number(v[0]), number(v[1]), number(v[2])),
             Expr::VarArg { .. } => "...".into(),
             Expr::Local(l) => self.local(*l),
@@ -897,10 +1044,10 @@ impl Printer<'_> {
                 let func = self.prefix(func, indent);
                 self.arguments(func, args, indent)
             }
-            Expr::MethodCall { object, method, args, multret } if let Some(parts) = interpolation(object, method, args, *multret) => {
+            Expr::MethodCall { object, method, args, multret } if let Some(parts) = self.interpolation(object, method, args, *multret) => {
                 let mut out = String::from("`");
                 for (i, part) in parts.iter().enumerate() {
-                    interpolated_text(part, &mut out);
+                    escape_into(part, '`', self.style.unicode, &mut out);
                     if let Some(arg) = args.get(i) {
                         let text = self.expr(arg, indent);
                         // `{{` isn't allowed in an interpolated string
@@ -1130,7 +1277,7 @@ impl Printer<'_> {
             };
             n.as_deref() == Some("self")
         });
-        likely && !outer_self && !self.reserved.contains(&b"self"[..])
+        self.style.methods && likely && !outer_self && !self.reserved.contains(&b"self"[..])
     }
 
     fn closure(&mut self, closure: &Closure, indent: usize) -> String {
@@ -1158,14 +1305,27 @@ impl Printer<'_> {
             }
             let name = self.declare_maybe_unused(p, "p");
             params.push(match function.param_types.get(i).cloned().flatten() {
-                Some(t) => format!("{name}: {t}"),
-                None => name,
+                Some(t) if self.style.types => format!("{name}: {t}"),
+                _ => name,
             });
         }
         if function.is_vararg {
             params.push("...".into());
         }
         let mut body = String::new();
+        if self.style.function_comments {
+            let mut about = Vec::new();
+            if self.lines[closure.proto] > 0 {
+                about.push(format!("line {}", self.lines[closure.proto]));
+            }
+            let upvalues = &self.scopes.last().unwrap().upvalues;
+            if !upvalues.is_empty() {
+                about.push(format!("uses {}", upvalues.join(", ")));
+            }
+            if !about.is_empty() {
+                body = format!("{}-- {}\n", "\t".repeat(indent + 1), about.join(", "));
+            }
+        }
         self.body(&function.body, indent + 1, &mut body);
         self.scopes.pop();
         format!("function({})\n{body}{}end", params.join(", "), "\t".repeat(indent))
