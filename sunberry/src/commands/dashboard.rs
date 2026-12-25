@@ -1,0 +1,400 @@
+// The dashboard of `serve --dashboard`: a page that shows what the server has decompiled.
+//
+// The page itself holds nothing private and anyone can load it. What it shows is only sent
+// encrypted, to someone who signed in (see session.rs).
+
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{BufRead, BufReader, BufWriter, Error, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use axum::http::{StatusCode, header};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tracing::warn;
+
+use super::{
+    Decompiled, Outcome,
+    accounts::{Settings, open_private},
+    sealed::random,
+};
+
+// how many decompiles are remembered, and how much of their source
+const MAX_ENTRIES: usize = 20_000;
+const MAX_SOURCE: usize = 32 << 20;
+const MAX_NAME: usize = 200;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    #[serde(skip)]
+    id: u64,
+    // seconds since 1970
+    time: u64,
+    name: String,
+    lines: usize,
+    bytes_in: usize,
+    bytes_out: usize,
+    ms: f64,
+    outcome: Outcome,
+    // variables a model named
+    named: usize,
+    // sent from the dashboard itself
+    #[serde(default)]
+    here: bool,
+    // whose it is
+    #[serde(default)]
+    account: String,
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    entries: VecDeque<Entry>,
+    // the newest ones' source, oldest first
+    sources: VecDeque<(u64, String)>,
+    kept: usize,
+    file: Option<(PathBuf, File)>,
+    // tells a page that has some of it already that it has to start over
+    boot: u64,
+    pruned: u64,
+}
+
+pub struct History {
+    state: Mutex<State>,
+    active: AtomicUsize,
+    started: u64,
+}
+
+// a decompile that's running, for as long as this is around
+pub struct Running<'a>(&'a AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl History {
+    /// `file`: where to keep it across restarts, one line of JSON for each decompile. Names and
+    /// numbers only, never source
+    pub fn new(file: Option<&Path>) -> Result<History, Error> {
+        let mut state = State::default();
+        if let Some(path) = file {
+            let failed = |e: Error| Error::new(e.kind(), format!("{}: {e}", path.display()));
+            if path.exists() {
+                for line in BufReader::new(File::open(path).map_err(failed)?).lines() {
+                    // (a line cut short by a power cut is no reason to lose the rest)
+                    let Ok(entry) = serde_json::from_str::<Entry>(&line.map_err(failed)?) else { continue };
+                    state.add(entry);
+                }
+            }
+            state.file = Some((path.into(), open_private(path).map_err(failed)?));
+        }
+        state.start_over()?;
+        Ok(History { state: Mutex::new(state), active: AtomicUsize::new(0), started: now() })
+    }
+
+    /// Goes by new settings, also for what's there already. `path`: the file, when it's to be kept
+    pub fn apply(&self, settings: &Settings, path: &Path) -> Result<(), Error> {
+        let mut state = self.lock();
+        if !settings.keep_source {
+            state.sources.clear();
+            state.kept = 0;
+        }
+        state.pruned = 0;
+        state.prune(settings.keep_days)?;
+        if settings.history && state.file.is_none() {
+            state.write(path)?;
+        } else if !settings.history && state.file.take().is_some() {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), Error> {
+        let mut state = self.lock();
+        state.entries.clear();
+        state.sources.clear();
+        state.kept = 0;
+        state.start_over()?;
+        state.rewrite()
+    }
+
+    /// How many scripts someone sent in the last day
+    pub fn today(&self, account: &str) -> usize {
+        let since = now().saturating_sub(86400);
+        self.lock().entries.iter().rev().take_while(|e| e.time >= since).filter(|e| e.account == account).count()
+    }
+
+    pub fn running(&self) -> Running<'_> {
+        self.active.fetch_add(1, Ordering::Relaxed);
+        Running(&self.active)
+    }
+
+    pub fn record(&self, name: Option<&str>, bytes_in: usize, took: Duration, done: &Decompiled, account: &str, here: bool, settings: &Settings) {
+        let entry = Entry {
+            id: 0,
+            time: now(),
+            name: name.filter(|_| settings.log_names).unwrap_or("").chars().take(MAX_NAME).collect(),
+            lines: done.text.lines().count(),
+            bytes_in,
+            bytes_out: done.text.len(),
+            ms: (took.as_secs_f64() * 1e5).round() / 100.0,
+            outcome: done.outcome,
+            named: done.named,
+            here,
+            account: account.into(),
+        };
+        let mut state = self.lock();
+        if let Err(e) = state.prune(settings.keep_days) {
+            warn!("old history can't be removed from its file: {e}");
+        }
+        if let Some((_, file)) = &mut state.file
+            && let Ok(mut line) = serde_json::to_string(&entry)
+        {
+            line.push('\n');
+            if let Err(e) = file.write_all(line.as_bytes()) {
+                warn!("the history file can't be written, not keeping it from here on: {e}");
+                state.file = None;
+            }
+        }
+        let id = state.add(entry);
+        if !settings.keep_source {
+            return;
+        }
+        state.kept += done.text.len();
+        state.sources.push_back((id, done.text.clone()));
+        while state.kept > MAX_SOURCE {
+            let Some((_, old)) = state.sources.pop_front() else { break };
+            state.kept -= old.len();
+        }
+    }
+
+    /// Everything after the decompile `after`, for a page that already has the rest. `only`: one
+    /// account's, everyone's when left out
+    pub fn data(&self, after: Option<u64>, only: Option<&str>, server: serde_json::Value) -> serde_json::Value {
+        let state = self.lock();
+        let after = after.unwrap_or(0);
+        let entries = state.entries.iter().skip_while(|e| e.id <= after).filter(|e| only.is_none_or(|o| o == e.account)).map(|e| {
+            json!([e.id, e.time, e.name, e.lines, e.bytes_in, e.bytes_out, e.ms, e.outcome, e.named, e.here, e.account])
+        });
+        json!({
+            "boot": state.boot,
+            "now": now(),
+            "started": self.started,
+            "active": self.active.load(Ordering::Relaxed),
+            // the oldest one there's still source for
+            "source_from": state.sources.front().map(|s| s.0),
+            "entries": entries.collect::<Vec<_>>(),
+            "server": server,
+        })
+    }
+
+    pub fn source(&self, id: u64, only: Option<&str>) -> Option<String> {
+        let state = self.lock();
+        state.entries.iter().find(|e| e.id == id && only.is_none_or(|o| o == e.account))?;
+        state.sources.iter().find(|s| s.0 == id).map(|s| s.1.clone())
+    }
+
+    pub fn on_disk(&self) -> bool {
+        self.lock().file.is_some()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl State {
+    fn start_over(&mut self) -> Result<(), Error> {
+        let boot = random::<6>()?;
+        self.boot = boot.iter().fold(0, |n, &b| n << 8 | b as u64);
+        Ok(())
+    }
+
+    // removes what's older than this many days, once an hour at most unless it's more than that
+    fn prune(&mut self, days: u32) -> Result<(), Error> {
+        let since = now().saturating_sub(u64::from(days) * 86400);
+        let old = self.entries.iter().take_while(|e| e.time < since).count();
+        if days == 0 || old == 0 || (old < 1000 && now() < self.pruned + 3600) {
+            return Ok(());
+        }
+        self.entries.drain(..old);
+        self.pruned = now();
+        self.start_over()?;
+        self.rewrite()
+    }
+
+    fn rewrite(&mut self) -> Result<(), Error> {
+        match self.file.take() {
+            Some((path, _)) => self.write(&path),
+            None => Ok(()),
+        }
+    }
+
+    // the whole file again, replaced in one go
+    fn write(&mut self, path: &Path) -> Result<(), Error> {
+        let new = path.with_extension("new");
+        let _ = std::fs::remove_file(&new);
+        let mut out = BufWriter::new(open_private(&new)?);
+        for entry in &self.entries {
+            serde_json::to_writer(&mut out, entry)?;
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
+        drop(out);
+        std::fs::rename(new, path)?;
+        self.file = Some((path.into(), open_private(path)?));
+        Ok(())
+    }
+
+    fn add(&mut self, mut entry: Entry) -> u64 {
+        self.next += 1;
+        entry.id = self.next;
+        self.entries.push_back(entry);
+        if self.entries.len() > MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.next
+    }
+}
+
+/// A script that shows what the options do
+pub const SAMPLE: &[u8] = include_bytes!("../dashboard/sample.luauc");
+
+type File_ = (StatusCode, [(header::HeaderName, &'static str); 4], &'static [u8]);
+
+/// The page and what it loads
+pub fn page(path: &str) -> File_ {
+    macro_rules! files {
+        ($($name:literal => $file:literal, $kind:literal;)*) => {
+            match path {
+                $($name => (StatusCode::OK, $kind, &include_bytes!(concat!("../dashboard/", $file))[..]),)*
+                _ => (StatusCode::NOT_FOUND, "text/plain", &b"nothing here\n"[..]),
+            }
+        };
+    }
+    let (status, kind, bytes) = files! {
+        "" => "index.html", "text/html; charset=utf-8";
+        "app.css" => "app.css", "text/css; charset=utf-8";
+        "app.js" => "app.js", "text/javascript; charset=utf-8";
+        "charts.js" => "charts.js", "text/javascript; charset=utf-8";
+        "luau.js" => "luau.js", "text/javascript; charset=utf-8";
+        "sealed.js" => "sealed.js", "text/javascript; charset=utf-8";
+        "ml-kem.js" => "ml-kem.js", "text/javascript; charset=utf-8";
+        "client.luau" => "../../../scripts/client.luau", "text/plain; charset=utf-8";
+        "sunberry.svg" => "sunberry.svg", "image/svg+xml";
+        "plex-sans-300.woff2" => "fonts/plex-sans-300.woff2", "font/woff2";
+        "plex-sans-400.woff2" => "fonts/plex-sans-400.woff2", "font/woff2";
+        "plex-sans-600.woff2" => "fonts/plex-sans-600.woff2", "font/woff2";
+        "plex-mono-400.woff2" => "fonts/plex-mono-400.woff2", "font/woff2";
+    };
+    // (script names come from whoever sent them: nothing from outside this page can run in it)
+    let policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CONTENT_SECURITY_POLICY, policy),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        // (a new version of sunberry brings a new page)
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (status, headers, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn done(text: &str) -> Decompiled {
+        Decompiled { text: text.into(), outcome: Outcome::Exact, named: 0 }
+    }
+
+    #[test]
+    fn keeps_the_newest_source() {
+        let history = History::new(None).unwrap();
+        let big = "x".repeat(MAX_SOURCE / 2);
+        for _ in 0..3 {
+            history.record(Some("a"), 1, Duration::ZERO, &done(&big), "", false, &Settings::default());
+        }
+        assert!(history.source(1, None).is_none());
+        assert_eq!(history.source(3, None).unwrap().len(), big.len());
+        // (one too big to keep at all doesn't stop the rest)
+        history.record(None, 1, Duration::ZERO, &done(&"x".repeat(MAX_SOURCE + 1)), "", false, &Settings::default());
+        history.record(None, 1, Duration::ZERO, &done("small"), "", false, &Settings::default());
+        assert!(history.source(4, None).is_none());
+        assert_eq!(history.source(5, None).unwrap(), "small");
+        assert_eq!(history.lock().kept, 5);
+    }
+
+    #[test]
+    fn a_file_survives_a_restart() {
+        let mut id = [0; 8];
+        getrandom::fill(&mut id).unwrap();
+        let path = std::env::temp_dir().join(format!("sunberry-history-{:016x}", u64::from_le_bytes(id)));
+        for _ in 0..2 {
+            let history = History::new(Some(&path)).unwrap();
+            history.record(Some("odd \" name\n"), 9, Duration::from_millis(3), &done("a\nb"), "me", true, &Settings::default());
+        }
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"time\": 1").unwrap();
+        let history = History::new(Some(&path)).unwrap();
+        let entries: Vec<_> = history.lock().entries.iter().map(|e| (e.id, e.name.clone(), e.lines, e.here)).collect();
+        assert_eq!(entries, [(1, "odd \" name\n".into(), 2, true), (2, "odd \" name\n".into(), 2, true)]);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("a\\nb"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_apply_to_whats_there() {
+        let dir = std::env::temp_dir().join(format!("sunberry-settings-{:016x}", u64::from_le_bytes(random().unwrap())));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("history.jsonl");
+        let history = History::new(None).unwrap();
+        let mut settings = Settings { log_names: false, history: false, ..Settings::default() };
+        history.record(Some("secret"), 1, Duration::ZERO, &done("x"), "a", false, &settings);
+        assert_eq!(history.lock().entries[0].name, "");
+        assert_eq!((history.today("a"), history.today("b"), path.exists()), (1, 0, false));
+        // on: what's there is written too, and what comes after
+        settings.history = true;
+        history.apply(&settings, &path).unwrap();
+        history.record(None, 1, Duration::ZERO, &done("x"), "a", false, &settings);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+        // an old one goes, from the file too
+        history.lock().entries[0].time -= 8 * 86400;
+        let boot = history.lock().boot;
+        settings.keep_days = 7;
+        settings.keep_source = false;
+        history.apply(&settings, &path).unwrap();
+        assert_eq!(history.lock().entries.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        assert_ne!(history.lock().boot, boot);
+        assert!(history.source(2, None).is_none());
+        history.clear().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        settings.history = false;
+        history.apply(&settings, &path).unwrap();
+        assert!(!path.exists() && !history.on_disk());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn everyone_sees_their_own() {
+        let history = History::new(None).unwrap();
+        for who in ["a", "b", "a"] {
+            history.record(None, 1, Duration::ZERO, &done(who), who, false, &Settings::default());
+        }
+        let seen = |only| history.data(None, only, json!({}))["entries"].as_array().unwrap().len();
+        assert_eq!((seen(None), seen(Some("a")), seen(Some("b")), seen(Some(""))), (3, 2, 1, 0));
+        assert!(history.source(2, Some("a")).is_none() && history.source(2, Some("b")).is_some() && history.source(2, None).is_some());
+    }
+}

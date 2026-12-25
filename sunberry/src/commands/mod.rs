@@ -11,9 +11,19 @@ pub enum Core {
     Next,
 }
 
+mod accounts;
+pub use accounts::{default_dir, invite, list, remove, reset, setup};
+mod ai;
+mod dashboard;
 mod decompile;
 pub use decompile::*;
+mod options;
+mod rename;
+pub use rename::Renamer;
+mod sealed;
+pub use sealed::new_key;
 mod serve;
+mod session;
 pub use serve::*;
 
 #[derive(Debug, Subcommand)]
@@ -50,6 +60,13 @@ pub enum Commands {
         /// want: a refusal isn't a wrong decompile)
         #[arg(long, default_value_t = false)]
         strict: bool,
+
+        /// How to write the source, a JSON file (the dashboard's Options page can save one)
+        #[arg(long, value_name = "FILE")]
+        options: Option<PathBuf>,
+
+        #[command(flatten)]
+        renamer: Renamer,
     },
 
     /// Disassemble Luau bytecode (raw or base64) with the new core's reader
@@ -78,7 +95,67 @@ pub enum Commands {
         /// Which decompiler core to use for Luau when a request doesn't say (`?core=`)
         #[arg(long, value_enum, default_value_t = Core::Next)]
         core: Core,
+
+        /// Only answer requests encrypted with the key in this file (make one with `sunberry key`,
+        /// see scripts/client.luau for the other side)
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
+
+        /// Also serve a web page at /dashboard that shows what's been decompiled. The first time,
+        /// this asks how people should sign in and makes the master account or key. Only people
+        /// with an account or a key can use the server then
+        #[arg(long, default_value_t = false, conflicts_with = "key_file")]
+        dashboard: bool,
+
+        /// The folder with the dashboard's accounts and history [default: sunberry in your data folder]
+        #[arg(long, value_name = "DIR", requires = "dashboard")]
+        data: Option<PathBuf>,
+
+        #[command(flatten)]
+        renamer: Renamer,
     },
+
+    /// Set up the dashboard without starting it, for a server that runs in the background
+    Setup {
+        /// The folder for its accounts and history [default: sunberry in your data folder]
+        #[arg(long, value_name = "DIR")]
+        data: Option<PathBuf>,
+    },
+
+    /// Who can use the dashboard. Works while the server runs
+    Users {
+        /// The folder with its accounts [default: sunberry in your data folder]
+        #[arg(long, value_name = "DIR", global = true)]
+        data: Option<PathBuf>,
+
+        #[command(subcommand)]
+        what: Users,
+    },
+
+    /// Make a key for `serve --key-file`
+    Key {
+        /// Where to write it, a file only you can read. Prints it when left out
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Users {
+    /// Everyone with an account, and activation keys nobody used yet
+    List,
+    /// Let someone in: makes an activation key to sign up with or, when people sign in with keys,
+    /// their key
+    Invite {
+        /// Who it's for
+        #[arg(default_value = "")]
+        name: String,
+    },
+    /// Remove someone and all their keys
+    Remove { name: String },
+    /// Give someone a new password or, when people sign in with keys, a new key. Works for the
+    /// master too
+    Reset { name: String },
 }
 
 #[derive(Debug, Parser)]

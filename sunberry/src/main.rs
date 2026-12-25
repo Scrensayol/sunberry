@@ -1,13 +1,23 @@
 use clap::Parser;
 
-use crate::commands::{Cli, decompile, serve};
+use crate::commands::{Cli, Options, Users, decompile, serve};
 
 mod commands;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn main() -> Result<(), std::io::Error> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sunberry: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), std::io::Error> {
     // Run the requested command
     let cli = Cli::parse();
     match cli.command {
@@ -19,11 +29,24 @@ fn main() -> Result<(), std::io::Error> {
             name,
             core,
             strict,
-        } => decompile(&input, &output, encode_key, lua51, name, core, strict)?,
+            options,
+            renamer,
+        } => decompile(&input, &output, encode_key, lua51, name, core, strict, options.as_deref(), &renamer)?,
+        commands::Commands::Setup { data } => commands::setup(&data.unwrap_or_else(commands::default_dir))?,
+        commands::Commands::Users { data, what } => {
+            let dir = data.unwrap_or_else(commands::default_dir);
+            match what {
+                Users::List => commands::list(&dir)?,
+                Users::Invite { name } => commands::invite(&dir, &name)?,
+                Users::Remove { name } => commands::remove(&dir, &name)?,
+                Users::Reset { name } => commands::reset(&dir, &name)?,
+            }
+        }
+        commands::Commands::Key { output } => commands::new_key(output.as_deref())?,
         commands::Commands::Disasm { input, encode_key } => commands::disasm(&input, encode_key)?,
         // only the server needs the async runtime and the logger: starting them for a
         // one-shot decompile costs more CPU than the decompile itself on a small script
-        commands::Commands::Serve { port, luau, lua51, core } => {
+        commands::Commands::Serve { port, luau, lua51, core, key_file, dashboard, data, renamer } => {
             let subscriber = tracing_subscriber::fmt()
                 .compact()
                 .with_file(true)
@@ -33,7 +56,7 @@ fn main() -> Result<(), std::io::Error> {
                 .finish();
             tracing::subscriber::set_global_default(subscriber)
                 .expect("failed to set global tracing subscriber");
-            tokio::runtime::Runtime::new()?.block_on(serve(port, luau, lua51, core))?
+            tokio::runtime::Runtime::new()?.block_on(serve(Options { port, luau, lua51, core, key_file, dashboard, data, renamer }))?
         }
     }
 

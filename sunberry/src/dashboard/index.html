@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>sunberry</title>
+<link rel="icon" href="/dashboard/sunberry.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/dashboard/app.css">
+<script src="/dashboard/ml-kem.js" defer></script>
+<script src="/dashboard/sealed.js" defer></script>
+<script src="/dashboard/luau.js" defer></script>
+<script src="/dashboard/charts.js" defer></script>
+<script src="/dashboard/app.js" defer></script>
+</head>
+<body class="out">
+<header class="top">
+  <button class="icon menu" id="menu" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 20 20"><path d="M2 5h16M2 10h16M2 15h16"/></svg></button>
+  <a class="brand" href="#overview"><img src="/dashboard/sunberry.svg" alt="" width="22" height="22"><span>sun<b>berry</b></span></a>
+  <label class="search"><input id="search" type="search" placeholder="Search scripts..." autocomplete="off" spellcheck="false" aria-label="Search scripts"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l5 5"/></svg></label>
+  <span class="live" id="live" role="status"><i></i><span></span></span>
+  <a class="icon" id="me" href="#account" aria-label="Your account" title="Your account"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle cx="10" cy="8" r="2.8"/><path d="M4.8 16c.8-2.6 2.8-3.8 5.2-3.8s4.4 1.2 5.2 3.8"/></svg></a>
+</header>
+<nav class="side" id="side" aria-label="Pages">
+  <p class="section"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.5v2.6M10 15.9v2.6M1.5 10h2.6M15.9 10h2.6M4 4l1.8 1.8M14.2 14.2L16 16M4 16l1.8-1.8M14.2 5.8L16 4"/></svg>Decompile server</p>
+  <a href="#overview">Overview</a>
+  <a href="#scripts">Scripts<em id="count"></em></a>
+  <a href="#decompile">Decompile</a>
+  <a href="#options">Options</a>
+  <a href="#people" id="people" hidden>People</a>
+  <a href="#settings" id="settings" hidden>Settings</a>
+  <a href="#account">Account</a>
+  <a href="#server">Server</a>
+  <p class="foot" id="foot"></p>
+</nav>
+<main id="main" tabindex="-1"></main>
+<div class="tip" id="tip" role="tooltip" hidden></div>
+<noscript><p class="noscript">The dashboard needs JavaScript.</p></noscript>
+</body>
+</html>

@@ -29,7 +29,7 @@ end
 
 Sunberry's core is written from scratch and works by undoing what Luau's compiler does, step by step.
 
-- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Sunberry's output was then compiled again and compared with the original bytecode, call by call and branch by branch. That worked for 21,006 of the scripts, and 99.5% of their 88,705 functions are proven to do the same thing. The rest couldn't be proven either way.
+- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Sunberry's output was then compiled again and compared with the original bytecode, call by call and branch by branch. That way, 91,993 of their 92,200 functions (99.8%) are proven to do the same thing. The rest, in 27 scripts, couldn't be proven either way.
 - **Tested by running it.** [Rosetta](https://github.com/Scrensayol/rosetta) compiles generated programs, decompiles them, and runs both versions to compare what they do. Results for Sunberry and other decompilers are on [rosetta.wtf](https://rosetta.wtf).
 - **It says when it can't.** If the new core can't handle a script, you get the original core's output under a comment saying it may not be exact. Bytecode that Luau itself couldn't run gets an error.
 
@@ -60,6 +60,8 @@ Useful options for `decompile`:
 | `--name <name>` | The script's name, used for the module it returns. Defaults to the file name |
 | `--strict` | Stop with an error instead of falling back to the original core |
 | `--core old` | Use the original core from shiny and medal |
+| `--rename <model>` | Name the leftover `v1`, `p2` variables with an AI model on your machine, see below |
+| `--ai <provider>` | The same with a provider's model and your API key |
 
 ### From an executor
 
@@ -72,7 +74,7 @@ getgenv().decompile = function(script_instance)
   local bytecode = getscriptbytecode(script_instance)
   local name = game:GetService("HttpService"):UrlEncode(script_instance.Name)
   return request({
-    Url = SERVER .. "/luau/decompile?name=" .. name,
+    Url = SERVER .. "/api/decompile?name=" .. name,
     Method = "POST",
     Body = crypt.base64encode(bytecode),
   }).Body
@@ -86,7 +88,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/luau/SynSaveInstance/
 
 Change `SERVER` if Sunberry runs somewhere else:
 
-- **Another machine on your network:** that machine's address, such as `http://192.168.1.50:3000`. `serve` listens on all interfaces and has no password, so keep it on a network you trust.
+- **Another machine on your network:** that machine's address, such as `http://192.168.1.50:3000`. `serve` listens on all interfaces, so set a key (below) if others are on that network.
 - **Android emulator:** `http://10.0.2.2:3000`, which is how the emulator reaches your computer. If it can't connect, turn off the emulator's WiFi proxy or allow LAN connections in your VPN.
 
 <details>
@@ -112,13 +114,89 @@ sudo loginctl enable-linger "$USER"   # keep it running while you're logged out
 
 </details>
 
+### Names from an AI model
+
+Compiled scripts don't keep the names of local variables. Sunberry names what it can work out, and the rest stay `v1` or `p2`. An AI model can guess those, either one on your machine or one from a provider.
+
+The model only suggests names. Sunberry puts them in itself, so what the script does can't change. They are still guesses, and a line at the top of the script says how many there are.
+
+**On your machine:** [Fae](https://huggingface.co/mspaint-oss) is a small open model made for this, and your scripts stay with you.
+
+1. Get the `fae` program from [its releases](https://github.com/mspaint-cc/oss/releases), or build it from source.
+2. Download a model: `fae-2.snm` from [Fae-2](https://huggingface.co/mspaint-oss/Fae-2) (59 MB), or Fae-1, which is bigger and a bit more accurate. Both are free for non-commercial use.
+3. Point sunberry at them. `serve` takes the same options, and `?rename=false` skips it for one request.
+
+```bash
+sunberry decompile --rename fae-2.snm --fae ./fae -i Script.luauc -o Script.lua
+```
+
+`--min-confidence` (0.2 by default) sets how sure Fae has to be.
+
+**From a provider:** use your own API key. This sends the script to that provider, and they bill you for it.
+
+```bash
+export OPENROUTER_API_KEY=...
+sunberry decompile --ai openrouter --ai-model <model> -i Script.luauc -o Script.lua
+```
+
+| `--ai` | Key is read from |
+| --- | --- |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `openai` | `OPENAI_API_KEY` |
+| `openrouter` | `OPENROUTER_API_KEY` |
+| `gemini` | `GEMINI_API_KEY` |
+
+`--ai-key-file <file>` reads the key from a file instead. `--ai-model` picks the model. Only `anthropic` has a default, `claude-opus-5-6`. For Ollama, LM Studio and other servers that take OpenAI's requests, use `--ai openai --ai-url http://localhost:11434/v1`. On `serve`, `--ai` also needs `--key-file`, so strangers can't spend your credits.
+
+### A dashboard
+
+```bash
+sunberry serve --dashboard
+```
+
+The first time, this asks in the terminal whether people sign in with a username and password or with just a key, and makes your master account or master key. Then open `http://localhost:3000/dashboard` to see what's been decompiled, search and read the scripts, or drop new ones on the page.
+
+From then on, only people you let in can use the server. The master makes activation keys to sign up with (or, without passwords, a key for each person) on the People page or in the terminal:
+
+```bash
+sunberry users invite mila
+sunberry users list
+sunberry users remove mila
+sunberry users reset mila    # a new password or key, also for the master
+```
+
+Everyone sees their own scripts, and the master sees all of them. For the executor, make an API key on the Account page and copy the script that comes with it.
+
+Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, comments and so on. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
+
+The Settings page is only for the master and applies to everyone: whether script names are logged, how long the log is kept, daily limits, and pausing the server.
+
+If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
+
+### Just a key, no dashboard
+
+```bash
+sunberry key --output sunberry.key
+sunberry serve --key-file sunberry.key
+```
+
+The server then only answers people who have the key. On the executor's side, use [`scripts/client.luau`](scripts/client.luau) with the key pasted in.
+
+### How it's encrypted
+
+With a key or a dashboard, everything both ways is encrypted with ChaCha20 and signed with HMAC-SHA256. Requests that were changed on the way or sent a second time are refused. API keys are 256 bits and never sent. Signing in to the dashboard agrees on a new key each time with ML-KEM-768, and your password is only sent under that. None of these are known to be breakable by a quantum computer.
+
+- Passwords are stored as Argon2id hashes. API keys are stored as they are, because the server needs them to decrypt, so keep the data folder private.
+- Over plain `http`, someone who can change your network traffic could replace the dashboard page itself and read what you type. Someone who only listens can't. Put the server behind `https` if you open it to the internet.
+- If an API key leaks, whoever recorded earlier messages made with it can read them. Remove it and make a new one.
+
 ## Building
 
 You need nightly Rust (rustup picks it up from `rust-toolchain`) and a C compiler.
 
 ```bash
 cargo build --release -p sunberry
-cargo test --release -p sunberry-core -p luau-lifter
+cargo test --release -p sunberry -p sunberry-core -p luau-lifter
 ```
 
 If a change is meant to alter the output, run the tests with `UPDATE_SNAPSHOTS=1` and review the diff. `scripts/regress.sh <old build> <new build> <bytecode folder>` compares two builds on real scripts.

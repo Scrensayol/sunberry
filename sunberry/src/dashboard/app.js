@@ -1,0 +1,669 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const main = $("main");
+
+// ---- talking to the server ----
+
+let key = null; // this session's, agreed on when signing in: everything is sealed with it
+const store = { get() { try { return sessionStorage.getItem("sunberry") || localStorage.getItem("sunberry"); } catch { return null; } },
+  set(text, stay) { try { (stay ? localStorage : sessionStorage).setItem("sunberry", text); } catch {} },
+  clear() { try { sessionStorage.removeItem("sunberry"); localStorage.removeItem("sunberry"); } catch {} } };
+const utf8 = new TextEncoder();
+
+class SignedOut extends Error {}
+const said = (text) => text.replace(/^-- sunberry: /, "").trim();
+
+async function send(path, sent, withKey) {
+  const answer = await fetch(path, { method: "POST", body: sent.body }), text = await answer.text();
+  if (answer.status === 401) throw new SignedOut(said(text));
+  if (!answer.ok) throw new Error(said(text) || "The server answered " + answer.status);
+  const opened = Sealed.open(withKey, sent.salt, text);
+  if (!opened) throw new Error("That answer didn't come from the server, or was changed on the way.");
+  return new TextDecoder().decode(opened);
+}
+function unwrap(text) {
+  let answer;
+  try { answer = JSON.parse(text); } catch { throw new Error(said(text)); }
+  if (answer.error !== undefined) throw new Error(answer.error);
+  return answer.ok;
+}
+const ask = async (what, more) => unwrap(await send("/api/dashboard", Sealed.request(key, utf8.encode(JSON.stringify({ ask: what, ...more }))), key));
+const decompile = (options, bytes) => send("/api/decompile", Sealed.request(key, Sealed.join(utf8.encode(new URLSearchParams(options) + "\n"), bytes)), key);
+
+async function hello() {
+  const answer = await fetch("/api/hello"), text = await answer.text();
+  if (!answer.ok) throw new Error(said(text));
+  return JSON.parse(text);
+}
+// "what" is how to get in, as session.rs and serve.rs have it
+async function enter(what, apiKey) {
+  const agreed = Sealed.agree(Sealed.unbase64((await hello()).key), apiKey);
+  unwrap(await send("/api/sign-in", Sealed.enter(agreed, utf8.encode(JSON.stringify(what))), agreed.key));
+  key = agreed.key;
+  store.set(Sealed.base64(key), what.stay);
+}
+
+// ---- what's known ----
+
+const OUTCOMES = {
+  exact: { name: "Exact", color: "#9ef0f0", about: "From the new core, which refuses what it can't do exactly" },
+  old: { name: "Old core", color: "#08bdba", about: "From the original core: readable, but may not be exact" },
+  refused: { name: "Refused", color: "#007d79", about: "The bytecode is broken, so there's no source" },
+};
+let all = [], info = null, boot = null, sourceFrom = null, skew = 0, timer = 0, failing = false;
+
+async function refresh() {
+  const last = all.length ? all[all.length - 1].id : 0;
+  const data = await ask("data", { after: last });
+  if (boot !== null && data.boot !== boot) { boot = null; all = []; return refresh(); }
+  const fresh = boot === null || data.entries.length > 0;
+  boot = data.boot; info = data.server; info.started = data.started; info.active = data.active; sourceFrom = data.source_from;
+  skew = data.now - Date.now() / 1000;
+  for (const [id, time, name, lines, bytesIn, bytesOut, ms, outcome, named, here, account] of data.entries) all.push({ id, time, name: name || "(no name)", lines, bytesIn, bytesOut, ms, outcome, named, here, account });
+  if (all.length > 20000) all = all.slice(-20000);
+  return fresh;
+}
+
+function status(kind, text) { const live = $("live"); live.className = "live " + kind; live.lastElementChild.textContent = text; }
+
+async function tick() {
+  clearTimeout(timer);
+  try {
+    const fresh = await refresh();
+    status(info.active ? "busy" : "on", info.active ? "Decompiling " + info.active : "Listening");
+    const count = all.length ? amount(all.length) : "";
+    if (count && $("count").textContent && $("count").textContent !== count) move($("count"), [{ transform: "scale(1)" }, { transform: "scale(1.18)", background: "#009d9a" }, { transform: "scale(1)" }], 400);
+    $("count").textContent = count;
+    $("foot").textContent = "sunberry " + info.version;
+    $("people").hidden = $("settings").hidden = !info.me.master;
+    if ((fresh || failing) && (route().page === "overview" || route().page === "scripts")) render(true);
+    failing = false;
+  } catch (e) {
+    if (e instanceof SignedOut) return signIn("You've been signed out.");
+    failing = true;
+    status("off", "Can't reach the server");
+  }
+  timer = setTimeout(tick, document.hidden ? 15000 : info && info.active ? 1000 : 2500);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && info) tick(); });
+
+// ---- words ----
+
+const plural = (n, one, many) => amount(n) + " " + (n === 1 ? one : many || one + "s");
+const size = (n) => (n < 1000 ? n + " B" : n < 1e6 ? (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + " KB" : (n / 1e6).toFixed(1) + " MB");
+const took = (ms) => (ms < 10 ? ms.toFixed(1) + " ms" : ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + " s");
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const dated = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+const dayName = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+const dayShort = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+function when(time) { const d = new Date(time * 1000); return d.toDateString() === new Date().toDateString() ? clock.format(d) : dated.format(d); }
+function lasting(seconds) {
+  const d = Math.floor(seconds / 86400), h = Math.floor((seconds % 86400) / 3600), m = Math.floor((seconds % 3600) / 60);
+  return d ? d + " d " + h + " h" : h ? h + " h " + m + " min" : m ? m + " min" : "under a minute";
+}
+
+function toast(text, bad) {
+  document.querySelector(".toast")?.remove();
+  const note = el("div", { class: bad ? "toast bad" : "toast", role: "status" }, text);
+  document.body.append(note);
+  move(note, [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }], 240);
+  setTimeout(() => move(note, [{ opacity: 1 }, { opacity: 0, transform: "translateX(24px)" }], 110).then(() => note.remove()), 3500);
+}
+async function copy(text) {
+  // (navigator.clipboard is another thing browsers keep to https)
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const area = el("textarea", { style: "position:fixed;opacity:0" });
+    area.value = text; document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
+  }
+  toast("Copied");
+}
+function save(name, text, kind) {
+  const url = URL.createObjectURL(new Blob([text], { type: kind || "text/plain" }));
+  el("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const icon = (d) => el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d }));
+const ICON = { save: "M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11", copy: "M5.5 5.5h8v8h-8zM3 10.5H2.5v-8h8V3", table: "M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9", add: "M8 3v10M3 8h10", back: "M9.5 3.5L5 8l4.5 4.5" };
+
+function choose(label, value, options, change) {
+  const select = el("select", { "aria-label": label, onchange: () => change(select.value) }, options.map(([v, name]) => el("option", { value: v }, name)));
+  select.value = value;
+  return el("div", { class: "select" }, select);
+}
+
+// ---- overview ----
+
+const show = { range: "week", outcome: "", from: "", who: "", turn: "lines", tables: new Set() };
+const RANGES = { day: ["Last 24 hours", 86400], week: ["Last 7 days", 7 * 86400], month: ["Last 30 days", 30 * 86400], all: ["Everything", 0] };
+const TURNS = {
+  lines: ["Lines of source", (n) => whole.format(n), "Every line, counted"],
+  pages: ["Printed pages", (n) => whole.format(Math.ceil(n / 50)), "At 50 lines on a page"],
+  paper: ["Metres of paper", (n) => whole.format(Math.ceil((n / 50) * 0.297)), "A4, 50 lines on a page, laid end to end"],
+  hamlets: ["Copies of Hamlet", (n) => (n / 4000).toFixed(n < 400000 ? 1 : 0), "At about 4,000 lines each"],
+};
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+const fits = (e) => (!show.outcome || e.outcome === show.outcome) && (!show.from || e.here === (show.from === "here")) && (!show.who || e.account === show.who);
+const several = () => info.me.master && (Object.keys(info.people).length > 1 || all.some((e) => e.account !== info.me.id));
+const whose = (e) => info.people[e.account] || (e.account ? "Someone removed" : "From before");
+const whoFilter = () => (several() ? choose("Who", show.who, [["", "Everyone"], ...Object.entries(info.people)], (v) => { show.who = v; table.page = 0; render(true); }) : null);
+
+function buckets(list, now) {
+  const start = new Date(now * 1000), out = [];
+  if (show.range === "day") {
+    start.setMinutes(0, 0, 0); start.setHours(start.getHours() - 23);
+    for (let i = 0; i < 24; i++) { const d = new Date(+start + i * 3600000), h = String(d.getHours()).padStart(2, "0") + ":00"; out.push({ from: +d / 1000, label: h, full: dayShort.format(d) + ", " + h, value: 0 }); }
+  } else {
+    start.setHours(0, 0, 0, 0);
+    let days = show.range === "week" ? 7 : show.range === "month" ? 30 : 7;
+    if (show.range === "all" && list.length) days = Math.max(7, Math.round((start - new Date(list[0].time * 1000).setHours(0, 0, 0, 0)) / 86400000) + 1);
+    const step = days <= 62 ? 1 : days <= 370 ? 7 : 30;
+    for (let i = Math.ceil(days / step) - 1; i >= 0; i--) {
+      const d = new Date(start); d.setDate(d.getDate() - i * step - (step - 1));
+      out.push({ from: +d / 1000, label: dayShort.format(d), full: step === 1 ? dayName.format(d) : step + " days from " + dayShort.format(d), value: 0 });
+    }
+  }
+  let at = 0;
+  for (const e of list) { while (at + 1 < out.length && e.time >= out[at + 1].from) at++; if (e.time >= out[at].from) out[at].value++; }
+  return out;
+}
+
+function card(id, title, width, chart, table, below) {
+  const open = show.tables.has(id);
+  const toggle = el("button", { class: "tool", "aria-pressed": open, "aria-label": "Show as a table", title: "Show as a table", onclick: () => { open ? show.tables.delete(id) : show.tables.add(id); render(true); document.querySelector('[data-card="' + id + '"] .tool').focus(); } }, icon(ICON.table));
+  return el("section", { class: "card " + width, "data-card": id }, el("header", null, el("h2", null, title), toggle),
+    open ? el("div", { class: "scroll small-table" }, el("table", null, el("thead", null, el("tr", null, table[0].map((h, i) => el("th", { class: i ? "plain num" : "plain" }, h)))), el("tbody", null, table.slice(1).map((row) => el("tr", null, row.map((c, i) => el("td", { class: i ? "num" : "" }, c))))))) : chart, open && below && below.className !== "turn" ? null : below);
+}
+const legend = (parts, value) => el("ul", { class: "legend" }, parts.map((p) => el("li", { title: p.about }, el("i", { style: "background:" + p.color }), p.name, el("span", null, value(p)))));
+
+function overview() {
+  const now = Date.now() / 1000 + skew, span = RANGES[show.range][1];
+  const matching = all.filter(fits), points = buckets(matching, now), since = span ? points[0].from : -1;
+  const list = matching.filter((e) => e.time >= since), lines = list.reduce((n, e) => n + e.lines, 0);
+
+  // compared with the same length of time before it, when there's history that far back
+  let change = null;
+  if (span && all.length && all[0].time <= since - span) {
+    const before = matching.filter((e) => e.time >= since - span && e.time < since - span + (now - since)).length;
+    if (before) change = (list.length - before) / before;
+  }
+  const head = [el("div", null, el("div", { class: "figure", "data-count": list.length }, amount(list.length)), el("div", { class: "caption" }, list.length === 1 ? "Script" : "Scripts"))];
+  if (change !== null) head.push(el("div", null, el("div", { class: "figure lesser" }, el("svg", { viewBox: "0 0 14 12", "aria-hidden": "true" }, el("path", { d: change < 0 ? "M0 1h14L7 11z" : "M0 11h14L7 1z", fill: "#08bdba" })), change >= 2 ? "×" + (change + 1).toFixed(change < 9 ? 1 : 0) : percent(Math.abs(change))), el("div", { class: "caption" }, (change >= 2 ? "Compared with" : change < 0 ? "Fewer than" : "More than") + " the " + RANGES[show.range][0].toLowerCase().replace("last ", "") + " before")));
+  if (list.length) {
+    const times = list.map((e) => e.ms).sort((a, b) => a - b);
+    head.push(el("div", null, el("div", { class: "figure lesser" }, took(times[Math.floor(times.length / 2)])), el("div", { class: "caption" }, "For a typical one")));
+  }
+  const [, turned, how] = TURNS[show.turn];
+  const total = card("total", "Decompiled", "w8",
+    el("div", null, el("div", { class: "figures" }, head), el("div", { class: "chart", id: "area" }, Charts.area(points, { partial: true, unit: ["script", "scripts"], width: show.wide || 720 }))),
+    [["When", "Scripts"], ...points.slice().reverse().map((p) => [p.full, whole.format(p.value)])],
+    el("div", { class: "turn", title: how }, "That comes to ", el("b", null, turned(lines)), choose("Show as", show.turn, Object.entries(TURNS).map(([k, t]) => [k, t[0].toLowerCase()]), (v) => { show.turn = v; render(true); })));
+
+  const results = Object.entries(OUTCOMES).map(([id, o]) => ({ ...o, value: list.filter((e) => e.outcome === id).length }));
+  const ring = card("result", "By result", "w4",
+    el("div", { class: "chart middle" }, Charts.ring(results, list.length ? [percent(results[0].value / list.length), "exact"] : null)),
+    [["Result", "Scripts"], ...results.map((r) => [r.name, whole.format(r.value)])], legend(results, (p) => amount(p.value)));
+
+  const speeds = [["Under 1 ms", 1], ["1 to 5 ms", 5], ["5 to 25 ms", 25], ["25 to 250 ms", 250], ["Over 250 ms", Infinity]];
+  const colors = ["#9ef0f0", "#3ddbd9", "#08bdba", "#009d9a", "#007d79"];
+  const speed = speeds.map(([name, to], i) => ({ name, color: colors[i], value: list.filter((e) => e.ms < to && e.ms >= (i ? speeds[i - 1][1] : 0)).length }));
+  const bars = card("speed", "How long they took", "w4", el("div", { class: "chart" }, Charts.bars(speed, ["script", "scripts"])), [["Time", "Scripts"], ...speed.map((s) => [s.name, whole.format(s.value)])], legend(speed, (p) => amount(p.value)));
+
+  const week = DAYS.map(() => new Array(24).fill(0));
+  for (const e of list) { const d = new Date(e.time * 1000); week[(d.getDay() + 6) % 7][d.getHours()]++; }
+  const busiest = week.flatMap((row, d) => row.map((n, h) => [DAYS[d] + ", " + String(h).padStart(2, "0") + ":00", n])).filter((r) => r[1]).sort((a, b) => b[1] - a[1]);
+  const heat = card("week", "When you decompile", "w8", el("div", { class: "chart wide" }, Charts.week(week, DAYS)), [["Hour", "Scripts"], ...busiest.map(([h, n]) => [h, whole.format(n)])], el("div", { class: "scale" }, el("i"), "Few to many scripts"));
+
+  const drop = dropTile("Drop a script here to decompile it", "A .luauc file, raw or base64. Or click to pick one.", "w12");
+
+  const save_ = el("button", { class: "button", disabled: !list.length, onclick: () => exportList(list) }, "Export", icon(ICON.save));
+  return [
+    el("div", { class: "head" }, el("h1", null, "Overview"), el("a", { href: "#server" }, "Connect an executor"), save_),
+    el("div", { class: "filters" },
+      choose("Time", show.range, Object.entries(RANGES).map(([k, r]) => [k, r[0]]), (v) => { show.range = v; render(true); }),
+      choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; render(true); }),
+      choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"]], (v) => { show.from = v; render(true); }), whoFilter()),
+    el("div", { class: "grid" }, total, ring, bars, heat, drop),
+  ];
+}
+
+function exportList(list) {
+  // (a name that starts like a formula would run in a spreadsheet)
+  const cell = (v) => { v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const rows = list.map((e) => [new Date(e.time * 1000).toISOString(), e.name, OUTCOMES[e.outcome].name, e.lines, e.bytesIn, e.bytesOut, e.ms, e.named].map(cell).join(","));
+  save("sunberry-history.csv", "time,name,result,lines,bytes in,bytes out,ms,variables named by a model\n" + rows.join("\n") + "\n", "text/csv");
+}
+
+// ---- dropping files ----
+
+function sunArt() {
+  const rays = [];
+  for (let i = 0; i < 48; i++) rays.push(el("line", { x1: 170, y1: i % 2 ? 58 : 46, x2: 170, y2: i % 4 === 0 ? 4 : i % 2 ? 26 : 16, transform: "rotate(" + i * 7.5 + " 170 170)" }));
+  return el("svg", { class: "sun", viewBox: "0 0 340 340", "aria-hidden": "true" }, el("g", null, rays), [104, 92, 78, 62, 44].map((r) => el("circle", { cx: 170, cy: 170, r })));
+}
+function dropTile(title, text, width) {
+  const input = el("input", { type: "file", multiple: true, hidden: true, onchange: () => take(input.files) });
+  const tile = el("button", { class: "drop", type: "button", onclick: () => input.click() }, sunArt(), el("svg", { class: "mark", viewBox: "0 0 36 36", "aria-hidden": "true" }, el("path", { d: "M18 24V6M11 13l7-7 7 7M5 22v8h26v-8" })), el("strong", null, title), el("small", null, text));
+  return el("div", { class: width || "w8", style: "display:grid" }, tile, input);
+}
+for (const kind of ["dragover", "dragleave", "drop"]) addEventListener(kind, (e) => {
+  if (!e.dataTransfer || !e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  document.querySelector(".drop")?.classList.toggle("over", kind === "dragover");
+  if (kind === "drop" && info) take(e.dataTransfer.files);
+});
+
+const work = { key: 203, rename: true, busy: false };
+async function take(files) {
+  files = [...files];
+  if (!files.length || work.busy) return;
+  work.busy = true;
+  status("busy", "Decompiling " + files.length);
+  let last = null;
+  const before = all.length ? all[all.length - 1].id : 0;
+  for (const f of files) {
+    try {
+      const name = f.name.replace(/\.(luauc?|lua|txt|bin|b64)$/i, ""), query = { encode_key: work.key, name };
+      if (info.model) query.rename = work.rename;
+      last = await decompile(query, new Uint8Array(await f.arrayBuffer()));
+    } catch (e) {
+      if (e instanceof SignedOut) { work.busy = false; return signIn("You've been signed out."); }
+      toast(f.name + ": " + e.message, true);
+    }
+  }
+  work.busy = false;
+  if (last === null) return;
+  await tick();
+  const newest = all[all.length - 1];
+  if (!newest || newest.id === before) { toast(said(last), true); return; }
+  if (files.length === 1 && newest.here) location.hash = "#script/" + newest.id;
+  else { toast(plural(files.length, "script") + " decompiled"); location.hash = "#scripts"; }
+}
+
+function decompilePage() {
+  const number = el("input", { type: "number", id: "key", min: 0, max: 255, value: work.key, onchange: () => { work.key = Math.max(0, Math.min(255, Number(number.value) || 0)); number.value = work.key; } });
+  const named = info.model ? el("label", { class: "check" }, el("input", { type: "checkbox", checked: work.rename, onchange: (e) => (work.rename = e.target.checked) }), "Let " + info.model + " name the leftover variables") : null;
+  const pasted = el("textarea", { id: "paste", style: "height:120px;padding:12px 16px;resize:vertical", class: "mono", spellcheck: "false" });
+  const go = el("button", { class: "button", type: "submit" }, "Decompile");
+  return [
+    el("div", { class: "head" }, el("h1", null, "Decompile")),
+    el("div", { class: "grid" }, dropTile("Drop scripts here", "One or many .luauc files, raw or base64. Or click to pick them."),
+      el("form", { class: "card w4 form", style: "align-content:start", onsubmit: (e) => { e.preventDefault(); if (pasted.value.trim()) take([new File([pasted.value.trim()], "Pasted")]); else pasted.focus(); } },
+        el("div", { class: "field" }, el("label", { for: "key" }, "Encode key"), number, el("p", { class: "hint" }, "203 for Roblox, 1 for bytecode from luau-compile")),
+        named, el("div", { class: "field" }, el("label", { for: "paste" }, "Or paste base64"), pasted), go)),
+  ];
+}
+
+// ---- scripts ----
+
+let newestSeen = Infinity; // a script that came in since the table was last drawn lights up
+const table = { by: "time", down: true, page: 0, per: 50 };
+const COLUMNS = [["name", "Name"], ["outcome", "Result"], ["who", "Who"], ["lines", "Lines", 1], ["bytesIn", "Bytecode", 1], ["ms", "Took", 1], ["time", "When", 1]];
+
+function scripts() {
+  const what = $("search").value.trim().toLowerCase();
+  const list = all.filter((e) => fits(e) && (!what || e.name.toLowerCase().includes(what)));
+  const by = table.by;
+  const words = { name: (e) => e.name, outcome: (e) => e.outcome, who: whose }[by], many = several();
+  list.sort((a, b) => (words ? words(a).localeCompare(words(b)) : a[by] - b[by]) || a.id - b.id);
+  if (table.down) list.reverse();
+  const pages = Math.max(1, Math.ceil(list.length / table.per));
+  table.page = Math.min(table.page, pages - 1);
+  const from = table.page * table.per, rows = list.slice(from, from + table.per);
+  const heads = COLUMNS.filter((c) => many || c[0] !== "who").map(([id, name, number]) => el("th", { class: number ? "num" : "", "aria-sort": by === id ? (table.down ? "descending" : "ascending") : null }, el("button", { onclick: () => { if (table.by === id) table.down = !table.down; else { table.by = id; table.down = !["name", "outcome", "who"].includes(id); } table.page = 0; render(true); } }, name + (by === id ? (table.down ? " ↓" : " ↑") : ""))));
+  const body = rows.map((e) => {
+    const kept = sourceFrom !== null && e.id >= sourceFrom, go = () => (location.hash = "#script/" + e.id);
+    const row = e.id > newestSeen ? "new " : "";
+    return el("tr", kept ? { class: row + "open", onclick: go } : { class: row, title: "Its source isn't kept anymore" },
+      el("td", { class: "name", title: e.name }, kept ? el("a", { href: "#script/" + e.id, onclick: (x) => x.stopPropagation() }, e.name) : e.name),
+      el("td", null, el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name)), many ? el("td", null, whose(e)) : null,
+      el("td", { class: "num" }, whole.format(e.lines)), el("td", { class: "num" }, size(e.bytesIn)), el("td", { class: "num" }, took(e.ms)), el("td", { class: "num" }, when(e.time)));
+  });
+  newestSeen = all.length ? all[all.length - 1].id : 0;
+  const turn = (n, label, text) => el("button", { "aria-label": label, disabled: n < 0 ? table.page === 0 : table.page >= pages - 1, onclick: () => { table.page += n; render(true); scrollTo(0, 0); } }, text);
+  return [
+    el("div", { class: "head" }, el("h1", null, what ? "Scripts matching “" + $("search").value.trim() + "”" : "Scripts"), el("button", { class: "button", disabled: !list.length, onclick: () => exportList(list) }, "Export", icon(ICON.save))),
+    el("div", { class: "filters" },
+      choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; table.page = 0; render(true); }),
+      choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"]], (v) => { show.from = v; table.page = 0; render(true); }), whoFilter()),
+    list.length
+      ? el("div", null, el("div", { class: "scroll", style: "background:var(--layer)" }, el("table", null, el("thead", null, el("tr", null, heads)), el("tbody", null, body))),
+          el("div", { class: "pager" }, whole.format(from + 1) + " to " + whole.format(from + rows.length) + " of " + whole.format(list.length), turn(-1, "Previous page", "‹"), turn(1, "Next page", "›")))
+      : el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, all.length ? "Nothing matches that." : ["Nothing decompiled yet. ", el("a", { href: "#server" }, "Connect an executor"), " or ", el("a", { href: "#decompile" }, "drop a script"), "."])),
+  ];
+}
+
+async function scriptPage(id) {
+  const e = all.find((x) => x.id === id);
+  const back = el("a", { href: "#scripts", class: "button quiet small" }, icon(ICON.back), "Scripts");
+  const title = el("div", { class: "head" }, el("h1", null, e ? e.name : "Script"), back);
+  let text;
+  try { text = await ask("source", { id }); }
+  catch (x) {
+    if (x instanceof SignedOut) throw x;
+    return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
+  }
+  if (!e || (sourceFrom !== null && id < sourceFrom)) return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
+  const file = e.name.replace(/[^\w.-]+/g, "_").slice(0, 80) + ".lua", view = Luau.viewer(text);
+  title.append(el("button", { class: "button quiet small", onclick: () => copy(text) }, "Copy", icon(ICON.copy)), el("button", { class: "button small", onclick: () => save(file, text) }, "Save", icon(ICON.save)));
+  const found = el("span", { role: "status" });
+  const input = el("input", { type: "search", placeholder: "Find in this script", "aria-label": "Find in this script", id: "find", spellcheck: "false", onkeydown: (k) => {
+    if (k.key !== "Enter") return;
+    k.preventDefault();
+    const hit = view.find(input.value, k.shiftKey ? -1 : 1);
+    found.textContent = !hit ? "" : hit.of ? hit.at + " of " + plural(hit.of, "line") : "Not in here";
+  } });
+  return [title, el("div", { class: "code" }, el("div", { class: "bar" },
+    el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name),
+    el("span", null, plural(e.lines, "line")), el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? el("span", null, whose(e)) : null, e.named ? el("span", null, plural(e.named, "variable") + " named by a model") : null,
+    el("div", { class: "find" }, found, input)), view.box)];
+}
+
+// ---- server ----
+
+function server() {
+  const facts = [["Version", info.version], ["Running for", lasting(Math.max(0, Date.now() / 1000 + skew - info.started))], ["People sign in with", info.mode === "keys" ? "A key" : "A password"], ["Names from", info.model || "No model"], ["Logged", plural(all.length, "script")]];
+  const connect = el("section", { class: "card w12" }, el("header", null, el("h2", null, "Connect an executor"), el("button", { class: "button quiet small", onclick: () => copyClient("sb1_...") }, "Copy script", icon(ICON.copy))),
+    el("p", null, "The script replaces ", el("code", null, "decompile"), " in the executor with this server, encrypted both ways. ", info.mode === "keys" ? "Put your key in at the top." : ["It needs an API key: ", el("a", { href: "#account" }, "make one"), " and you get the script with the key already in it."]));
+  const options = [["sunberry users invite", "Let someone in from the terminal. list, remove and reset are there too"], ["--data <dir>", "Keep the accounts and the history in another folder"], ["--rename <model>", "Name leftover variables with Fae, on the server itself"], ["--ai <provider>", "Name them with a provider's model and your API key"], ["--port <port>", "Listen somewhere other than 3000"]];
+  return [el("div", { class: "head" }, el("h1", null, "Server")), el("dl", { class: "facts" }, facts.map(([k, v]) => el("div", null, el("dt", null, k), el("dd", null, v)))),
+    el("div", { class: "grid" }, connect, el("section", { class: "card w12" }, el("header", null, el("h2", null, "In the terminal")), el("div", { class: "scroll" }, el("table", null, el("tbody", null, options.map(([o, about]) => el("tr", null, el("td", { class: "mono", style: "color:var(--text)" }, o), el("td", { style: "white-space:normal;padding:8px 16px" }, about)))))))) ];
+}
+
+async function copyClient(secret) {
+  try {
+    const text = await (await fetch("/dashboard/client.luau")).text();
+    await copy(text.replace("http://localhost:3000", () => location.origin).replace('"sb1_..."', () => '"' + secret + '"'));
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- people and keys ----
+
+const day = (time) => dayShort.format(new Date(time * 1000));
+// a secret that was just made: shown until the page is left, since the server won't say it again
+let fresh = null;
+function secretCard() {
+  if (!fresh) return null;
+  const { title, about, secret, client } = fresh;
+  return el("section", { class: "card w12" }, el("header", null, el("h2", null, title)), el("p", { class: "more" }, about),
+    el("div", { class: "secret" }, el("code", null, secret), el("button", { class: "button quiet", onclick: () => copy(secret) }, "Copy", icon(ICON.copy))),
+    client ? el("div", null, el("button", { class: "button", onclick: () => copyClient(secret) }, "Copy the executor script with this key", icon(ICON.copy))) : null);
+}
+async function act(work) {
+  try { await work(); await refresh(); render(true); }
+  catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); toast(e.message, true); }
+}
+// asks once more in place, instead of a dialog
+function sure(text, work) {
+  const button = el("button", { class: "link danger", onclick: () => {
+    if (button.dataset.asked) return act(work);
+    button.dataset.asked = 1; button.textContent = "Really " + text.toLowerCase() + "?";
+    setTimeout(() => { delete button.dataset.asked; button.textContent = text; }, 4000);
+  } }, text);
+  return button;
+}
+const plainTable = (heads, rows, none) => rows.length
+  ? el("div", { class: "scroll" }, el("table", null, el("thead", null, el("tr", null, heads.map((h) => el("th", { class: "plain" }, h)))), el("tbody", null, rows.map((r) => el("tr", null, r.map((c, i) => el("td", { class: i ? "" : "name" }, c)))))))
+  : el("p", { class: "empty" }, none);
+
+async function people() {
+  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "People")), el("p", null, "Only the master sees this.")];
+  const { people, invites } = await ask("people"), keys = info.mode === "keys";
+  const input = el("input", { type: "text", id: "for", maxlength: 60, autocomplete: "off", required: keys });
+  const counts = {};
+  for (const e of all) counts[e.account] = (counts[e.account] || 0) + 1;
+  return [el("div", { class: "head" }, el("h1", null, "People")), el("div", { class: "grid" }, secretCard(),
+    el("section", { class: "card w12" }, el("header", null, el("h2", null, "Let someone in")),
+      el("p", { class: "more" }, keys ? "Makes them a key, to sign in here and to decompile with. They only see their own scripts." : "Makes an activation key they can sign up with, once. They only see their own scripts."),
+      el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act(async () => {
+        const secret = await ask("invite", { label: input.value });
+        const who = input.value.trim();
+        fresh = keys ? { title: "The key for " + who, about: "Send it to them somewhere private. It's only shown now.", secret, client: true } : { title: who ? "An activation key for " + who : "An activation key", about: "They open " + location.origin + "/dashboard and pick “Create an account”. It's only shown now.", secret };
+      }); } }, el("div", { class: "field" }, el("label", { for: "for" }, keys ? "Who is it for?" : "Who is it for? (only a note for you)"), input), el("button", { class: "button", type: "submit" }, keys ? "Make a key" : "Make an activation key", icon(ICON.add)))),
+    el("section", { class: "card w12" }, el("header", null, el("h2", null, "Everyone")), plainTable(["Name", "Role", keys ? null : "API keys", "Scripts", "Since", ""].filter((h) => h !== null),
+      people.map((p) => [p.name, p.master ? el("span", { class: "tag" }, "Master") : "User", keys ? null : whole.format(p.keys), whole.format(counts[p.id] || 0), day(p.created), p.master ? "" : sure("Remove", () => ask("remove", { id: p.id }))].filter((c) => c !== null)))),
+    keys ? null : el("section", { class: "card w12" }, el("header", null, el("h2", null, "Waiting to sign up")), plainTable(["For", "Made", ""], invites.map((i) => [i.label || "(no note)", day(i.created), sure("Cancel", () => ask("uninvite", { id: i.id }))]), "No activation keys waiting.")))];
+}
+
+async function account() {
+  const head = el("div", { class: "head" }, el("h1", null, info.me.name), info.me.master ? el("span", { class: "tag" }, "Master") : null, el("button", { class: "button quiet", onclick: async () => { try { await ask("signout"); } catch {} signIn(""); } }, "Sign out"));
+  if (info.mode === "keys") return [head, el("div", { class: "grid" }, el("section", { class: "card w12" }, el("header", null, el("h2", null, "Your key")), el("p", { class: "more" }, "The key you signed in with is also the one for your executor: ", el("a", { href: "#server" }, "connect it"), ". If it got out, ", info.me.master ? ["make a new one in the terminal with ", el("code", null, "sunberry users reset " + info.me.name)] : "ask whoever gave it to you for a new one", "."))) ];
+  const list = await ask("keys"), label = el("input", { type: "text", id: "label", maxlength: 60, autocomplete: "off", placeholder: "Volt on my PC" });
+  const old = el("input", { type: "password", id: "old", autocomplete: "current-password", required: true }), next = el("input", { type: "password", id: "new", autocomplete: "new-password", required: true });
+  return [head, el("div", { class: "grid" }, secretCard(),
+    el("section", { class: "card w8" }, el("header", null, el("h2", null, "API keys")),
+      el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act(async () => { fresh = { title: "Your new API key", about: "It's only shown now.", secret: await ask("newkey", { label: label.value }), client: true }; }); } }, el("div", { class: "field" }, el("label", { for: "label" }, "What is it for?"), label), el("button", { class: "button", type: "submit" }, "Make a key", icon(ICON.add))),
+      el("div", { style: "margin-top:24px" }, plainTable(["For", "Made", ""], list.map((k) => [k.label || "(no note)", day(k.created), sure("Remove", () => ask("dropkey", { id: k.id }))]), "No keys yet."))),
+    el("section", { class: "card w4" }, el("header", null, el("h2", null, "Change your password")),
+      el("form", { class: "form", onsubmit: (e) => { e.preventDefault(); act(async () => { await ask("password", { old: old.value, new: next.value }); toast("Changed. Everywhere else is signed out"); }); } },
+        el("div", { class: "field" }, el("label", { for: "old" }, "The one you have"), old), el("div", { class: "field" }, el("label", { for: "new" }, "The new one"), next, el("p", { class: "hint" }, "At least 10 characters")), el("button", { class: "button", type: "submit" }, "Change"))))];
+}
+
+// ---- options ----
+
+function toggle(on, label, change) {
+  const input = el("input", { type: "checkbox", role: "switch", "aria-label": label, checked: on, onchange: () => change(input.checked) });
+  return el("label", { class: "switch" }, input, el("i"));
+}
+const row = (title, about, control) => el("div", { class: "setting" }, el("div", null, el("b", null, title), about ? el("p", null, about) : null), control);
+const code = (text) => el("code", null, text);
+
+let saving = Promise.resolve();
+// one at a time and in order, so quick clicks can't overtake each other
+function change(work, after) {
+  saving = saving.then(work).then(after).catch((e) => { if (e instanceof SignedOut) return signIn("You've been signed out."); toast(e.message, true); render(true); });
+}
+
+const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", gemini: "Gemini" };
+
+async function options() {
+  let now = await ask("options");
+  const sample = el("div", { class: "sample" });
+  let before = null;
+  const show_ = () => { const v = Luau.viewer(now.sample); const at = sample.querySelector(".view")?.scrollTop || 0; sample.replaceChildren(v.box); v.box.scrollTop = at; if (before !== null) v.flash(before); before = now.sample; };
+  const set = (name, value) => change(() => ask("setoptions", { options: { ...now.options, [name]: value } }), (next) => { now = next; show_(); });
+  const flip = (name, title, about) => row(title, about, toggle(now.options[name], title, (on) => set(name, on)));
+  const pick = (name, title, about, list) => row(title, about, choose(title, JSON.stringify(now.options[name]), list.map(([v, t]) => [JSON.stringify(v), t]), (v) => set(name, JSON.parse(v))));
+  const group = (title, ...rows) => el("section", { class: "card" }, el("header", null, el("h2", null, title)), rows);
+  show_();
+  return [
+    el("div", { class: "head" }, el("h1", null, "Options"),
+      el("button", { class: "button quiet", onclick: () => save("sunberry-options.json", JSON.stringify(now.options, null, 2) + "\n", "application/json") }, "Save as a file", icon(ICON.save)),
+      el("button", { class: "button quiet", onclick: () => change(() => ask("setoptions", { options: now.defaults }), () => render(true)) }, "Reset")),
+    el("div", { class: "beside" }, el("div", { class: "stack" },
+      group("Names",
+        flip("guess_names", "Guess names", ["From how a variable is used, instead of ", code("v1")]),
+        pick("casing", "Guessed names are", null, [["found", "As found"], ["camel", "camelCase"], ["pascal", "PascalCase"], ["snake", "snake_case"]]),
+        flip("underscore_unused", "Unused variables", ["Called ", code("_")])),
+      modelCard(now),
+      group("Code",
+        flip("compound", "Compound assignments", [code("x += 1"), " instead of ", code("x = x + 1")]),
+        flip("interpolation", "Interpolated strings", [code("`Hi {name}`"), " instead of ", code('("Hi %*"):format(name)')]),
+        flip("methods", "Method definitions", [code("function t:m()"), " instead of ", code("function t.m(self)")]),
+        flip("types", "Parameter types", ["When the bytecode has them: ", code("amount: number")]),
+        flip("unicode", "Readable Unicode", [code('"é"'), " instead of ", code('"\\u{E9}"')])),
+      group("Layout",
+        pick("indent", "Indentation", null, [[0, "Tabs"], [2, "2 spaces"], [4, "4 spaces"]]),
+        pick("single_quotes", "Quotes", null, [[false, "Double"], [true, "Single"]]),
+        flip("blank_lines", "Blank lines around functions")),
+      group("Comments",
+        flip("function_comments", "Function details", "The line it was on and the variables it uses from outside"),
+        flip("header", "Header", "The script's name, the result and the time it took")),
+      group("Decompiler",
+        pick("core", "Core", "The options above only change the new one's output", [[null, "Server's choice"], ["next", "New"], ["old", "Old"]]),
+        flip("fallback", "Fall back to the old core", "When the new one refuses a script. Off, you get the reason instead"))),
+      sample)];
+}
+
+// who names the variables that are left: the server's model, someone's own, or nobody
+function modelCard(now) {
+  const choices = [now.model ? ["server", "The server's (" + now.model + ")"] : null, now.ai && now.own_ai ? ["own", "Mine (" + (now.ai.model || PROVIDERS[now.ai.provider]) + ")"] : null, ["nobody", "Nobody"]].filter(Boolean);
+  const current = choices.some(([v]) => v === now.names) ? now.names : "nobody";
+  const card = el("section", { class: "card" }, el("header", null, el("h2", null, "AI names")),
+    row("Name what's left with", ["Variables still called ", code("v1"), " or ", code("p2")], choose("Name what's left with", current, choices, (from) => change(() => ask("setnames", { from }), () => render(true)))));
+  if (!now.own_ai) return card;
+  const ai = now.ai, provider = el("select", { id: "provider" }, Object.entries(PROVIDERS).map(([v, t]) => el("option", { value: v }, t)));
+  provider.value = ai ? ai.provider : "anthropic";
+  const model = el("input", { type: "text", id: "model", autocomplete: "off", spellcheck: "false", value: ai ? ai.model : "" }), secret = el("input", { type: "password", id: "aikey", autocomplete: "off", placeholder: ai ? "Set" + (ai.end ? ", ends in " + ai.end : "") : "" });
+  const url = info.me.master ? el("input", { type: "text", id: "url", autocomplete: "off", spellcheck: "false", value: (ai && ai.url) || "", placeholder: "http://localhost:11434/v1" }) : null;
+  const hint = () => { model.placeholder = provider.value === "anthropic" ? "claude-opus-5-6" : provider.value === "openrouter" ? "provider/model" : ""; };
+  provider.addEventListener("change", hint); hint();
+  const field = (id, label, input) => el("div", { class: "field" }, el("label", { for: id }, label), input);
+  const tryIt = el("button", { class: "button quiet", type: "button", onclick: async () => {
+    tryIt.disabled = true;
+    try { const { name } = await ask("tryai"); toast(name ? "It works: it called a humanoid “" + name + "”" : "It answered, without a name"); }
+    catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); toast(e.message, true); }
+    tryIt.disabled = false;
+  } }, "Try it");
+  card.append(el("form", { class: "form own", onsubmit: (e) => { e.preventDefault(); change(() => ask("setai", { provider: provider.value, model: model.value, key: secret.value || null, url: url ? url.value : null }), () => { toast("Saved"); render(true); }); } },
+    el("div", { class: "pair" }, field("provider", "Your provider", el("div", { class: "select" }, provider)), field("model", "Model", model)),
+    field("aikey", "API key", secret), url ? field("url", "Another address, for Ollama and the like (with OpenAI)", url) : null,
+    el("p", { class: "hint" }, "Your scripts are sent to the provider. The key is stored on this server, where whoever runs it could read it."),
+    el("div", { class: "row" }, el("button", { class: "button", type: "submit" }, ai ? "Save" : "Add"), ai ? tryIt : null, ai ? sure("Remove", () => ask("dropai")) : null)));
+  return card;
+}
+
+// ---- settings, for everyone ----
+
+async function settings() {
+  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "Settings")), el("p", null, "Only the master sees this.")];
+  let now = await ask("settings");
+  const set = (name, value) => change(() => ask("setsettings", { settings: { ...now.settings, [name]: value } }), (next) => { now = next; tick(); });
+  const flip = (name, title, about) => row(title, about, toggle(now.settings[name], title, (on) => set(name, on)));
+  const pick = (name, title, about, list) => {
+    const value = now.settings[name];
+    if (!list.some(([v]) => v === value)) list = [...list, [value, String(value)]];
+    return row(title, about, choose(title, String(value), list, (v) => set(name, Number(v))));
+  };
+  const group = (title, ...rows) => el("section", { class: "card" }, el("header", null, el("h2", null, title)), rows);
+  return [el("div", { class: "head" }, el("h1", null, "Settings"), el("p", { class: "note" }, "These apply to everyone.")), el("div", { class: "grid" },
+    el("div", { class: "stack w6" }, group("Logging",
+      flip("log_names", "Log script names", "Off, new scripts are logged without one"),
+      flip("keep_source", "Keep source", "The newest 32 MB, in memory. Off, scripts can't be read here"),
+      flip("history", "Keep the log across restarts", "Turning this off deletes the file"),
+      pick("keep_days", "Remove from the log", null, [[0, "Never"], [1, "After a day"], [7, "After 7 days"], [30, "After 30 days"], [90, "After 90 days"]]),
+      row("Clear the log", "Everyone's, with the source", sure("Clear", async () => { await ask("clear"); toast("Cleared"); })))),
+    el("div", { class: "stack w6" }, group("Limits",
+      flip("paused", "Pause for everyone else", "Only you can decompile"),
+      pick("daily", "Scripts a day, for each person", "You have no limit", [[0, "No limit"], [50, "50"], [250, "250"], [1000, "1,000"], [5000, "5,000"]]),
+      pick("max_mb", "Biggest script", null, [[1, "1 MB"], [5, "5 MB"], [16, "16 MB"], [64, "64 MB"]])),
+    group("AI names",
+      flip("own_ai", "People can use their own AI key"),
+      now.model ? flip("share_model", "People can use the server's model", now.model) : null)))];
+}
+
+// ---- signing in ----
+
+async function signIn(why, joining) {
+  clearTimeout(timer); drawing++;
+  store.clear();
+  key = null; info = null; all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
+  document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
+  let mode;
+  try { mode = (await hello()).mode; }
+  catch (e) { main.replaceChildren(el("p", { class: "empty" }, "Can't reach the server. ", el("button", { class: "link", onclick: () => signIn("") }, "Try again"))); return; }
+  const field = (id, label, type, more) => el("div", { class: "field" }, el("label", { for: id }, label), el("input", { id, type, required: true, spellcheck: "false", autocapitalize: "none", ...more }));
+  const keys = mode === "keys", stay = el("input", { type: "checkbox" }), wrong = el("p", { class: "wrong", role: "alert" }, why || "");
+  const fields = keys ? [field("secret", "Key", "password", { placeholder: "sb1_...", autocomplete: "current-password" })]
+    : joining ? [field("invite", "Activation key", "text", { placeholder: "sba_...", autocomplete: "off" }), field("name", "Username", "text", { autocomplete: "username", maxlength: 32 }), field("password", "Password, at least 10 characters", "password", { autocomplete: "new-password" }), field("again", "Password again", "password", { autocomplete: "new-password" })]
+    : [field("name", "Username", "text", { autocomplete: "username" }), field("password", "Password", "password", { autocomplete: "current-password" })];
+  const go = el("button", { class: "button", type: "submit" }, joining ? "Create account" : "Log in", el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d: "M2 8h11M9 3.5L13.5 8 9 12.5" })));
+  const submit = async (e) => {
+    e.preventDefault();
+    const value = (id) => $(id).value;
+    let what, apiKey = null;
+    if (keys) {
+      apiKey = Sealed.parse(value("secret"));
+      if (!apiKey) { wrong.textContent = "That isn't a sunberry key. They look like sb1_ and 43 more characters."; return; }
+      what = { with: "key", stay: stay.checked };
+    } else if (joining) {
+      if (value("password") !== value("again")) { wrong.textContent = "Those passwords aren't the same."; return; }
+      what = { with: "invite", invite: value("invite"), name: value("name").trim(), password: value("password"), stay: stay.checked };
+    } else what = { with: "password", name: value("name"), password: value("password"), stay: stay.checked };
+    go.disabled = true; wrong.textContent = "";
+    try { await enter(what, apiKey); await refresh(); }
+    catch (x) {
+      key = null; go.disabled = false; wrong.textContent = x.message || "That didn't work.";
+      move(wrong.parentElement, [0, -6, 6, -4, 4, 0].map((x) => ({ transform: "translateX(" + x + "px)" })), 300);
+      return;
+    }
+    const gate = main.querySelector(".gate");
+    await Promise.all([move(gate.firstChild, [{ opacity: 1 }, { opacity: 0, transform: "translateX(-32px)" }], 200), move(gate.lastChild, [{ opacity: 1 }, { opacity: 0, transform: "translateX(32px)" }], 200)]);
+    begin();
+  };
+  main.replaceChildren(el("div", { class: "gate" }, el("section", { class: "panel" },
+    el("h1", null, joining ? "Create an account" : "Log in"), el("p", { class: "sub" }, joining ? "With the activation key you were given." : keys ? "With the key you were given. The key itself is never sent." : "To your sunberry server."),
+    el("form", { class: "form", onsubmit: submit }, fields, el("label", { class: "check" }, stay, "Stay signed in on this device"), wrong, go),
+    keys ? null : el("div", { class: "other" }, joining ? "Have an account? " : "Have an activation key? ", el("button", { class: "link", onclick: () => signIn("", !joining) }, joining ? "Log in" : "Create an account"))),
+    el("section", { class: "art", "aria-hidden": "true" }, sunArt(), el("p", null, "Bytecode in, source out."))));
+  main.querySelector("input").focus();
+}
+
+// ---- pages ----
+
+function route() { const [page, id] = location.hash.slice(1).split("/"); return { page: ["scripts", "decompile", "server", "script", "people", "account", "options", "settings"].includes(page) ? page : "overview", id: Number(id) }; }
+let drawing = 0;
+// counts up to a number that was just opened
+function countUp(node) {
+  const to = Number(node.dataset.count), began = performance.now();
+  if (calm.matches || document.hidden || to < 2) return;
+  const step = (now) => {
+    const t = Math.min(1, Math.max(0, now - began) / 700);
+    node.textContent = amount(Math.round(to * (1 - (1 - t) ** 3)));
+    if (t < 1 && node.isConnected) requestAnimationFrame(step);
+  };
+  step(began);
+}
+
+async function render(stay) {
+  if (!info) return;
+  const turn = ++drawing, { page, id } = route();
+  Tip.hide();
+  if (page !== "scripts" && page !== "script") $("search").value = "";
+  document.querySelectorAll(".side a, #me").forEach((a) => a.toggleAttribute("aria-current", a.hash === "#" + (page === "script" ? "scripts" : page)));
+  let made;
+  try { made = page === "script" ? await scriptPage(id) : await { overview, scripts, decompile: decompilePage, server, people, account, options, settings }[page](); }
+  catch (e) { if (turn !== drawing) return; if (e instanceof SignedOut) return signIn("You've been signed out."); made = [el("p", { class: "empty" }, e.message)]; }
+  if (turn !== drawing) return;
+  // (a redraw under someone's hands: leave the menu they have open, or put them back where they were)
+  const active = document.activeElement, label = stay && main.contains(active) ? active.getAttribute("aria-label") : null;
+  // (only a page that was just opened moves in, not one that's redrawn with new numbers)
+  main.classList.toggle("enter", !stay);
+  main.replaceChildren(...made);
+  if (label) main.querySelector('[aria-label="' + CSS.escape(label) + '"]')?.focus({ preventScroll: true });
+  document.title = (page === "script" ? main.querySelector("h1").textContent : { overview: "Overview", scripts: "Scripts", decompile: "Decompile", server: "Server", people: "People", account: "Account", options: "Options", settings: "Settings" }[page]) + " · sunberry";
+  if (fit(!stay)) return;
+  if (!stay) main.querySelectorAll("[data-count]").forEach(countUp);
+  if (!stay) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
+}
+// the big chart is drawn as wide as it is, so its text keeps its size
+function fit(entering) {
+  const area = $("area");
+  if (!area) return false;
+  const wide = Math.max(280, Math.round(area.clientWidth));
+  if (Math.abs(wide - (show.wide || 720)) > 4) { show.wide = wide; render(!entering); return true; }
+  return false;
+}
+let resizing = 0;
+addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => fit(false), 80); });
+addEventListener("hashchange", () => { fresh = null; $("side").classList.remove("show"); $("menu").setAttribute("aria-expanded", "false"); render(); });
+$("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", $("side").classList.toggle("show")));
+$("search").addEventListener("input", () => { table.page = 0; if (route().page !== "scripts") location.hash = "#scripts"; else render(true); });
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("side").classList.remove("show"); Tip.hide(); }
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (e.key === "/" && !typing && info) { e.preventDefault(); $("search").focus(); }
+  if (e.key.toLowerCase() === "f" && (e.ctrlKey || e.metaKey) && $("find")) { e.preventDefault(); $("find").select(); }
+});
+
+function begin() {
+  document.body.classList.remove("out");
+  document.body.classList.add("arrive"); setTimeout(() => document.body.classList.remove("arrive"), 400);
+  render(); tick(); }
+(async () => {
+  const kept = store.get();
+  if (!kept) return signIn("");
+  try { key = Sealed.unbase64(kept); await refresh(); begin(); }
+  catch (e) { signIn(e instanceof SignedOut ? "You've been signed out." : e.message); }
+})();

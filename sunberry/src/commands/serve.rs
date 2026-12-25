@@ -1,43 +1,169 @@
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
+};
+
 use axum::{
     Router,
     body::Bytes,
-    extract::Query,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use base64::prelude::*;
 use serde::Deserialize;
-use tokio::net::TcpListener;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::Semaphore};
 use tower_http::compression::CompressionLayer;
 use tracing::info;
 
-use crate::commands::{Core, decompile_no_io};
+use crate::commands::{
+    Core, Decompiled, Outcome, Renamer,
+    accounts::{self, Account, Accounts, Mode, NamesFrom, Settings, hex},
+    ai::{Own, Provider},
+    dashboard::{self, History},
+    decompile_no_io,
+    options::Options as Wanted,
+    sealed::{Id, Key, Lock, Opened, Refused},
+    session::Sessions,
+};
 
-pub async fn serve(port: u16, luau: bool, lua51: bool, core: Core) -> Result<(), std::io::Error> {
-    // Build our application with a route
-    let mut app = Router::new().route("/", get(ok));
+// the biggest scripts are a few MB, and base64 adds a third
+const MAX_BODY: usize = 64 << 20;
 
-    if luau {
-        app = app.route(
-            "/luau/decompile",
-            post(move |query: Query<LuauQuery>, body: Bytes| decompile_luau(query, body, core)),
-        );
+pub struct Options {
+    pub port: u16,
+    pub luau: bool,
+    pub lua51: bool,
+    pub core: Core,
+    pub key_file: Option<PathBuf>,
+    pub dashboard: bool,
+    pub data: Option<PathBuf>,
+    pub renamer: Renamer,
+}
+
+// who gets an answer
+enum Access {
+    Anyone,
+    /// whoever has the key of `--key-file`
+    Key(Key),
+    /// whoever has an account
+    Accounts(Box<Accounts>),
+}
+
+struct Caller {
+    // none with `--key-file`, where everyone is the same
+    account: Option<Account>,
+    // set when it's a browser that signed in, and not just an API key
+    session: Option<Id>,
+}
+
+struct Server {
+    luau: bool,
+    lua51: bool,
+    core: Core,
+    access: Access,
+    lock: Lock,
+    sessions: Sessions,
+    // passwords take 19 MB each to check, so only so many at a time
+    checking: Semaphore,
+    renamer: Renamer,
+    // how many scripts can be named at a time
+    renaming: Semaphore,
+    // the same for people's own providers
+    asking: Semaphore,
+    // what the dashboard shows, when there is one
+    history: Option<Arc<History>>,
+}
+
+type Answer = (StatusCode, String);
+
+pub async fn serve(options: Options) -> Result<(), std::io::Error> {
+    let Options { port, luau, lua51, core, key_file, dashboard, data, renamer } = options;
+    renamer.ai.check()?;
+    let access = if dashboard {
+        let dir = data.unwrap_or_else(accounts::default_dir);
+        if !Accounts::exist(&dir) {
+            accounts::setup(&dir)?;
+        }
+        Access::Accounts(Box::new(Accounts::open(&dir)?))
+    } else if let Some(path) = key_file {
+        Access::Key(Key::read(&path)?)
+    } else {
+        Access::Anyone
+    };
+    if renamer.ai.ai.is_some() && matches!(access, Access::Anyone) {
+        return Err(std::io::Error::other("--ai needs --key-file or --dashboard too: without one, anyone who can reach the server spends your API credits"));
     }
+    // (a model on this machine uses every core it gets, a provider's doesn't)
+    let turns = if renamer.ai.ai.is_some() { 4 } else { 1 };
+    let history = match &access {
+        Access::Accounts(accounts) => {
+            let history = History::new(accounts::history(accounts).as_deref())?;
+            history.apply(&accounts.book().settings, &accounts.dir.join("history.jsonl"))?;
+            Some(Arc::new(history))
+        }
+        _ => None,
+    };
+    let whose = match access {
+        Access::Anyone => "",
+        Access::Key(_) => ", for requests made with the key",
+        Access::Accounts(_) => ", for people with an account",
+    };
+    let server = Arc::new(Server {
+        luau,
+        lua51,
+        core,
+        access,
+        lock: Lock::default(),
+        sessions: Sessions::default(),
+        checking: Semaphore::new(2),
+        renamer,
+        renaming: Semaphore::new(turns),
+        asking: Semaphore::new(8),
+        history,
+    });
 
+    // Build our application with a route
+    let mut app = Router::new().route("/", get(ok)).route("/api/decompile", post(decompile_api));
+    // where decompiling was before /api, for the scripts people already have
+    if luau {
+        app = app.route("/luau/decompile", post(decompile_luau));
+    }
     if lua51 {
         app = app.route("/lua51/decompile", post(decompile_lua51));
     }
+    if dashboard {
+        app = app
+            .route("/dashboard", get(|| async { dashboard::page("") }))
+            .route("/dashboard/", get(|| async { Redirect::permanent("/dashboard") }))
+            .route("/dashboard/{file}", get(|Path(file): Path<String>| async move { dashboard::page(&file) }))
+            .route("/api/hello", get(hello))
+            .route("/api/sign-in", post(sign_in).layer(DefaultBodyLimit::max(16 << 10)))
+            .route("/api/dashboard", post(ask));
+    }
+    let app = app.with_state(server);
 
     // output is a few MB of text that gzips ~7x, and clients that don't ask for it
     // (no Accept-Encoding) still get it plain
-    let app = app.layer(CompressionLayer::new());
+    let app = app.layer(CompressionLayer::new()).layer(DefaultBodyLimit::max(MAX_BODY));
 
     // Run the web server
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    info!("🚀 Listening on {}", listener.local_addr()?);
-    axum::serve(listener, app).await
+    info!("🚀 Listening on {}{whose}", listener.local_addr()?);
+    if dashboard {
+        info!("dashboard at http://localhost:{port}/dashboard");
+    }
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
 
-async fn ok() -> &'static str {
-    "yep web-server is on"
+// (a browser is sent on to the dashboard, everything else gets what it always got)
+async fn ok(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let browser = headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("text/html"));
+    if browser && server.history.is_some() { Redirect::temporary("/dashboard").into_response() } else { "yep web-server is on".into_response() }
 }
 
 #[inline]
@@ -53,26 +179,457 @@ struct LuauQuery {
     name: Option<String>,
     /// `old` or `next`, overriding the server's `--core` for this request
     core: Option<String>,
+    /// whether to name variables with the server's model (it does when it has one)
+    rename: Option<bool>,
+    /// Lua 5.1 bytecode (on /api/decompile)
+    #[serde(default)]
+    lua51: bool,
 }
 
-async fn decompile_luau(Query(query): Query<LuauQuery>, body: Bytes, default: Core) -> String {
-    let core = match query.core.as_deref() {
-        None => default,
-        Some(name) => match <Core as clap::ValueEnum>::from_str(name, true) {
-            Ok(core) => core,
-            Err(_) => return format!("-- unknown core {name:?}, expected old or next\n"),
-        },
+fn no(status: StatusCode, why: &str) -> Answer {
+    // (every answer is Lua, so an executor that saves it shows why there's no source)
+    (status, format!("-- sunberry: {why}\n"))
+}
+
+fn locked() -> Answer {
+    no(StatusCode::UNAUTHORIZED, "this server only answers requests made with a key (see scripts/client.luau)")
+}
+
+async fn decompile_luau(State(server): State<Arc<Server>>, Query(query): Query<LuauQuery>, body: Bytes) -> Answer {
+    if !matches!(server.access, Access::Anyone) {
+        return locked();
+    }
+    (StatusCode::OK, server.luau(query, body, &Caller::anyone()).await)
+}
+
+async fn decompile_lua51(State(server): State<Arc<Server>>, body: Bytes) -> Answer {
+    if !matches!(server.access, Access::Anyone) {
+        return locked();
+    }
+    (StatusCode::OK, server.decompile(body, default_encode_key(), true, None, Core::Old, None, &Caller::anyone()).await)
+}
+
+// Bytecode with its options in the URL, when anyone can use the server. Otherwise the same encrypted
+// both ways (see `sealed.rs`): the options as in a URL's query, a line break, then the bytecode.
+// Base64 outside, since not every executor sends or reads raw bytes.
+async fn decompile_api(State(server): State<Arc<Server>>, Query(query): Query<LuauQuery>, body: Bytes) -> Answer {
+    if matches!(server.access, Access::Anyone) {
+        return (StatusCode::OK, server.either(query, body, &Caller::anyone()).await);
+    }
+    let opened = match server.open(&body) {
+        Ok(opened) => opened,
+        Err(answer) => return answer,
     };
-    decompile_blocking(body, query.encode_key, false, query.name, core).await
+    let text = server.request(&opened.text, &opened.who).await;
+    seal(&opened.key, &opened.salt, &text)
 }
 
-async fn decompile_lua51(body: Bytes) -> String {
-    decompile_blocking(body, default_encode_key(), true, None, Core::Old).await
+fn seal(key: &Key, salt: &[u8; 16], text: &str) -> Answer {
+    match key.answer(salt, text.as_bytes()) {
+        Ok(answer) => (StatusCode::OK, BASE64_STANDARD.encode(answer)),
+        Err(e) => no(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+// How to sign in, and the public key to do it with
+async fn hello(State(server): State<Arc<Server>>) -> Answer {
+    let Access::Accounts(accounts) = &server.access else { return no(StatusCode::NOT_FOUND, "nothing to sign in to") };
+    match server.sessions.hello() {
+        Ok(public) => (StatusCode::OK, json!({ "mode": accounts.book().mode, "key": BASE64_STANDARD.encode(public) }).to_string()),
+        Err(e) => no(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+// in a sign-in, sealed with the key it agreed on
+#[derive(Deserialize)]
+#[serde(tag = "with", rename_all = "lowercase")]
+enum Enter {
+    /// the key it came with
+    Key { stay: bool },
+    Password { name: String, password: String, stay: bool },
+    /// a new account, with an activation key
+    Invite { invite: String, name: String, password: String, stay: bool },
+}
+
+async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(from): ConnectInfo<SocketAddr>, body: Bytes) -> Answer {
+    let Access::Accounts(accounts) = &server.access else { return no(StatusCode::NOT_FOUND, "nothing to sign in to") };
+    let refused = || no(StatusCode::UNAUTHORIZED, "That key doesn't work here.");
+    let Ok(message) = BASE64_STANDARD.decode(body.trim_ascii()) else { return refused() };
+    let book = accounts.book();
+    // (with accounts, API keys are for decompiling: they end up in scripts, which get shared)
+    let agreed = server.sessions.agree(&message, |id| book.key(id).filter(|_| book.mode == Mode::Keys).map(|k| k.0));
+    let Some((key, api_key, sealed)) = agreed else { return refused() };
+    let opened = match server.lock.open(sealed, |id| (*id == key.id()).then(|| (key.clone(), ()))) {
+        Ok(opened) => opened,
+        Err(Refused::Stale(key, salt, why)) => return seal(&key, &salt, &json!({ "error": why }).to_string()),
+        Err(Refused::Forged) => return refused(),
+    };
+    let entered = match serde_json::from_slice(&opened.text) {
+        Ok(enter) => server.clone().enter(enter, key, api_key, from.ip()).await,
+        Err(_) => Err("That sign-in doesn't read.".into()),
+    };
+    seal(&opened.key, &opened.salt, &reply(entered))
+}
+
+fn reply(answer: Result<Value, String>) -> String {
+    match answer {
+        Ok(value) => json!({ "ok": value }),
+        Err(why) => json!({ "error": why }),
+    }
+    .to_string()
+}
+
+// what the dashboard asks for, as a sealed request
+#[derive(Deserialize)]
+#[serde(tag = "ask", rename_all = "lowercase")]
+enum Ask {
+    /// what was decompiled after the one with this id
+    Data { after: u64 },
+    Source { id: u64 },
+    Keys,
+    NewKey { label: String },
+    DropKey { id: String },
+    Password { old: String, new: String },
+    SignOut,
+    /// how someone wants their scripts, and who names what's left
+    Options,
+    SetOptions { options: Wanted },
+    SetNames { from: NamesFrom },
+    SetAi { provider: Provider, model: String, key: Option<String>, url: Option<String> },
+    DropAi,
+    TryAi,
+    // only for the master:
+    People,
+    Invite { label: String },
+    Uninvite { id: String },
+    Remove { id: String },
+    Settings,
+    SetSettings { settings: Settings },
+    Clear,
+}
+
+async fn ask(State(server): State<Arc<Server>>, ConnectInfo(from): ConnectInfo<SocketAddr>, body: Bytes) -> Answer {
+    let opened = match server.open(&body) {
+        Ok(opened) => opened,
+        Err(answer) => return answer,
+    };
+    let answer = match (opened.who.session, &opened.who.account, serde_json::from_slice(&opened.text)) {
+        (Some(session), Some(account), Ok(ask)) => server.clone().asked(ask, session, account, from.ip()).await,
+        (_, _, Err(_)) => Err("That request doesn't read.".into()),
+        _ => Err("Sign in first.".into()),
+    };
+    seal(&opened.key, &opened.salt, &reply(answer))
+}
+
+impl Caller {
+    fn anyone() -> Caller {
+        Caller { account: None, session: None }
+    }
+}
+
+impl Server {
+    fn caller(&self, id: &Id) -> Option<(Key, Caller)> {
+        match &self.access {
+            Access::Anyone => None,
+            Access::Key(key) => (*id == key.id()).then(|| (key.clone(), Caller::anyone())),
+            Access::Accounts(accounts) => {
+                let book = accounts.book();
+                if let Some((key, account, proof)) = self.sessions.find(id) {
+                    // (over as soon as the account, its password or its key is gone)
+                    let account = book.account(&account).filter(|a| book.proof(&a.id, Some(&proof)).as_ref() == Some(&proof))?;
+                    return Some((key, Caller { account: Some(account.clone()), session: Some(*id) }));
+                }
+                let (key, account) = book.key(id)?;
+                Some((key, Caller { account: Some(account.clone()), session: None }))
+            }
+        }
+    }
+
+    fn open(&self, body: &[u8]) -> Result<Opened<Caller>, Answer> {
+        let opened = BASE64_STANDARD.decode(body.trim_ascii()).map_err(|_| Refused::Forged).and_then(|b| self.lock.open(&b, |id| self.caller(id)));
+        match opened {
+            Ok(opened) => {
+                if let Some(session) = &opened.who.session {
+                    self.sessions.used(session);
+                }
+                Ok(opened)
+            }
+            Err(Refused::Stale(key, salt, why)) => Err(seal(&key, &salt, &format!("-- sunberry: {why}\n"))),
+            Err(Refused::Forged) => Err(no(StatusCode::UNAUTHORIZED, "wrong key")),
+        }
+    }
+
+    async fn request(&self, request: &[u8], who: &Caller) -> String {
+        let Some(at) = request.iter().position(|&b| b == b'\n') else { return "-- sunberry: a request without bytecode\n".into() };
+        let uri = std::str::from_utf8(&request[..at]).ok().and_then(|q| format!("/?{q}").parse().ok());
+        let query = uri.and_then(|uri| Query::<LuauQuery>::try_from_uri(&uri).ok());
+        let Some(Query(query)) = query else { return "-- sunberry: options that don't read\n".into() };
+        self.either(query, Bytes::copy_from_slice(&request[at + 1..]), who).await
+    }
+
+    async fn either(&self, query: LuauQuery, body: Bytes, who: &Caller) -> String {
+        match query.lua51 {
+            true if self.lua51 => self.decompile(body, default_encode_key(), true, query.name, Core::Old, None, who).await,
+            false if self.luau => self.luau(query, body, who).await,
+            _ => "-- sunberry: this server doesn't decompile that\n".into(),
+        }
+    }
+
+    // Runs something that hashes a password, away from the async workers
+    async fn hashing<T: Send + 'static>(self: &Arc<Self>, work: impl FnOnce(&Accounts) -> T + Send + 'static) -> Result<T, String> {
+        let _turn = self.checking.acquire().await.map_err(|e| e.to_string())?;
+        let server = self.clone();
+        tokio::task::spawn_blocking(move || match &server.access {
+            Access::Accounts(accounts) => Ok(work(accounts)),
+            _ => Err("There are no accounts here.".to_string()),
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    async fn enter(self: Arc<Self>, enter: Enter, key: Key, api_key: Option<Id>, from: IpAddr) -> Result<Value, String> {
+        const WAIT: &str = "Too many tries. Wait five minutes.";
+        let Access::Accounts(accounts) = &self.access else { return Err("There are no accounts here.".into()) };
+        let mode = accounts.book().mode;
+        let (id, stay) = match enter {
+            Enter::Key { stay } => {
+                let id = api_key.ok_or("That needs a key.")?;
+                (accounts.book().key(&id).ok_or("That key doesn't work here.")?.1.id.clone(), stay)
+            }
+            _ if mode != Mode::Accounts => return Err("This server only takes keys.".into()),
+            Enter::Password { name, password, stay } => {
+                if !self.sessions.may_try(from) {
+                    return Err(WAIT.into());
+                }
+                let account = self.hashing(move |a| a.sign_in(&name, &password)).await?.ok_or("Wrong username or password.")?;
+                self.sessions.was_right(from);
+                (account.id, stay)
+            }
+            Enter::Invite { invite, name, password, stay } => {
+                if !self.sessions.may_try(from) {
+                    return Err(WAIT.into());
+                }
+                // (before hashing anything, which is work a stranger could ask for)
+                if !accounts.book().invited(&invite) {
+                    return Err("That activation key doesn't work. It may have been used already.".into());
+                }
+                self.sessions.was_right(from);
+                let joined = move |a: &Accounts| {
+                    let hashed = accounts::new_login(&name, &password)?;
+                    a.change(|book| book.join(&invite, &name, hashed))
+                };
+                (self.hashing(joined).await?.map_err(|e| e.to_string())?, stay)
+            }
+        };
+        let book = accounts.book();
+        let used = api_key.map(|k| hex(&k));
+        let proof = book.proof(&id, used.as_deref()).ok_or("That account is gone.")?;
+        self.sessions.start(key, &id, proof, stay);
+        Ok(json!({}))
+    }
+
+    async fn asked(self: Arc<Self>, ask: Ask, session: Id, me: &Account, from: IpAddr) -> Result<Value, String> {
+        let (Access::Accounts(accounts), Some(history)) = (&self.access, &self.history) else { return Err("There's no dashboard here.".into()) };
+        let book = accounts.book();
+        let only = (!me.master).then_some(me.id.as_str());
+        let failed = |e: std::io::Error| e.to_string();
+        let master_only = matches!(ask, Ask::People | Ask::Invite { .. } | Ask::Uninvite { .. } | Ask::Remove { .. } | Ask::Settings | Ask::SetSettings { .. } | Ask::Clear);
+        if master_only && !me.master {
+            return Err("Only the master can do that.".into());
+        }
+        if book.mode == Mode::Keys && matches!(ask, Ask::Keys | Ask::NewKey { .. } | Ask::DropKey { .. } | Ask::Password { .. }) {
+            return Err("There's one key for each person here.".into());
+        }
+        match ask {
+            Ask::Data { after } => {
+                let core = if matches!(self.core, Core::Old) { "old" } else { "next" };
+                let model = self.names(&book.settings, me).map(|n| n.0.model().to_string());
+                let people = book.accounts.iter().filter(|a| me.master || a.id == me.id).map(|a| (a.id.clone(), json!(a.name))).collect::<serde_json::Map<_, _>>();
+                let server = json!({
+                    "version": env!("CARGO_PKG_VERSION"), "core": core, "luau": self.luau, "lua51": self.lua51, "model": model,
+                    "kept": history.on_disk(), "mode": book.mode, "me": { "id": me.id, "name": me.name, "master": me.master }, "people": people,
+                });
+                Ok(history.data(Some(after), only, server))
+            }
+            Ask::Source { id } => history.source(id, only).map(Value::from).ok_or_else(|| "Its source isn't kept anymore.".into()),
+            Ask::Keys => Ok(book.keys.iter().filter(|k| k.account == me.id).map(|k| json!({ "id": k.id, "label": k.label, "created": k.created })).collect()),
+            Ask::NewKey { label } => accounts.change(|b| b.add_key(&me.id, &label)).map(Value::from).map_err(failed),
+            Ask::DropKey { id } => {
+                accounts.change(|b| { b.keys.retain(|k| k.id != id || k.account != me.id); Ok(()) }).map_err(failed)?;
+                Ok(json!({}))
+            }
+            Ask::Password { old, new } => {
+                if !self.sessions.may_try(from) {
+                    return Err("Too many tries. Wait five minutes.".into());
+                }
+                let id = me.id.clone();
+                let right = self.hashing(move |a| a.right_password(&id, &old)).await?;
+                if !right {
+                    return Err("That isn't your password.".into());
+                }
+                self.sessions.was_right(from);
+                let hashed = self.hashing(move |_| accounts::new_password(&new)).await?.map_err(failed)?;
+                accounts.change(|b| b.set_password(&me.id, hashed.clone())).map_err(failed)?;
+                self.sessions.renew(&session, hashed);
+                Ok(json!({}))
+            }
+            Ask::Options => Ok(self.options_of(&book.settings, me)),
+            Ask::SetOptions { options } => {
+                accounts.change(|b| { b.account_mut(&me.id)?.options = options; Ok(()) }).map_err(failed)?;
+                self.options_now(accounts, me)
+            }
+            Ask::SetNames { from } => {
+                accounts.change(|b| { b.account_mut(&me.id)?.names = from; Ok(()) }).map_err(failed)?;
+                self.options_now(accounts, me)
+            }
+            Ask::SetAi { provider, model, key, url } => {
+                if !book.settings.own_ai && !me.master {
+                    return Err("The master turned this off.".into());
+                }
+                let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+                if url.is_some() && !me.master {
+                    return Err("Only the master can set another address.".into());
+                }
+                // (a key that's there already is only kept for where it was meant for)
+                let kept = me.ai.as_ref().filter(|a| a.provider == provider && a.url == url).map(|a| a.key.clone());
+                let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).or(kept).unwrap_or_default();
+                let own = Own { provider, model: model.trim().chars().take(200).collect(), key, url };
+                own.ai().check().map_err(|e| if own.key.is_empty() { "It needs an API key.".into() } else { e.to_string() })?;
+                accounts.change(|b| { let a = b.account_mut(&me.id)?; a.ai = Some(own); a.names = NamesFrom::Own; Ok(()) }).map_err(failed)?;
+                self.options_now(accounts, me)
+            }
+            Ask::DropAi => {
+                accounts.change(|b| { let a = b.account_mut(&me.id)?; a.ai = None; a.names = NamesFrom::default(); Ok(()) }).map_err(failed)?;
+                self.options_now(accounts, me)
+            }
+            Ask::TryAi => {
+                if !book.settings.own_ai && !me.master {
+                    return Err("The master turned this off.".into());
+                }
+                let ai = me.ai.as_ref().ok_or("There's no key to try.")?.ai();
+                let _turn = self.asking.acquire().await.map_err(|e| e.to_string())?;
+                let work = move || ai.suggest("local function f(p1)\n\treturn p1:FindFirstChildOfClass(\"Humanoid\")\nend\n", &["p1"]);
+                let names = tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?.map_err(failed)?;
+                Ok(json!({ "name": names.get("p1") }))
+            }
+            Ask::Settings => Ok(json!({ "settings": book.settings, "model": self.renamer.active().then(|| self.renamer.model()) })),
+            Ask::SetSettings { mut settings } => {
+                settings.max_mb = settings.max_mb.clamp(1, 64);
+                settings.keep_days = settings.keep_days.min(3650);
+                let kept = settings.clone();
+                accounts.change(|b| { b.settings = settings; Ok(()) }).map_err(failed)?;
+                history.apply(&kept, &accounts.dir.join("history.jsonl")).map_err(failed)?;
+                Ok(json!({ "settings": kept, "model": self.renamer.active().then(|| self.renamer.model()) }))
+            }
+            Ask::Clear => {
+                history.clear().map_err(failed)?;
+                Ok(json!({}))
+            }
+            Ask::SignOut => {
+                self.sessions.end(&session);
+                Ok(json!({}))
+            }
+            Ask::People => {
+                let people = book.accounts.iter().map(|a| {
+                    let keys = book.keys.iter().filter(|k| k.account == a.id).count();
+                    json!({ "id": a.id, "name": a.name, "master": a.master, "created": a.created, "keys": keys })
+                });
+                let invites = book.invites.iter().map(|i| json!({ "id": i.id, "label": i.label, "created": i.created }));
+                Ok(json!({ "people": people.collect::<Vec<_>>(), "invites": invites.collect::<Vec<_>>() }))
+            }
+            Ask::Invite { label } => accounts.change(|b| b.invite(&label)).map(Value::from).map_err(failed),
+            Ask::Uninvite { id } => {
+                accounts.change(|b| { b.invites.retain(|i| i.id != id); Ok(()) }).map_err(failed)?;
+                Ok(json!({}))
+            }
+            Ask::Remove { id } => {
+                accounts.change(|b| b.remove(&id)).map_err(failed)?;
+                Ok(json!({}))
+            }
+        }
+    }
+
+    async fn luau(&self, query: LuauQuery, body: Bytes, who: &Caller) -> String {
+        let core = match query.core.as_deref() {
+            None => who.account.as_ref().and_then(|a| a.options.core()).unwrap_or(self.core),
+            Some(name) => match <Core as clap::ValueEnum>::from_str(name, true) {
+                Ok(core) => core,
+                Err(_) => return format!("-- unknown core {name:?}, expected old or next\n"),
+            },
+        };
+        let names = match (&who.account, &self.access) {
+            _ if query.rename == Some(false) => None,
+            (Some(account), Access::Accounts(accounts)) => self.names(&accounts.book().settings, account),
+            _ => self.renamer.active().then(|| (self.renamer.clone(), false)),
+        };
+        if query.rename == Some(true) && names.is_none() {
+            return "-- sunberry: there's no model to name variables with (serve --rename or --ai, or your own key on the dashboard)\n".into();
+        }
+        self.decompile(body, query.encode_key, false, query.name, core, names, who).await
+    }
+
+    // who names what's left for someone, and whether they pay for it themselves
+    fn names(&self, settings: &Settings, who: &Account) -> Option<(Renamer, bool)> {
+        match (who.names, &who.ai) {
+            (NamesFrom::Own, Some(own)) if settings.own_ai || who.master => Some((Renamer { rename: None, ai: own.ai(), ..self.renamer.clone() }, true)),
+            (NamesFrom::Server, _) if self.renamer.active() && (settings.share_model || who.master) => Some((self.renamer.clone(), false)),
+            _ => None,
+        }
+    }
+
+    fn options_now(&self, accounts: &Accounts, me: &Account) -> Result<Value, String> {
+        let book = accounts.book();
+        Ok(self.options_of(&book.settings, book.account(&me.id).ok_or("That account is gone.")?))
+    }
+
+    // (someone's provider key stays here: only its end is shown, to tell which one it is)
+    fn options_of(&self, settings: &Settings, me: &Account) -> Value {
+        let ai = me.ai.as_ref().map(|a| {
+            let end = if a.key.len() >= 16 { &a.key[a.key.len() - 4..] } else { "" };
+            json!({ "provider": a.provider, "model": a.model, "url": a.url, "end": end })
+        });
+        let sample = decompile_no_io(dashboard::SAMPLE, 1, false, Some("Greeter"), Core::Next, &Wanted { core: None, ..me.options.clone() }, None).text;
+        json!({
+            "options": me.options, "defaults": Wanted::default(), "names": me.names, "ai": ai, "own_ai": settings.own_ai || me.master,
+            "model": (self.renamer.active() && (settings.share_model || me.master)).then(|| self.renamer.model()), "sample": sample,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn decompile(&self, body: Bytes, encode_key: u8, lua51: bool, name: Option<String>, core: Core, names: Option<(Renamer, bool)>, who: &Caller) -> String {
+        let options = who.account.as_ref().map(|a| a.options.clone()).unwrap_or_default();
+        let (Some(history), Access::Accounts(accounts), Some(account)) = (self.history.clone(), &self.access, &who.account) else {
+            let _turn = if names.is_some() { self.renaming.acquire().await.ok() } else { None };
+            return decompile_blocking(body, encode_key, lua51, name, core, options, names.map(|n| n.0)).await.text;
+        };
+        let settings = accounts.book().settings.clone();
+        if !account.master {
+            if settings.paused {
+                return "-- sunberry: this server is paused\n".into();
+            }
+            if settings.daily > 0 && history.today(&account.id) >= settings.daily as usize {
+                return format!("-- sunberry: that's your {} scripts for today\n", settings.daily);
+            }
+        }
+        if body.len() > (settings.max_mb as usize) << 20 {
+            return format!("-- sunberry: that script is over {} MB\n", settings.max_mb);
+        }
+        let turns = names.as_ref().map(|n| if n.1 { &self.asking } else { &self.renaming });
+        let _turn = match turns {
+            Some(turns) => turns.acquire().await.ok(),
+            None => None,
+        };
+        let (started, size) = (Instant::now(), body.len());
+        let _running = history.running();
+        let done = decompile_blocking(body, encode_key, lua51, name.clone(), core, options, names.map(|n| n.0)).await;
+        history.record(name.as_deref(), size, started.elapsed(), &done, &account.id, who.session.is_some(), &settings);
+        done.text
+    }
 }
 
 /// Big scripts take seconds, so keep them off the async workers
-async fn decompile_blocking(body: Bytes, encode_key: u8, lua51: bool, name: Option<String>, core: Core) -> String {
-    tokio::task::spawn_blocking(move || decompile_no_io(body, encode_key, lua51, name.as_deref(), core))
+async fn decompile_blocking(body: Bytes, encode_key: u8, lua51: bool, name: Option<String>, core: Core, options: Wanted, renamer: Option<Renamer>) -> Decompiled {
+    tokio::task::spawn_blocking(move || decompile_no_io(body, encode_key, lua51, name.as_deref(), core, &options, renamer.as_ref()))
         .await
-        .unwrap_or_else(|_| "-- decompiler panicked".to_string())
+        .unwrap_or_else(|_| Decompiled::new("-- decompiler panicked".to_string(), Outcome::Refused))
 }

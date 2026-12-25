@@ -6,8 +6,17 @@ authors.workspace = true
 default-run = "sunberry"
 
 [dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# (the one rustls brings anyway: its ML-KEM is for signing in to the dashboard)
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "alloc"] }
 axum = "0.8"
 base64 = "0.22"
+chacha20 = "0.9"
+getrandom = "0.3"
+hmac = "0.12"
+rpassword = "8.0"
+serde_json = "1.0"
+sha2 = "0.10"
 clap = { version = "4.5", features = ["derive"] }
 lua51-lifter = { path = "../lua51-lifter" }
 luau-lifter = { path = "../luau-lifter" }
@@ -16,6 +25,9 @@ serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1.42", features = ["rt-multi-thread"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "compression-deflate"] }
 tracing = "0.1"
+ureq = { version = "3.6", default-features = false, features = ["json", "rustls"] }
+# (only to offer the quantum-safe key exchange first: ureq leaves that off)
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 tracing-subscriber = "0.3"
 # decompiling is allocation heavy: ~60% faster than musl's malloc, ~20% faster than glibc's
 mimalloc = { version = "0.1", default-features = false }
