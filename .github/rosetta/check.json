@@ -18,6 +18,12 @@
       "captured_in_a_value O2g2",
       "folded_condition O2g1",
       "folded_condition O2g2",
+      "hard_held_registers O2g1",
+      "hard_held_registers O2g2",
+      "hard_held_registers_2 O2g1",
+      "hard_held_registers_2 O2g2",
+      "hard_held_registers_3 O2g1",
+      "hard_held_registers_3 O2g2",
       "hard_joined_scope O0g1",
       "hard_joined_scope O0g2",
       "hard_joined_scope O1g1",
@@ -76,6 +82,8 @@
       "shared_across_rounds O1g2",
       "shared_across_rounds O2g1",
       "shared_across_rounds O2g2",
+      "unmarked O2g1",
+      "unmarked O2g2",
       "wrapped_helpers O2g1",
       "wrapped_helpers O2g2"
     ]
