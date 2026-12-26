@@ -15,7 +15,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use axum::http::{StatusCode, header};
+use axum::{
+    body::Bytes,
+    http::{StatusCode, header},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::warn;
@@ -23,6 +26,8 @@ use tracing::warn;
 use super::{
     Decompiled, Outcome,
     accounts::{Settings, open_private},
+    options::Options,
+    rename::placeholder,
     sealed::random,
 };
 
@@ -53,12 +58,34 @@ struct Entry {
     account: String,
 }
 
+/// What a script was decompiled from, to do it again with names
+#[derive(Clone)]
+pub struct Sent {
+    pub body: Bytes,
+    pub encode_key: u8,
+    pub name: Option<String>,
+    pub options: Options,
+}
+
+struct Source {
+    id: u64,
+    text: String,
+    // when there's still something to name in it
+    sent: Option<Sent>,
+}
+
+impl Source {
+    fn size(&self) -> usize {
+        self.text.len() + self.sent.as_ref().map_or(0, |s| s.body.len())
+    }
+}
+
 #[derive(Default)]
 struct State {
     next: u64,
     entries: VecDeque<Entry>,
     // the newest ones' source, oldest first
-    sources: VecDeque<(u64, String)>,
+    sources: VecDeque<Source>,
     kept: usize,
     file: Option<(PathBuf, File)>,
     // tells a page that has some of it already that it has to start over
@@ -142,7 +169,9 @@ impl History {
         Running(&self.active)
     }
 
-    pub fn record(&self, name: Option<&str>, bytes_in: usize, took: Duration, done: &Decompiled, account: &str, here: bool, settings: &Settings) {
+    /// `sent`: when someone may want its variables named later
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(&self, name: Option<&str>, bytes_in: usize, took: Duration, done: &Decompiled, account: &str, here: bool, settings: &Settings, sent: Option<Sent>) {
         let entry = Entry {
             id: 0,
             time: now(),
@@ -173,12 +202,31 @@ impl History {
         if !settings.keep_source {
             return;
         }
-        state.kept += done.text.len();
-        state.sources.push_back((id, done.text.clone()));
-        while state.kept > MAX_SOURCE {
-            let Some((_, old)) = state.sources.pop_front() else { break };
-            state.kept -= old.len();
-        }
+        let sent = sent.filter(|_| done.outcome == Outcome::Exact && done.named == 0 && unnamed(&done.text));
+        let source = Source { id, text: done.text.clone(), sent };
+        state.kept += source.size();
+        state.sources.push_back(source);
+        state.drop_oldest();
+    }
+
+    /// Someone's script and what it was made from, if it can still be named
+    pub fn sent(&self, id: u64, only: Option<&str>) -> Option<(Sent, usize)> {
+        let state = self.lock();
+        let entry = state.entries.iter().find(|e| e.id == id && only.is_none_or(|o| o == e.account))?;
+        let source = state.sources.iter().find(|s| s.id == id)?;
+        Some((source.sent.clone()?, entry.lines))
+    }
+
+    /// The same script, now with names. (It may be gone by now)
+    pub fn renamed(&self, id: u64, done: Decompiled) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let (Some(entry), Some(source)) = (state.entries.iter_mut().find(|e| e.id == id), state.sources.iter_mut().find(|s| s.id == id)) else { return };
+        (entry.lines, entry.bytes_out, entry.named) = (done.text.lines().count(), done.text.len(), done.named);
+        state.kept -= source.size();
+        *source = Source { id, text: done.text, sent: None };
+        state.kept += source.size();
+        state.drop_oldest();
     }
 
     /// Everything after the decompile `after`, for a page that already has the rest. `only`: one
@@ -195,16 +243,17 @@ impl History {
             "started": self.started,
             "active": self.active.load(Ordering::Relaxed),
             // the oldest one there's still source for
-            "source_from": state.sources.front().map(|s| s.0),
+            "source_from": state.sources.front().map(|s| s.id),
             "entries": entries.collect::<Vec<_>>(),
             "server": server,
         })
     }
 
-    pub fn source(&self, id: u64, only: Option<&str>) -> Option<String> {
+    /// A script's source, and how many of its variables a model named
+    pub fn source(&self, id: u64, only: Option<&str>) -> Option<(String, usize)> {
         let state = self.lock();
-        state.entries.iter().find(|e| e.id == id && only.is_none_or(|o| o == e.account))?;
-        state.sources.iter().find(|s| s.0 == id).map(|s| s.1.clone())
+        let entry = state.entries.iter().find(|e| e.id == id && only.is_none_or(|o| o == e.account))?;
+        state.sources.iter().find(|s| s.id == id).map(|s| (s.text.clone(), entry.named))
     }
 
     pub fn on_disk(&self) -> bool {
@@ -216,7 +265,19 @@ impl History {
     }
 }
 
+// whether there's a variable sunberry found no name for
+fn unnamed(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(placeholder)
+}
+
 impl State {
+    fn drop_oldest(&mut self) {
+        while self.kept > MAX_SOURCE {
+            let Some(old) = self.sources.pop_front() else { break };
+            self.kept -= old.size();
+        }
+    }
+
     fn start_over(&mut self) -> Result<(), Error> {
         let boot = random::<6>()?;
         self.boot = boot.iter().fold(0, |n, &b| n << 8 | b as u64);
@@ -319,7 +380,7 @@ mod tests {
     use super::*;
 
     fn done(text: &str) -> Decompiled {
-        Decompiled { text: text.into(), outcome: Outcome::Exact, named: 0 }
+        Decompiled::new(text.into(), Outcome::Exact)
     }
 
     #[test]
@@ -327,15 +388,15 @@ mod tests {
         let history = History::new(None).unwrap();
         let big = "x".repeat(MAX_SOURCE / 2);
         for _ in 0..3 {
-            history.record(Some("a"), 1, Duration::ZERO, &done(&big), "", false, &Settings::default());
+            history.record(Some("a"), 1, Duration::ZERO, &done(&big), "", false, &Settings::default(), None);
         }
         assert!(history.source(1, None).is_none());
-        assert_eq!(history.source(3, None).unwrap().len(), big.len());
+        assert_eq!(history.source(3, None).unwrap().0.len(), big.len());
         // (one too big to keep at all doesn't stop the rest)
-        history.record(None, 1, Duration::ZERO, &done(&"x".repeat(MAX_SOURCE + 1)), "", false, &Settings::default());
-        history.record(None, 1, Duration::ZERO, &done("small"), "", false, &Settings::default());
+        history.record(None, 1, Duration::ZERO, &done(&"x".repeat(MAX_SOURCE + 1)), "", false, &Settings::default(), None);
+        history.record(None, 1, Duration::ZERO, &done("small"), "", false, &Settings::default(), None);
         assert!(history.source(4, None).is_none());
-        assert_eq!(history.source(5, None).unwrap(), "small");
+        assert_eq!(history.source(5, None).unwrap().0, "small");
         assert_eq!(history.lock().kept, 5);
     }
 
@@ -346,7 +407,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sunberry-history-{:016x}", u64::from_le_bytes(id)));
         for _ in 0..2 {
             let history = History::new(Some(&path)).unwrap();
-            history.record(Some("odd \" name\n"), 9, Duration::from_millis(3), &done("a\nb"), "me", true, &Settings::default());
+            history.record(Some("odd \" name\n"), 9, Duration::from_millis(3), &done("a\nb"), "me", true, &Settings::default(), None);
         }
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"time\": 1").unwrap();
         let history = History::new(Some(&path)).unwrap();
@@ -363,13 +424,13 @@ mod tests {
         let path = dir.join("history.jsonl");
         let history = History::new(None).unwrap();
         let mut settings = Settings { log_names: false, history: false, ..Settings::default() };
-        history.record(Some("secret"), 1, Duration::ZERO, &done("x"), "a", false, &settings);
+        history.record(Some("secret"), 1, Duration::ZERO, &done("x"), "a", false, &settings, None);
         assert_eq!(history.lock().entries[0].name, "");
         assert_eq!((history.today("a"), history.today("b"), path.exists()), (1, 0, false));
         // on: what's there is written too, and what comes after
         settings.history = true;
         history.apply(&settings, &path).unwrap();
-        history.record(None, 1, Duration::ZERO, &done("x"), "a", false, &settings);
+        history.record(None, 1, Duration::ZERO, &done("x"), "a", false, &settings, None);
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
         // an old one goes, from the file too
         history.lock().entries[0].time -= 8 * 86400;
@@ -390,10 +451,29 @@ mod tests {
     }
 
     #[test]
+    fn names_come_later() {
+        let history = History::new(None).unwrap();
+        let sent = || Some(Sent { body: Bytes::from_static(b"12345"), encode_key: 1, name: None, options: Options::default() });
+        for text in ["local v1 = 1\nprint(v1)", "local health = 1"] {
+            history.record(None, 5, Duration::ZERO, &done(text), "a", false, &Settings::default(), sent());
+        }
+        // (only while there's something left to name, and only for whoever sent it)
+        assert!(history.sent(1, Some("b")).is_none() && history.sent(2, None).is_none());
+        assert_eq!(history.sent(1, Some("a")).unwrap().1, 2);
+        assert_eq!(history.lock().kept, 22 + 5 + 16);
+        history.renamed(1, Decompiled { named: 1, ..done("-- named\nlocal n = 1\nprint(n)") });
+        history.renamed(9, done("gone"));
+        assert!(history.sent(1, None).is_none());
+        assert_eq!(history.source(1, Some("a")).unwrap(), ("-- named\nlocal n = 1\nprint(n)".into(), 1));
+        let state = history.lock();
+        assert_eq!((state.entries[0].lines, state.kept), (3, 29 + 16));
+    }
+
+    #[test]
     fn everyone_sees_their_own() {
         let history = History::new(None).unwrap();
         for who in ["a", "b", "a"] {
-            history.record(None, 1, Duration::ZERO, &done(who), who, false, &Settings::default());
+            history.record(None, 1, Duration::ZERO, &done(who), who, false, &Settings::default(), None);
         }
         let seen = |only| history.data(None, only, json!({}))["entries"].as_array().unwrap().len();
         assert_eq!((seen(None), seen(Some("a")), seen(Some("b")), seen(Some(""))), (3, 2, 1, 0));

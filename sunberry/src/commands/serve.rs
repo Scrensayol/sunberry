@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -15,7 +16,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tower_http::compression::CompressionLayer;
@@ -25,7 +26,7 @@ use crate::commands::{
     Core, Decompiled, Outcome, Renamer,
     accounts::{self, Account, Accounts, Mode, NamesFrom, Settings, hex},
     ai::{Own, Provider},
-    dashboard::{self, History},
+    dashboard::{self, History, Sent},
     decompile_no_io,
     front::{self, Front, Visitor},
     options::Options as Wanted,
@@ -47,6 +48,7 @@ pub struct Options {
     pub data: Option<PathBuf>,
     pub cloudflare: bool,
     pub captcha: Option<PathBuf>,
+    pub rename_when_asked: Option<usize>,
     pub renamer: Renamer,
 }
 
@@ -76,6 +78,10 @@ struct Server {
     // passwords take 19 MB each to check, so only so many at a time
     checking: Semaphore,
     renamer: Renamer,
+    // its model only names what someone asks for, in scripts up to this many lines
+    when_asked: Option<usize>,
+    // what's being named because of that, by the script's number on the dashboard
+    naming: Mutex<HashMap<u64, Naming>>,
     // how many scripts can be named at a time
     renaming: Semaphore,
     // the same for people's own providers
@@ -85,10 +91,25 @@ struct Server {
     front: Arc<Front>,
 }
 
+// a script that waits for names, or is getting them, or didn't
+struct Naming {
+    account: String,
+    at: At,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum At {
+    Waiting,
+    Running,
+    Failed(String),
+}
+
 type Answer = (StatusCode, String);
 
 pub async fn serve(options: Options) -> Result<(), std::io::Error> {
-    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, renamer } = options;
+    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, mut renamer } = options;
+    renamer.most_lines = rename_when_asked;
     let front = Arc::new(Front::new(cloudflare, captcha.as_deref())?);
     renamer.ai.check()?;
     let access = if dashboard {
@@ -129,6 +150,8 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         sessions: Sessions::default(),
         checking: Semaphore::new(2),
         renamer,
+        when_asked: rename_when_asked,
+        naming: Mutex::default(),
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         history,
@@ -308,6 +331,9 @@ enum Ask {
     /// what was decompiled after the one with this id
     Data { after: u64 },
     Source { id: u64 },
+    /// names for a script's leftover variables, and how that's going
+    Name { id: u64 },
+    Naming { id: u64 },
     Keys,
     NewKey { label: String },
     DropKey { id: String },
@@ -485,12 +511,44 @@ impl Server {
                 let people = book.accounts.iter().filter(|a| me.master || a.id == me.id).map(|a| (a.id.clone(), json!(a.name))).collect::<serde_json::Map<_, _>>();
                 let pictures = book.accounts.iter().filter(|a| me.master || a.id == me.id).filter_map(|a| Some((a.id.clone(), json!(a.picture.as_ref()?.version)))).collect::<serde_json::Map<_, _>>();
                 let server = json!({
-                    "version": env!("CARGO_PKG_VERSION"), "core": core, "luau": self.luau, "lua51": self.lua51, "model": model,
+                    "version": env!("CARGO_PKG_VERSION"), "asked_model": self.asked_model(&book.settings, me).map(|r| r.model().to_string()), "core": core, "luau": self.luau, "lua51": self.lua51, "model": model,
                     "kept": history.on_disk(), "mode": book.mode, "me": { "id": me.id, "name": me.name, "master": me.master }, "people": people, "pictures": pictures,
                 });
                 Ok(history.data(Some(after), only, server))
             }
-            Ask::Source { id } => history.source(id, only).map(Value::from).ok_or_else(|| "Its source isn't kept anymore.".into()),
+            Ask::Source { id } => {
+                let (text, named) = history.source(id, only).ok_or("Its source isn't kept anymore.")?;
+                let can = self.asked_model(&book.settings, me).is_some() && history.sent(id, only).is_some_and(|(_, lines)| self.when_asked.is_some_and(|most| lines <= most));
+                Ok(json!({ "text": text, "named": named, "can_name": can, "naming": self.naming_of(id) }))
+            }
+            Ask::Name { id } => {
+                if book.settings.paused && !me.master {
+                    return Err("This server is paused.".into());
+                }
+                let renamer = self.asked_model(&book.settings, me).ok_or("There's no model for that here.")?;
+                let (sent, lines) = history.sent(id, only).ok_or("There's nothing left to name in it, or it isn't kept anymore.")?;
+                if let Some(most) = self.when_asked.filter(|&most| lines > most) {
+                    return Err(format!("Only scripts up to {most} lines get names here."));
+                }
+                {
+                    let mut naming = self.naming.lock().unwrap_or_else(|e| e.into_inner());
+                    let going = |n: &Naming| !matches!(n.at, At::Failed(_));
+                    if naming.get(&id).is_some_and(going) {
+                        return Ok(json!({}));
+                    }
+                    if !me.master && naming.values().any(|n| n.account == me.id && going(n)) {
+                        return Err("Another script of yours is still getting names.".into());
+                    }
+                    naming.retain(|_, n| n.account != me.id || going(n));
+                    naming.insert(id, Naming { account: me.id.clone(), at: At::Waiting });
+                }
+                tokio::spawn(self.clone().name(id, sent, renamer, history.clone()));
+                Ok(json!({}))
+            }
+            Ask::Naming { id } => {
+                history.source(id, only).ok_or("Its source isn't kept anymore.")?;
+                Ok(json!(self.naming_of(id)))
+            }
             Ask::Keys => Ok(book.keys.iter().filter(|k| k.account == me.id).map(|k| json!({ "id": k.id, "label": k.label, "created": k.created })).collect()),
             Ask::NewKey { label } => accounts.change(|b| b.add_key(&me.id, &label)).map(Value::from).map_err(failed),
             Ask::DropKey { id } => {
@@ -605,12 +663,16 @@ impl Server {
                 Err(_) => return format!("-- unknown core {name:?}, expected old or next\n"),
             },
         };
+        let asked = query.rename == Some(true);
         let names = match (&who.account, &self.access) {
             _ if query.rename == Some(false) => None,
-            (Some(account), Access::Accounts(accounts)) => self.names(&accounts.book().settings, account),
-            _ => self.renamer.active().then(|| (self.renamer.clone(), false)),
+            (Some(account), Access::Accounts(accounts)) => {
+                let settings = &accounts.book().settings;
+                self.names(settings, account).or_else(|| Some((self.asked_model(settings, account).filter(|_| asked)?, false)))
+            }
+            _ => (self.renamer.active() && (asked || self.when_asked.is_none())).then(|| (self.renamer.clone(), false)),
         };
-        if query.rename == Some(true) && names.is_none() {
+        if asked && names.is_none() {
             return "-- sunberry: there's no model to name variables with (serve --rename or --ai, or your own key on the dashboard)\n".into();
         }
         self.decompile(body, query.encode_key, false, query.name, core, names, who).await
@@ -620,9 +682,45 @@ impl Server {
     fn names(&self, settings: &Settings, who: &Account) -> Option<(Renamer, bool)> {
         match (who.names, &who.ai) {
             (NamesFrom::Own, Some(own)) if settings.own_ai || who.master => Some((Renamer { rename: None, ai: own.ai(), ..self.renamer.clone() }, true)),
-            (NamesFrom::Server, _) if self.renamer.active() && (settings.share_model || who.master) => Some((self.renamer.clone(), false)),
+            (NamesFrom::Server, _) if self.renamer.active() && self.when_asked.is_none() && (settings.share_model || who.master) => Some((self.renamer.clone(), false)),
             _ => None,
         }
+    }
+
+    // the model that only names what someone asks for, if they can use it
+    fn asked_model(&self, settings: &Settings, who: &Account) -> Option<Renamer> {
+        (self.renamer.active() && self.when_asked.is_some() && (settings.share_model || who.master)).then(|| self.renamer.clone())
+    }
+
+    fn naming_of(&self, id: u64) -> Option<At> {
+        self.naming.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|n| n.at.clone())
+    }
+
+    // Decompiles a script again, now with names. In the background: it can take longer than a
+    // tunnel lets a request take
+    async fn name(self: Arc<Self>, id: u64, sent: Sent, renamer: Renamer, history: Arc<History>) {
+        let _turn = self.renaming.acquire().await.ok();
+        let now = |at: Option<At>| {
+            let mut naming = self.naming.lock().unwrap_or_else(|e| e.into_inner());
+            match at {
+                Some(at) => naming.entry(id).and_modify(|n| n.at = at),
+                None => return drop(naming.remove(&id)),
+            };
+        };
+        now(Some(At::Running));
+        let model = renamer.model().to_string();
+        let done = decompile_blocking(sent.body, sent.encode_key, false, sent.name, Core::Next, sent.options, Some(renamer)).await;
+        now(match &done {
+            Decompiled { unnamed: Some(why), .. } => {
+                tracing::warn!("a script got no names: {why}");
+                Some(At::Failed(format!("No names this time: {why}")))
+            }
+            Decompiled { named: 0, .. } => Some(At::Failed(format!("{model} wasn't sure enough about any of them."))),
+            _ => {
+                history.renamed(id, done);
+                None
+            }
+        });
     }
 
     fn options_now(&self, accounts: &Accounts, me: &Account) -> Result<Value, String> {
@@ -639,7 +737,7 @@ impl Server {
         let sample = decompile_no_io(dashboard::SAMPLE, 1, false, Some("Greeter"), Core::Next, &Wanted { core: None, ..me.options.clone() }, None).text;
         json!({
             "options": me.options, "defaults": Wanted::default(), "names": me.names, "ai": ai, "own_ai": settings.own_ai || me.master,
-            "model": (self.renamer.active() && (settings.share_model || me.master)).then(|| self.renamer.model()), "sample": sample,
+            "model": (self.renamer.active() && self.when_asked.is_none() && (settings.share_model || me.master)).then(|| self.renamer.model()), "sample": sample,
         })
     }
 
@@ -669,8 +767,9 @@ impl Server {
         };
         let (started, size) = (Instant::now(), body.len());
         let _running = history.running();
+        let sent = (self.when_asked.is_some() && !lua51).then(|| Sent { body: body.clone(), encode_key, name: name.clone(), options: options.clone() });
         let done = decompile_blocking(body, encode_key, lua51, name.clone(), core, options, names.map(|n| n.0)).await;
-        history.record(name.as_deref(), size, started.elapsed(), &done, &account.id, who.session.is_some(), &settings);
+        history.record(name.as_deref(), size, started.elapsed(), &done, &account.id, who.session.is_some(), &settings, sent);
         done.text
     }
 }

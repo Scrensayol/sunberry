@@ -37,6 +37,10 @@ pub struct Renamer {
     #[arg(long, value_name = "0-1", default_value_t = 0.2)]
     pub min_confidence: f64,
 
+    /// (from `serve --rename-when-asked`) the most lines a script can have
+    #[arg(skip)]
+    pub most_lines: Option<usize>,
+
     #[command(flatten)]
     pub ai: Ai,
 }
@@ -81,10 +85,15 @@ impl Renamer {
             return self.ai.suggest(source, &names);
         }
         let Some(model) = &self.rename else { return Ok(HashMap::new()) };
+        if let Some(most) = self.most_lines.filter(|&most| source.lines().count() > most) {
+            return Err(Error::other(format!("this server only names scripts up to {most} lines")));
+        }
         let file = TempFile::new(source)?;
         // (names sunberry worked out itself stay, and Fae reads them as hints)
         let only = ["v", "p"].iter().flat_map(|p| (1..=9).map(move |d| format!("{p}{d}*"))).collect::<Vec<_>>().join(",");
-        let mut child = Command::new(&self.fae)
+        let mut fae = Command::new(&self.fae);
+        after_the_rest(&mut fae);
+        let mut child = fae
             .arg("rename")
             .arg("--model")
             .arg(model)
@@ -134,6 +143,23 @@ impl Renamer {
             .collect())
     }
 }
+
+// It takes every core for seconds or minutes, so whatever else runs here goes first
+#[cfg(unix)]
+fn after_the_rest(program: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only a system call between fork and exec, which is allowed there
+    unsafe {
+        program.pre_exec(|| {
+            // (not being able to is no reason not to run)
+            libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn after_the_rest(_: &mut Command) {}
 
 // a file only this user can read, gone when this is dropped
 struct TempFile(PathBuf);

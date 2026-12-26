@@ -31,3 +31,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 tracing-subscriber = "0.3"
 # decompiling is allocation heavy: ~60% faster than musl's malloc, ~20% faster than glibc's
 mimalloc = { version = "0.1", default-features = false }
+
+# (to run Fae at a lower priority)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

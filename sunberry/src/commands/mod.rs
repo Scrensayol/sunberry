@@ -123,6 +123,12 @@ pub enum Commands {
         #[arg(long, value_name = "FILE", requires = "cloudflare")]
         captcha: Option<PathBuf>,
 
+        /// Only use the --rename model when someone asks for it: with the button on a script's page,
+        /// or `?rename=true`. And only for scripts up to this many lines, since bigger ones can take
+        /// it minutes
+        #[arg(long, value_name = "LINES", requires = "rename", num_args = 0..=1, default_missing_value = "1000")]
+        rename_when_asked: Option<usize>,
+
         #[command(flatten)]
         renamer: Renamer,
     },

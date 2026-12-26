@@ -21,11 +21,13 @@ pub struct Decompiled {
     pub outcome: Outcome,
     /// how many variables a model named
     pub named: usize,
+    /// why the model gave no names, when it failed
+    pub unnamed: Option<String>,
 }
 
 impl Decompiled {
     pub fn new(text: String, outcome: Outcome) -> Decompiled {
-        Decompiled { text, outcome, named: 0 }
+        Decompiled { text, outcome, named: 0, unnamed: None }
     }
 }
 
@@ -63,8 +65,8 @@ fn decompile_as(bytecode: Vec<u8>, encode_key: u8, lua51: bool, name: Option<&st
         Core::Next => match next(&bytecode, encode_key, name, options) {
             Ok(text) => match renamer.map(|r| rename(&bytecode, encode_key, name, &text, options, r)) {
                 None => Decompiled::new(text, Outcome::Exact),
-                Some(Ok((renamed, named))) => Decompiled { text: renamed, outcome: Outcome::Exact, named },
-                Some(Err(e)) => Decompiled::new(format!("-- sunberry: no new names, {e}\n{text}"), Outcome::Exact),
+                Some(Ok((renamed, named))) => Decompiled { named, ..Decompiled::new(renamed, Outcome::Exact) },
+                Some(Err(e)) => Decompiled { unnamed: Some(e.to_string()), ..Decompiled::new(format!("-- sunberry: no new names, {e}\n{text}"), Outcome::Exact) },
             },
             Err((why, true)) => Decompiled::new(format!("-- sunberry: {why}\n"), Outcome::Refused),
             Err((why, false)) if !options.fallback => Decompiled::new(format!("-- sunberry: the new core refused this script ({why})\n"), Outcome::Refused),

@@ -70,6 +70,7 @@ h1 { font-weight: 300; font-size: 28px; line-height: 36px; letter-spacing: 0; ma
 .button.quiet { background: var(--layer-2); }
 .button.quiet:hover { background: #4c4c4c; }
 .button.small { min-height: 32px; gap: 16px; padding: 0 12px; }
+.button.going svg { animation: pulse 1s infinite alternate; }
 .button:disabled { background: #525252; color: #8d8d8d; cursor: not-allowed; }
 .button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .link { border: 0; background: none; padding: 0; color: var(--link); }

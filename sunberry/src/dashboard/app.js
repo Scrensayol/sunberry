@@ -125,7 +125,7 @@ function save(name, text, kind) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 const icon = (d) => el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d }));
-const ICON = { save: "M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11", copy: "M5.5 5.5h8v8h-8zM3 10.5H2.5v-8h8V3", table: "M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9", add: "M8 3v10M3 8h10", back: "M9.5 3.5L5 8l4.5 4.5" };
+const ICON = { save: "M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11", copy: "M5.5 5.5h8v8h-8zM3 10.5H2.5v-8h8V3", table: "M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9", add: "M8 3v10M3 8h10", name: "M10.5 3l2.5 2.5L5.5 13H3v-2.5z", back: "M9.5 3.5L5 8l4.5 4.5" };
 
 function choose(label, value, options, change) {
   const select = el("select", { "aria-label": label, onchange: () => change(select.value) }, options.map(([v, name]) => el("option", { value: v }, name)));
@@ -339,14 +339,15 @@ async function scriptPage(id) {
   const e = all.find((x) => x.id === id);
   const back = el("a", { href: "#scripts", class: "button quiet small" }, icon(ICON.back), "Scripts");
   const title = el("div", { class: "head" }, el("h1", null, e ? e.name : "Script"), back);
-  let text;
-  try { text = await ask("source", { id }); }
+  let text, naming, can;
+  try { ({ text, naming, can_name: can } = await ask("source", { id })); }
   catch (x) {
     if (x instanceof SignedOut) throw x;
     return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
   }
   if (!e || (sourceFrom !== null && id < sourceFrom)) return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
-  const file = e.name.replace(/[^\w.-]+/g, "_").slice(0, 80) + ".lua", view = Luau.viewer(text);
+  const file = e.name.replace(/[^\w.-]+/g, "_").slice(0, 80) + ".lua";
+  let view = Luau.viewer(text);
   title.append(el("button", { class: "button quiet small", onclick: () => copy(text) }, "Copy", icon(ICON.copy)), el("button", { class: "button small", onclick: () => save(file, text) }, "Save", icon(ICON.save)));
   const found = el("span", { role: "status" });
   const input = el("input", { type: "search", placeholder: "Find in this script", "aria-label": "Find in this script", id: "find", spellcheck: "false", onkeydown: (k) => {
@@ -355,16 +356,48 @@ async function scriptPage(id) {
     const hit = view.find(input.value, k.shiftKey ? -1 : 1);
     found.textContent = !hit ? "" : hit.of ? hit.at + " of " + plural(hit.of, "line") : "Not in here";
   } });
+  const lines = el("span", null, plural(e.lines, "line")), named = el("span"), name = el("button", { class: "button quiet small", onclick: () => start() }, el("span"), icon(ICON.name));
+  const counts = () => { lines.textContent = plural(e.lines, "line"); named.hidden = !e.named; named.textContent = plural(e.named, "variable") + " named by a model"; };
+  const say = (at) => { name.disabled = !!at; name.firstChild.textContent = at === "running" ? "Naming variables" : at ? "Waiting for a turn" : "Name variables"; name.classList.toggle("going", !!at); };
+  const going = (at) => (at === "waiting" || at === "running" ? at : null);
+  async function start() {
+    say("waiting");
+    try { await ask("name", { id }); await follow(); }
+    catch (x) { if (x instanceof SignedOut) return signIn("You've been signed out."); say(null); toast(x.message, true); }
+  }
+  // it can take a minute, so this asks how it's going until it's there or the page is left
+  async function follow() {
+    let at, missed = 0, wait = 150;
+    do {
+      await new Promise((done) => setTimeout(done, wait));
+      wait = 1000;
+      if (!name.isConnected) return;
+      try { at = await ask("naming", { id }); missed = 0; }
+      catch (x) { if (x instanceof SignedOut || ++missed > 5) throw x; continue; }
+      if (going(at)) say(at);
+    } while (missed || going(at));
+    if (at) throw new Error(at.failed);
+    const before = text, top = view.box.scrollTop, next = await ask("source", { id });
+    if (!name.isConnected) return;
+    text = next.text; e.named = next.named; e.lines = text.split("\n").length - text.endsWith("\n");
+    const box = view.box;
+    view = Luau.viewer(text); box.replaceWith(view.box); view.box.scrollTop = top; view.flash(before);
+    found.textContent = ""; counts(); name.remove();
+    toast(plural(e.named, "variable") + " named");
+  }
+  counts(); say(going(naming));
+  if (can) title.insertBefore(name, back.nextSibling);
+  if (going(naming)) follow().catch((x) => { if (x instanceof SignedOut) return signIn("You've been signed out."); say(null); toast(x.message, true); });
   return [title, el("div", { class: "code" }, el("div", { class: "bar" },
     el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name),
-    el("span", null, plural(e.lines, "line")), el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? person(e.account, whose(e)) : null, e.named ? el("span", null, plural(e.named, "variable") + " named by a model") : null,
+    lines, el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? person(e.account, whose(e)) : null, named,
     el("div", { class: "find" }, found, input)), view.box)];
 }
 
 // ---- server ----
 
 function server() {
-  const facts = [["Version", info.version], ["Running for", lasting(Math.max(0, Date.now() / 1000 + skew - info.started))], ["People sign in with", info.mode === "keys" ? "A key" : "A password"], ["Names from", info.model || "No model"], ["Logged", plural(all.length, "script")]];
+  const facts = [["Version", info.version], ["Running for", lasting(Math.max(0, Date.now() / 1000 + skew - info.started))], ["People sign in with", info.mode === "keys" ? "A key" : "A password"], ["Names from", info.model || (info.asked_model ? info.asked_model + ", when asked" : "No model")], ["Logged", plural(all.length, "script")]];
   const connect = el("section", { class: "card w12" }, el("header", null, el("h2", null, "Connect an executor"), el("button", { class: "button quiet small", onclick: () => copyClient("sb1_...") }, "Copy script", icon(ICON.copy))),
     el("p", null, "The script replaces ", el("code", null, "decompile"), " in the executor with this server, encrypted both ways. ", info.mode === "keys" ? "Put your key in at the top." : ["It needs an API key: ", el("a", { href: "#account" }, "make one"), " and you get the script with the key already in it."]));
   const options = [["sunberry users invite", "Let someone in from the terminal. list, remove and reset are there too"], ["--data <dir>", "Keep the accounts and the history in another folder"], ["--rename <model>", "Name leftover variables with Fae, on the server itself"], ["--ai <provider>", "Name them with a provider's model and your API key"], ["--port <port>", "Listen somewhere other than 3000"]];

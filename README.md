@@ -132,6 +132,8 @@ sunberry decompile --rename fae-2.snm --fae ./fae -i Script.luauc -o Script.lua
 
 `--min-confidence` (0.2 by default) sets how sure Fae has to be.
 
+Fae is slow without a fast CPU: on a Raspberry Pi 5, 300 lines take 7 seconds and 6,000 lines take 5 minutes. `serve --rename-when-asked` leaves scripts as they are until someone presses "Name variables" on a script's page or sends `?rename=true`, and only takes scripts up to 1,000 lines (`--rename-when-asked 300` for another limit).
+
 **From a provider:** use your own API key. This sends the script to that provider, and they bill you for it.
 
 ```bash
