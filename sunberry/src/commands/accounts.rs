@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use super::{
     ai::Own,
     options::Options,
+    picture::Picture,
     sealed::{Key, now, random, same},
 };
 
@@ -52,6 +53,8 @@ pub struct Account {
     /// kept as it is, like API keys: the server has to send it to the provider
     #[serde(default)]
     pub ai: Option<Own>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
 }
 
 /// Who names the variables that are left
@@ -206,7 +209,7 @@ impl Book {
     fn add_account(&mut self, name: &str, master: bool, password: Option<String>) -> Result<String, Error> {
         self.free(name)?;
         let id = hex(&random::<6>()?);
-        self.accounts.push(Account { id: id.clone(), name: name.into(), master, password, created: now(), options: Options::default(), names: NamesFrom::default(), ai: None });
+        self.accounts.push(Account { id: id.clone(), name: name.into(), master, password, created: now(), options: Options::default(), names: NamesFrom::default(), ai: None, picture: None });
         Ok(id)
     }
 

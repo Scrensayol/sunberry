@@ -225,6 +225,30 @@ code { white-space: nowrap; }
 .card .more { color: var(--text-2); }
 .danger { color: #ff8389; }
 
+/* profile pictures */
+.avatar { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; overflow: hidden; color: #fff; font-size: 12px; line-height: 1; }
+.avatar img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.avatar.big { width: 72px; height: 72px; font-size: 32px; font-weight: 300; }
+.person { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
+.portrait label { position: relative; display: block; cursor: pointer; border-radius: 50%; overflow: hidden; width: 72px; height: 72px; }
+.portrait .over { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / .6); font-size: 12px; opacity: 0; transition: opacity .11s var(--ease); }
+.portrait label:hover .over, .portrait input:focus-visible + .over, .portrait:focus-within .over { opacity: 1; }
+@media (hover: none) { .portrait .over { opacity: 1; inset: auto 0 0; height: 22px; font-size: 10px; } }
+.portrait input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.portrait:focus-within label { outline: 2px solid #fff; outline-offset: 2px; }
+.crop { width: min(336px, 100vw - 32px); padding: 24px; border: 0; background: var(--layer); color: var(--text); }
+.crop::backdrop { background: rgb(0 0 0 / .65); }
+.crop h2 { margin-bottom: 16px; }
+.crop .frame { position: relative; aspect-ratio: 1; overflow: hidden; background: #000; }
+.crop canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; outline: 0; }
+.crop canvas:active { cursor: grabbing; }
+/* what won't be seen */
+.crop .frame::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 200px rgb(0 0 0 / .55); pointer-events: none; }
+.crop .frame:has(canvas:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
+.crop input { width: 100%; margin: 20px 0; accent-color: #0f62fe; }
+.crop .both { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 0 -24px -24px; }
+.crop .both .button { min-height: 56px; }
+
 /* signing in */
 body.out .side, body.out .search, body.out .menu, body.out .live, body.out #me { display: none; }
 body.out main { margin-left: 0; max-width: none; padding: 0; display: grid; }

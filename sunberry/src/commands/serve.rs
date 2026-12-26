@@ -29,6 +29,7 @@ use crate::commands::{
     decompile_no_io,
     front::{self, Front, Visitor},
     options::Options as Wanted,
+    picture::{self, Picture},
     sealed::{Id, Key, Lock, Opened, Refused},
     session::Sessions,
 };
@@ -312,6 +313,9 @@ enum Ask {
     DropKey { id: String },
     Password { old: String, new: String },
     SignOut,
+    /// someone's profile picture, and a new one (or none) for whoever asks
+    Picture { id: String },
+    SetPicture { png: Option<String> },
     /// how someone wants their scripts, and who names what's left
     Options,
     SetOptions { options: Wanted },
@@ -479,9 +483,10 @@ impl Server {
                 let core = if matches!(self.core, Core::Old) { "old" } else { "next" };
                 let model = self.names(&book.settings, me).map(|n| n.0.model().to_string());
                 let people = book.accounts.iter().filter(|a| me.master || a.id == me.id).map(|a| (a.id.clone(), json!(a.name))).collect::<serde_json::Map<_, _>>();
+                let pictures = book.accounts.iter().filter(|a| me.master || a.id == me.id).filter_map(|a| Some((a.id.clone(), json!(a.picture.as_ref()?.version)))).collect::<serde_json::Map<_, _>>();
                 let server = json!({
                     "version": env!("CARGO_PKG_VERSION"), "core": core, "luau": self.luau, "lua51": self.lua51, "model": model,
-                    "kept": history.on_disk(), "mode": book.mode, "me": { "id": me.id, "name": me.name, "master": me.master }, "people": people,
+                    "kept": history.on_disk(), "mode": book.mode, "me": { "id": me.id, "name": me.name, "master": me.master }, "people": people, "pictures": pictures,
                 });
                 Ok(history.data(Some(after), only, server))
             }
@@ -505,6 +510,15 @@ impl Server {
                 let hashed = self.hashing(move |_| accounts::new_password(&new)).await?.map_err(failed)?;
                 accounts.change(|b| b.set_password(&me.id, hashed.clone())).map_err(failed)?;
                 self.sessions.renew(&session, hashed);
+                Ok(json!({}))
+            }
+            Ask::Picture { id } => {
+                let of = book.account(&id).filter(|a| me.master || a.id == me.id);
+                of.and_then(|a| a.picture.as_ref()).map(|p| json!(p.png)).ok_or_else(|| "There's no picture.".into())
+            }
+            Ask::SetPicture { png } => {
+                let picture = png.map(|p| Picture::read(&p).ok_or(format!("A picture has to be a PNG, {0} by {0}.", picture::SIDE))).transpose()?;
+                accounts.change(|b| { b.account_mut(&me.id)?.picture = picture; Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Options => Ok(self.options_of(&book.settings, me)),

@@ -61,6 +61,7 @@ async function refresh() {
   skew = data.now - Date.now() / 1000;
   for (const [id, time, name, lines, bytesIn, bytesOut, ms, outcome, named, here, account] of data.entries) all.push({ id, time, name: name || "(no name)", lines, bytesIn, bytesOut, ms, outcome, named, here, account });
   if (all.length > 20000) all = all.slice(-20000);
+  showMe();
   return fresh;
 }
 
@@ -317,7 +318,7 @@ function scripts() {
     const row = e.id > newestSeen ? "new " : "";
     return el("tr", kept ? { class: row + "open", onclick: go } : { class: row, title: "Its source isn't kept anymore" },
       el("td", { class: "name", title: e.name }, kept ? el("a", { href: "#script/" + e.id, onclick: (x) => x.stopPropagation() }, e.name) : e.name),
-      el("td", null, el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name)), many ? el("td", null, whose(e)) : null,
+      el("td", null, el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name)), many ? el("td", null, person(e.account, whose(e))) : null,
       el("td", { class: "num" }, whole.format(e.lines)), el("td", { class: "num" }, size(e.bytesIn)), el("td", { class: "num" }, took(e.ms)), el("td", { class: "num" }, when(e.time)));
   });
   newestSeen = all.length ? all[all.length - 1].id : 0;
@@ -356,7 +357,7 @@ async function scriptPage(id) {
   } });
   return [title, el("div", { class: "code" }, el("div", { class: "bar" },
     el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name),
-    el("span", null, plural(e.lines, "line")), el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? el("span", null, whose(e)) : null, e.named ? el("span", null, plural(e.named, "variable") + " named by a model") : null,
+    el("span", null, plural(e.lines, "line")), el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? person(e.account, whose(e)) : null, e.named ? el("span", null, plural(e.named, "variable") + " named by a model") : null,
     el("div", { class: "find" }, found, input)), view.box)];
 }
 
@@ -422,12 +423,12 @@ async function people() {
         fresh = keys ? { title: "The key for " + who, about: "Send it to them somewhere private. It's only shown now.", secret, client: true } : { title: who ? "An activation key for " + who : "An activation key", about: "They open " + location.origin + "/dashboard and pick “Create an account”. It's only shown now.", secret };
       }); } }, el("div", { class: "field" }, el("label", { for: "for" }, keys ? "Who is it for?" : "Who is it for? (only a note for you)"), input), el("button", { class: "button", type: "submit" }, keys ? "Make a key" : "Make an activation key", icon(ICON.add)))),
     el("section", { class: "card w12" }, el("header", null, el("h2", null, "Everyone")), plainTable(["Name", "Role", keys ? null : "API keys", "Scripts", "Since", ""].filter((h) => h !== null),
-      people.map((p) => [p.name, p.master ? el("span", { class: "tag" }, "Master") : "User", keys ? null : whole.format(p.keys), whole.format(counts[p.id] || 0), day(p.created), p.master ? "" : sure("Remove", () => ask("remove", { id: p.id }))].filter((c) => c !== null)))),
+      people.map((p) => [person(p.id, p.name), p.master ? el("span", { class: "tag" }, "Master") : "User", keys ? null : whole.format(p.keys), whole.format(counts[p.id] || 0), day(p.created), p.master ? "" : sure("Remove", () => ask("remove", { id: p.id }))].filter((c) => c !== null)))),
     keys ? null : el("section", { class: "card w12" }, el("header", null, el("h2", null, "Waiting to sign up")), plainTable(["For", "Made", ""], invites.map((i) => [i.label || "(no note)", day(i.created), sure("Cancel", () => ask("uninvite", { id: i.id }))]), "No activation keys waiting.")))];
 }
 
 async function account() {
-  const head = el("div", { class: "head" }, el("h1", null, info.me.name), info.me.master ? el("span", { class: "tag" }, "Master") : null, el("button", { class: "button quiet", onclick: async () => { try { await ask("signout"); } catch {} signIn(""); } }, "Sign out"));
+  const head = el("div", { class: "head" }, pictureOf(), el("h1", null, info.me.name), info.me.master ? el("span", { class: "tag" }, "Master") : null, info.pictures[info.me.id] ? el("button", { class: "link", onclick: () => act(() => ask("setpicture", { png: null })) }, "Remove picture") : null, el("button", { class: "button quiet", onclick: async () => { try { await ask("signout"); } catch {} signIn(""); } }, "Sign out"));
   if (info.mode === "keys") return [head, el("div", { class: "grid" }, el("section", { class: "card w12" }, el("header", null, el("h2", null, "Your key")), el("p", { class: "more" }, "The key you signed in with is also the one for your executor: ", el("a", { href: "#server" }, "connect it"), ". If it got out, ", info.me.master ? ["make a new one in the terminal with ", el("code", null, "sunberry users reset " + info.me.name)] : "ask whoever gave it to you for a new one", "."))) ];
   const list = await ask("keys"), label = el("input", { type: "text", id: "label", maxlength: 60, autocomplete: "off", placeholder: "Volt on my PC" });
   const old = el("input", { type: "password", id: "old", autocomplete: "current-password", required: true }), next = el("input", { type: "password", id: "new", autocomplete: "new-password", required: true });
@@ -553,6 +554,109 @@ async function settings() {
       now.model ? flip("share_model", "People can use the server's model", now.model) : null)))];
 }
 
+// ---- profile pictures ----
+
+const SIDE = 160, COLORS = ["#6929c4", "#1192e8", "#005d5d", "#9f1853", "#fa4d56", "#198038", "#002d9c", "#ee538b", "#b28600", "#8a3800"];
+const pictures = new Map(); // by version: asked for once
+function picture(id) {
+  const version = info.pictures[id];
+  if (!version) return null;
+  if (!pictures.has(version)) pictures.set(version, ask("picture", { id }).then((png) => "data:image/png;base64," + png, () => { pictures.delete(version); return null; }));
+  return pictures.get(version);
+}
+// their picture, or the first letter of their name until it's there (or if there's none)
+function avatar(id, name, kind) {
+  let n = 0;
+  for (const c of String(id)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  const box = el("span", { class: "avatar" + (kind ? " " + kind : ""), style: "background:" + (info.people[id] ? COLORS[n % COLORS.length] : "#525252"), "aria-hidden": "true" }, info.people[id] ? ([...name][0] || "?").toUpperCase() : "?");
+  picture(id)?.then((src) => { if (src) box.replaceChildren(el("img", { src, alt: "" })); });
+  return box;
+}
+const person = (id, name) => el("span", { class: "person" }, avatar(id, name), name);
+const nobody = [...$("me").childNodes];
+let shown = "";
+function showMe() {
+  const now = info ? info.me.id + (info.pictures[info.me.id] || "") : "";
+  if (now === shown) return;
+  shown = now;
+  $("me").replaceChildren(...(info && info.pictures[info.me.id] ? [avatar(info.me.id, info.me.name)] : nobody));
+}
+// Asks which part of the image to use, and gives that back small. (Drawing it again also drops what a
+// photo says about where it was taken)
+async function crop(file) {
+  let image;
+  try { image = await createImageBitmap(file); } catch { throw new Error("Your browser can't open that picture."); }
+  const VIEW = 288, MOST = 8, sharp = Math.min(3, devicePixelRatio || 1);
+  const view = el("canvas", { width: VIEW * sharp, height: VIEW * sharp, tabindex: 0, role: "img", "aria-label": "Your picture. Arrow keys move it, plus and minus zoom" });
+  const zoom = el("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Zoom" });
+  // where the middle of the view is on the image, and how many times bigger than just filling the view
+  const least = VIEW / Math.min(image.width, image.height);
+  let x = image.width / 2, y = image.height / 2, times = 1, waiting = false;
+  const paint = (canvas, side) => {
+    const draw = canvas.getContext("2d"), scale = least * times * side / VIEW;
+    draw.imageSmoothingQuality = "high";
+    draw.clearRect(0, 0, side, side);
+    draw.drawImage(image, side / 2 - x * scale, side / 2 - y * scale, image.width * scale, image.height * scale);
+  };
+  const show = () => {
+    // (never past the image's edge)
+    const half = VIEW / (least * times) / 2;
+    x = Math.min(Math.max(x, half), image.width - half); y = Math.min(Math.max(y, half), image.height - half);
+    zoom.value = Math.log(times) / Math.log(MOST);
+    if (!waiting) { waiting = true; requestAnimationFrame(() => { waiting = false; paint(view, VIEW * sharp); }); }
+  };
+  const pan = (dx, dy) => { x -= dx / (least * times); y -= dy / (least * times); show(); };
+  // what's at this spot of the view stays there
+  const scaleTo = (next, atX = 0, atY = 0) => {
+    const was = least * times;
+    times = Math.min(Math.max(next, 1), MOST);
+    x += atX / was - atX / (least * times); y += atY / was - atY / (least * times);
+    show();
+  };
+  const spot = (e) => { const r = view.getBoundingClientRect(); return [(e.clientX - r.left - r.width / 2) * VIEW / r.width, (e.clientY - r.top - r.height / 2) * VIEW / r.height]; };
+  const fingers = new Map();
+  const middle = () => { const p = [...fingers.values()].slice(0, 2); return { at: [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2], apart: Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]) || 1 }; };
+  view.addEventListener("pointerdown", (e) => { if (e.button) return; view.setPointerCapture(e.pointerId); fingers.set(e.pointerId, spot(e)); });
+  view.addEventListener("pointermove", (e) => {
+    const from = fingers.get(e.pointerId);
+    if (!from) return;
+    const to = spot(e), pinch = fingers.size > 1 ? middle() : null;
+    fingers.set(e.pointerId, to);
+    if (!pinch) return pan(to[0] - from[0], to[1] - from[1]);
+    const now = middle();
+    pan(now.at[0] - pinch.at[0], now.at[1] - pinch.at[1]);
+    scaleTo(times * now.apart / pinch.apart, ...now.at);
+  });
+  for (const end of ["pointerup", "pointercancel"]) view.addEventListener(end, (e) => fingers.delete(e.pointerId));
+  view.addEventListener("wheel", (e) => { e.preventDefault(); scaleTo(times * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), ...spot(e)); }, { passive: false });
+  view.addEventListener("keydown", (e) => {
+    const by = { ArrowLeft: [8, 0], ArrowRight: [-8, 0], ArrowUp: [0, 8], ArrowDown: [0, -8] }[e.key];
+    if (by) pan(...by); else if (e.key === "+" || e.key === "=") scaleTo(times * 1.1); else if (e.key === "-") scaleTo(times / 1.1); else return;
+    e.preventDefault();
+  });
+  zoom.addEventListener("input", () => scaleTo(MOST ** zoom.value));
+  return new Promise((done) => {
+    const window_ = el("dialog", { class: "crop", "aria-label": "Your picture" }, el("h2", null, "Your picture"),
+      el("div", { class: "frame" }, view), zoom,
+      el("div", { class: "both" }, el("button", { class: "button quiet", onclick: () => window_.close() }, "Cancel"), el("button", { class: "button", onclick: () => {
+        const small = el("canvas", { width: SIDE, height: SIDE });
+        paint(small, SIDE);
+        done(small.toDataURL("image/png").split(",")[1]); window_.close();
+      } }, "Use it")));
+    window_.addEventListener("close", () => { done(null); image.close(); window_.remove(); });
+    document.body.append(window_); window_.showModal(); show(); view.focus({ focusVisible: false });
+  });
+}
+function pictureOf() {
+  const file = el("input", { type: "file", accept: "image/*", id: "picture", onchange: async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    try { const png = await crop(f); if (png) act(() => ask("setpicture", { png })); } catch (e) { toast(e.message, true); }
+  } });
+  return el("div", { class: "portrait" }, el("label", { for: "picture", title: "Change your picture" }, avatar(info.me.id, info.me.name, "big"), el("span", { class: "over" }, "Change")), file);
+}
+
 // ---- signing in ----
 
 // Cloudflare's captcha, which the server only asks for when it's reached through their tunnel
@@ -581,8 +685,8 @@ function captchaBox(site, answered) {
 
 async function signIn(why, joining) {
   clearTimeout(timer); drawing++;
-  store.clear();
-  key = null; info = null; all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
+  store.clear(); pictures.clear(); document.querySelector("dialog.crop")?.close();
+  key = null; info = null; showMe(); all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
   document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
   let mode, site;
   try { ({ mode, captcha: site } = await hello()); }

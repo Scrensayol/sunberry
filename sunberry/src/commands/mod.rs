@@ -19,6 +19,7 @@ mod decompile;
 mod front;
 pub use decompile::*;
 mod options;
+mod picture;
 mod rename;
 pub use rename::Renamer;
 mod sealed;
