@@ -11,7 +11,7 @@ local function find(t, x)
 	end
 	return found
 end
-print(find({1, 5, 3, 5}, 5), find({1, 2}, 9), (find({}, 1)))
+print(find({1, 5, 3, 5}, 5), find({1, 2}, 9), find({}, 1))
 local function first_even(n)
 	local r
 	for i2 = 1, n do
@@ -40,7 +40,7 @@ end
 local v1 = print
 local v3 = f(true, {1, 3, 4})
 local v4 = f(true, {1})
-v1(v3, v4, (f()))
+v1(v3, v4, f())
 local out = {}
 local v5 = {9}
 for i3 = 1, 4 do
@@ -129,8 +129,7 @@ local function g2(list2)
 		if v8 == 1 then
 			print("one")
 			return
-		end
-		if v8 == 2 then
+		elseif v8 == 2 then
 			print("two")
 			return
 		end

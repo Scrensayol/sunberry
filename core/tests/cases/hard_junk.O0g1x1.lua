@@ -6,8 +6,7 @@ end
 local function clamp(p4, p5, p6)
 	if p4 < p5 then
 		return p5
-	end
-	if p6 < p4 then
+	elseif p6 < p4 then
 		return p6
 	end
 	return p4
@@ -31,7 +30,7 @@ guard("yes")
 local function scaled(p12)
 	return clamp(p12 * 2, 1, 9)
 end
-if true and clamp(v9, 0, 5) == 5 and scaled(3) > 4 then
+if clamp(v9, 0, 5) == 5 and scaled(3) > 4 then
 	print("both")
 end
 while not (v7 > 0) do

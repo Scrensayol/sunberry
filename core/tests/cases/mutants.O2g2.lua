@@ -17,7 +17,7 @@ local function hasKeys(folder)
 		or (if Z then Z:IsA("FloatCurve") and #Z:GetKeys() > 0 else false)
 end
 X = curve({1})
-print(hasKeys({X = 1, Y = 2, Z = 3}), (hasKeys({})))
+print(hasKeys({X = 1, Y = 2, Z = 3}), hasKeys({}))
 X = nil
 local function find(list, flag)
 	for _ = 1, 1 do

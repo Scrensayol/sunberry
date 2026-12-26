@@ -86,7 +86,7 @@ local function findKey(t, want)
 	end
 	return "none"
 end
-print(findKey({"x", "y", "z"}, "y"), (findKey({"x"}, "q")))
+print(findKey({"x", "y", "z"}, "y"), findKey({"x"}, "q"))
 local function conv(list)
 	local out = {}
 	for _, v5 in list do

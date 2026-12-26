@@ -16,9 +16,9 @@ local v6 = v4
 local v7 = function()
 	return v6
 end
-add(1)
-add(2)
-add(3)
+for i = 1, 3 do
+	add(i)
+end
 local v8 = {}
 for v in string.gmatch("one two three", "%a+") do
 	if #v > 3 then

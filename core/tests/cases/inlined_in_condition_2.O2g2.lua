@@ -22,7 +22,7 @@ end
 local function f1(x2, y2)
 	if y2 <= f0(y2 - y2, -3 + y2) then
 		g += y2 % 5
-		local v1, v2 = two((f0(nil, (f0(nil, (f0(f0(nil, x2), y2)))))))
+		local v1, v2 = two(f0(nil, f0(nil, f0(f0(nil, x2), y2))))
 		y2 = v1
 		y2 = v2
 	else
@@ -51,16 +51,16 @@ local function f2(x3, y3)
 			g += x3 % 5
 		end
 	elseif x3 % 2 == 0 then
-		local v3, v4 = two((f1(f1(f1(y3, 4), (f1(y3, y3))), T.n)))
+		local v3, v4 = two(f1(f1(f1(y3, 4), f1(y3, y3)), T.n))
 		y3 = v3
 		x3 = v4
 	elseif f0(nil, x3) == #T.list or y3 == f0(nil, y3) then
 		x3 = 0
-		local l2018 = f0(y3 - x3, (f1(20, y3)))
+		local l2018 = f0(y3 - x3, f1(20, y3))
 	elseif y3 % 2 == 0 then
-		local v5 = f1(if y3 < -3 then 2 else 4, (f1(x3, 1)))
+		local v5 = f1(if y3 < -3 then 2 else 4, f1(x3, 1))
 		local v6 = y3 == 6 and y3 or y3
-		return (f0(nil, (f0(nil, x3))))
+		return f0(nil, f0(nil, x3))
 	end
 	y3 = 995
 	g += 2
@@ -76,27 +76,27 @@ local function f3(x5, y4)
 	local v11, v12 = two(v8 + v9(v10, 0))
 	y4 = v11
 	y4 = v12
-	return (f1(f0(nil, x5), x5 * x5))
+	return f1(f0(nil, x5), x5 * x5)
 end
 local log = {}
 local function f4(x6, y5)
 	for i860, _ in T.list do
-		log[#log + 1] = f0(f3(y5, (f1(3, y5))), T.n)
+		log[#log + 1] = f0(f3(y5, f1(3, y5)), T.n)
 		T.n = (T.n + x6) % 11
 		x6 = (y5 + i860) % 97
 	end
 	for i465, _ in T.list do
 		for i284 = 3, 1, -1 do
 			if math.max(-1, if y5 == x6 then 3 else x6) ~= f0(nil, x6) then
-				if (if y5 < 1 then (if x6 < y5 then x6 else y5) else f2(4, y5)) == f1(x6, (f2(y5, x6))) then
-					return (f1(f1(f0(nil, x6), 3), (if x6 == x6 then -2 else y5) - (x6 - x6)))
+				if (if y5 < 1 then (if x6 < y5 then x6 else y5) else f2(4, y5)) == f1(x6, f2(y5, x6)) then
+					return f1(f1(f0(nil, x6), 3), (if x6 == x6 then -2 else y5) - (x6 - x6))
 				end
-				y5 = f3(x6, (math.max(y5 % 2 == 0 and x6 or 0, y5))) % 997
+				y5 = f3(x6, math.max(y5 % 2 == 0 and x6 or 0, y5)) % 997
 			end
 			x6 = y5 % 997
 			x6 = (x6 + i284) % 97
 		end
-		local v13, v14 = two(if (if y5 == y5 then 6 else x6) < y5 + y5 then y5 or x6 else f1(y5 + x6, (f3(-1, y5))))
+		local v13, v14 = two(if (if y5 == y5 then 6 else x6) < y5 + y5 then y5 or x6 else f1(y5 + x6, f3(-1, y5)))
 		x6 = v13
 		y5 = v14
 		y5 = (y5 + i465) % 97
@@ -118,8 +118,8 @@ d = 4
 local v15, v16 = two(c)
 d = v15
 c = v16
-print(f3(f3(c, b), d), (f5(b, (f1(d, c)))))
-b = f5(f3(5, (f4(5, 0))), 4 + (a2 + d)) % 997
+print(f3(f3(c, b), d), f5(b, f1(d, c)))
+b = f5(f3(5, f4(5, 0)), 4 + (a2 + d)) % 997
 g += a2 % 5
 print(if c < 7 then d else T:m(d), d)
 for i790, _ in T.list do

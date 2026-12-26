@@ -13,16 +13,10 @@ print((1 / 0), (-1 / 0), true, -0)
 print(3, -4, -2, 0.5)
 print(16, 1000, 0.0015, 123456789012)
 local acc = 1
-acc *= 1
-acc += 0.5
-acc *= 2
-acc += 0.5
-acc *= 3
-acc += 0.5
-acc *= 4
-acc += 0.5
-acc *= 5
-acc += 0.5
+for i = 1, 5 do
+	acc *= i
+	acc += 0.5
+end
 print(acc)
 local message = `{3} cubed is {27}, {4} letters`
 print(message)

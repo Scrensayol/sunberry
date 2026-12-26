@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
+    ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
     bytecode::{Chunk, Op},
 };
 
@@ -340,7 +340,7 @@ fn constant_tables(raw: &[Raw], site: &[Option<usize>], origin: &[Vec<Option<(us
                         values.iter().for_each(|v| self.expr(v));
                     }
                     Stmt::Call(e) => self.expr(e),
-                    Stmt::Return(values) => values.iter().for_each(|v| self.expr(v)),
+                    Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| self.expr(v)),
                     Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => self.expr(cond),
                     Stmt::NumericFor { from, to, step, .. } => {
                         self.expr(from);
@@ -415,7 +415,7 @@ fn called(stmt: &Stmt, out: &mut Vec<Expr>) {
         }
     }
     match stmt {
-        Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, out)),
+        Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, out)),
         Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, out)),
         Stmt::Call(e) => expr(e, out),
         Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, out),
@@ -473,7 +473,7 @@ fn visit_closures(body: &[Stmt], f: &mut dyn FnMut(&Closure, Option<u32>)) {
                 f(c, Some(locals[0]));
             }
             Stmt::LocalFunction { local, closure } => f(closure, Some(*local)),
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, f)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, f)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, f)),
             Stmt::Call(e) => expr(e, f),
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, f),
@@ -511,7 +511,7 @@ fn in_scope_at(body: &[Stmt], local: u32, proto: usize, mut visible: bool) -> bo
     }
     for stmt in body {
         let own: Vec<&Expr> = match stmt {
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().collect(),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().collect(),
             Stmt::LocalFunction { closure, .. } => {
                 if closure.proto == proto && !visible {
                     return false;
@@ -735,7 +735,7 @@ pub fn unify(ctx: &Ctx, callee: usize, caller: usize, upvalues: Upvalues, sub: &
 fn normalize(body: &[Stmt]) -> Vec<Stmt> {
     let mut out = Vec::new();
     for (i, stmt) in body.iter().enumerate() {
-        let Stmt::If { cond, then_body, else_body } = stmt else {
+        let Stmt::If { cond, then_body, else_body, .. } = stmt else {
             out.push(stmt.clone());
             continue;
         };
@@ -765,14 +765,14 @@ fn sink(mut body: Vec<Stmt>) -> Vec<Stmt> {
     let n = body.len();
     if n >= 2 && matches!(body[n - 1], Stmt::Return(_)) && matches!(body[n - 2], Stmt::If { .. }) {
         let ret = body.pop().unwrap();
-        let Some(Stmt::If { cond, then_body, else_body }) = body.pop() else { unreachable!() };
+        let Some(Stmt::If { cond, then_body, else_body, .. }) = body.pop() else { unreachable!() };
         let with = |mut b: Vec<Stmt>| {
             if !ends_in_return(&b) {
                 b.push(ret.clone());
             }
             sink(b)
         };
-        body.push(Stmt::If { cond, then_body: with(then_body), else_body: with(else_body) });
+        body.push(Stmt::If { cond, then_body: with(then_body), else_body: with(else_body), after: After::Unknown });
     } else if let Some(Stmt::If { then_body, else_body, .. }) = body.last_mut() {
         *then_body = sink(std::mem::take(then_body));
         *else_body = sink(std::mem::take(else_body));
@@ -782,9 +782,9 @@ fn sink(mut body: Vec<Stmt>) -> Vec<Stmt> {
 
 fn if_stmt(cond: Expr, t: Vec<Stmt>, e: Vec<Stmt>) -> Stmt {
     if t.is_empty() && !e.is_empty() {
-        Stmt::If { cond: Expr::Unary(UnOp::Not, Box::new(cond)), then_body: e, else_body: t }
+        Stmt::If { cond: Expr::Unary(UnOp::Not, Box::new(cond)), then_body: e, else_body: t, after: After::Unknown }
     } else {
-        Stmt::If { cond, then_body: t, else_body: e }
+        Stmt::If { cond, then_body: t, else_body: e, after: After::Unknown }
     }
 }
 
@@ -809,7 +809,7 @@ fn value_of(stmt: &Stmt) -> Option<Expr> {
             _ => None,
         }
     }
-    let Stmt::If { cond, then_body, else_body } = stmt else { return None };
+    let Stmt::If { cond, then_body, else_body, .. } = stmt else { return None };
     Some(choose(cond, branch(then_body)?, branch(else_body)?))
 }
 
@@ -909,7 +909,7 @@ struct Matcher<'a> {
 
 fn flipped(s: &Stmt) -> Stmt {
     match s {
-        Stmt::If { cond, then_body, else_body } => if_stmt(cond.clone(), then_body.clone(), else_body.clone()),
+        Stmt::If { cond, then_body, else_body, .. } => if_stmt(cond.clone(), then_body.clone(), else_body.clone()),
         s => s.clone(),
     }
 }
@@ -1177,7 +1177,7 @@ impl Matcher<'_> {
         // ... end` is gone from the copy. A parameter only such tests read was nil (false
         // where it's typed boolean) or, if the branch for a truthy one is what's left, true.
         let Some(k) = (0..a.len()).find(|&k| matches!(&a[k], Stmt::If { cond, .. } if self.foldable(cond))) else { return false };
-        let Stmt::If { cond, then_body, else_body } = &a[k] else { unreachable!() };
+        let Stmt::If { cond, then_body, else_body, .. } = &a[k] else { unreachable!() };
         for truthy_guess in [false, true] {
             let saved = (self.binds.clone(), self.map.clone(), self.taken.clone());
             let mut uses = Vec::new();
@@ -1249,7 +1249,7 @@ impl Matcher<'_> {
             (Stmt::Return(a), Stmt::Return(b)) if self.returns => self.result_list(a, b),
             (Stmt::Return(a), Stmt::Return(b)) => self.list(a, b),
             (Stmt::If { .. }, s @ Stmt::If { .. }) => {
-                let (Stmt::If { cond: c, then_body: t, else_body: e }, Stmt::If { cond: d, then_body: u, else_body: f }) = (p, &flipped(s)) else {
+                let (Stmt::If { cond: c, then_body: t, else_body: e, .. }, Stmt::If { cond: d, then_body: u, else_body: f, .. }) = (p, &flipped(s)) else {
                     unreachable!()
                 };
                 // either way round: `if c then A else B` is `if not c then B else A`
@@ -1370,7 +1370,7 @@ pub fn add_captures(chunk: &Chunk, ctx: &Ctx, functions: &mut [Function], extra:
     ok
 }
 
-fn visit_closures_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Closure)) {
+pub(crate) fn visit_closures_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Closure)) {
     fn expr(e: &mut Expr, f: &mut dyn FnMut(&mut Closure)) {
         match e {
             Expr::Closure(c) => f(c),
@@ -1405,7 +1405,7 @@ fn visit_closures_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Closure)) {
     for stmt in body {
         match stmt {
             Stmt::LocalFunction { closure, .. } => f(closure),
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter_mut().for_each(|v| expr(v, f)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| expr(v, f)),
             Stmt::Assign { targets, values } => targets.iter_mut().chain(values.iter_mut()).for_each(|v| expr(v, f)),
             Stmt::Call(e) => expr(e, f),
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, f),

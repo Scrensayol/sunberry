@@ -53,7 +53,7 @@ local function classify(s)
 	end
 	return "other"
 end
-print(classify("21"), classify("hello world"), classify("!?"), (classify("  ")))
+print(classify("21"), classify("hello world"), classify("!?"), classify("  "))
 local function lookup(t2, k)
 	local v2 = t2[k]
 	if v2 then
@@ -62,7 +62,7 @@ local function lookup(t2, k)
 	return "missing"
 end
 local map = {a = "x", b = "y"}
-print(lookup(map, "a"), (lookup(map, "z")))
+print(lookup(map, "a"), lookup(map, "z"))
 local limit = 3
 local count = 0
 while true do

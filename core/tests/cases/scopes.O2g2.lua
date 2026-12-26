@@ -47,4 +47,4 @@ local function g(t)
 	until v == nil or v < 0
 	return n
 end
-print(g({1, 2, -1, 5}), (g({})))
+print(g({1, 2, -1, 5}), g({}))

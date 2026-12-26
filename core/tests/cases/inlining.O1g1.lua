@@ -6,8 +6,7 @@ end
 local function clamp(p4, p5, p6)
 	if p4 < p5 then
 		return p5
-	end
-	if p6 < p4 then
+	elseif p6 < p4 then
 		return p6
 	end
 	return p4

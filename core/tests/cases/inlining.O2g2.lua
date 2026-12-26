@@ -6,8 +6,7 @@ end
 local function clamp(x, lo, hi)
 	if x < lo then
 		return lo
-	end
-	if hi < x then
+	elseif hi < x then
 		return hi
 	end
 	return x
@@ -27,12 +26,12 @@ local short = tap("p", false) and tap("q", 1) or tap("z", 2)
 local tbl = {}
 tbl[tap("ck", "count")] = (tbl.count or 0) + tap("cv", 1)
 for i = -2, 12, 5 do
-	print(i, (clamp(i, 0, 10)))
+	print(i, clamp(i, 0, 10))
 	bump(i)
 end
 table.insert(log, "guarded " .. tostring("yes"))
 local function scaled(n)
-	return (clamp(n * 2, 1, 9))
+	return clamp(n * 2, 1, 9)
 end
 if clamp(sum, 0, 5) == 5 and 6 > 4 then
 	print("both")

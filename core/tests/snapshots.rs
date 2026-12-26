@@ -17,7 +17,17 @@ fn decompile_with_threads(bytecode: &[u8], threads: usize) -> String {
 
 #[test]
 fn snapshots() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
+    compare("tests/cases");
+}
+
+// Luau's classes, still behind a flag there: apart because Rosetta's Luau doesn't read their source
+#[test]
+fn classes() {
+    compare("tests/classes");
+}
+
+fn compare(dir: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let update = std::env::var_os("UPDATE_SNAPSHOTS").is_some();
 
     let mut cases = fs::read_dir(&dir)

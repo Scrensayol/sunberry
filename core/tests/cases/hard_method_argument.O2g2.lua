@@ -17,7 +17,7 @@ local function f0(x2, y)
 	return x2
 end
 local function f4(x3, _)
-	return T:m((math.abs(x3)))
+	return T:m(math.abs(x3))
 end
 local a2 = 1
 local b = 2

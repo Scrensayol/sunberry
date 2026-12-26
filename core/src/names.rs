@@ -660,7 +660,7 @@ fn visit(body: &[Stmt], f: &mut impl FnMut(&Expr)) {
     }
     for stmt in body {
         match stmt {
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, f)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, f)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, f)),
             Stmt::Call(e) => expr(e, f),
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, f),
@@ -780,7 +780,7 @@ fn event_handlers(body: &[Stmt], functions: &mut HashMap<u32, usize>, params: &m
             Stmt::LocalFunction { local, closure } => {
                 functions.insert(*local, closure.proto);
             }
-            Stmt::Return(values) => values.iter().for_each(|v| expr(v, functions, params)),
+            Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, functions, params)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, functions, params)),
             Stmt::Call(e) => expr(e, functions, params),
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, functions, params),

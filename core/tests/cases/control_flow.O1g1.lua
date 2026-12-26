@@ -1,11 +1,9 @@
 local function classify(p1)
 	if p1 < 0 then
 		return "negative"
-	end
-	if p1 == 0 then
+	elseif p1 == 0 then
 		return "zero"
-	end
-	if p1 % 2 == 0 then
+	elseif p1 % 2 == 0 then
 		return "even"
 	end
 	return "odd"

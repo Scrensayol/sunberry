@@ -36,7 +36,7 @@ local function pick()
 		end
 		return v4.plain
 	end
-	return (v9())
+	return v9()
 end
 print(pick())
 v1.edge = true

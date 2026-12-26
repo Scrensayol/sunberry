@@ -89,7 +89,7 @@ pub(crate) fn live_after(ns: &[N]) -> Vec<Regs> {
     out
 }
 
-fn writes(n: &N) -> Regs {
+pub(crate) fn writes(n: &N) -> Regs {
     liveness::writes(&Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0))
 }
 
@@ -124,7 +124,7 @@ pub(crate) fn ways_into(ns: &[N]) -> Vec<usize> {
 }
 
 // Puts jumps in after these instructions, to where each says
-fn insert_jumps(ns: &mut Vec<N>, mut jumps: Vec<(usize, usize)>) {
+pub(crate) fn insert_jumps(ns: &mut Vec<N>, mut jumps: Vec<(usize, usize)>) {
     if jumps.is_empty() {
         return;
     }

@@ -29,7 +29,7 @@ end
 local function show(n2, unit2, flag)
 	local a = days(n2, unit2)
 	local b = mode(flag)
-	print(a, b, changed(flag), (passed(flag)))
+	print(a, b, changed(flag), passed(flag))
 end
 local a2 = days(2, "week")
 local b2 = MODE.closed

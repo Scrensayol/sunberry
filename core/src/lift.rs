@@ -12,11 +12,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     Error,
-    ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
-    bytecode::{Chunk, Constant, Insn, Op, Proto},
+    ast::{After, BinOp, Capture, ClassShape, Closure, Expr, Field, Function, Member, Place, Put, Stmt, UnOp},
+    bytecode::{Chunk, Constant, Insn, Op, Proto, TypeInfo},
+    class,
     inline::{self, Bind, Ctx, Sub, Upvalues},
     liveness::{self, Regs},
     print::is_identifier,
+    types, unroll,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +53,7 @@ struct Pending {
     reg: u8,
     span: Span,
     value: Value,
+    put: Put,
 }
 
 enum Operand {
@@ -78,6 +81,10 @@ struct Lifter<'a> {
     emitted_id: u64,
     body: Vec<Stmt>,
     names: Vec<Option<Vec<u8>>>,
+    regs: Vec<(u8, Put)>,
+    // the compiler's type info, and what it says about each local
+    info: TypeInfo,
+    types: Vec<u8>,
     // a local a closure captured by value is never assigned again in the source, so a later
     // write to its register is a new local
     by_value: Vec<bool>,
@@ -137,6 +144,8 @@ struct Lifter<'a> {
     bounded: bool,
     // the last test that turned out to be an `if` assigning a variable (see value_region)
     assigned_at: usize,
+    // the pcs of loops Luau unrolled
+    unrolled: Vec<(usize, usize)>,
     // every jump's target and index, by target
     jumps: Vec<(usize, usize)>,
     // the debug info's locals: where each register's start and end, and the starts and ends by pc
@@ -259,6 +268,10 @@ struct CondNode {
     f: Succ,
 }
 
+fn is_jump(op: Op) -> bool {
+    matches!(op, Op::JUMP | Op::JUMPX)
+}
+
 fn is_test(op: Op) -> bool {
     use Op::*;
     matches!(
@@ -278,7 +291,8 @@ fn is_expression(insn: &Insn) -> bool {
         | GETUDATAKS | NEWCLOSURE | DUPCLOSURE | CAPTURE | NAMECALL | NAMECALLUDATA | ADD | SUB | MUL | DIV | MOD | POW
         | IDIV | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK | SUBRK | DIVRK | AND | OR | ANDK | ORK | CONCAT | NOT
         | MINUS | LENGTH | NEWTABLE | DUPTABLE | SETLIST | SETTABLE | SETTABLEKS | SETTABLEN | SETUDATAKS | GETVARARGS
-        | FASTCALL | FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 | FASTPCALL | NOP | COVERAGE => true,
+        | FASTCALL | FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 | FASTPCALL | NOP | COVERAGE | CONSTRUCT | FINCONSTRUCT
+        | GETPRIVATEFIELD | SETPRIVATEFIELD => true,
         _ => false,
     }
 }
@@ -394,6 +408,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         emitted_id: 0,
         body: Vec::new(),
         names: Vec::new(),
+        regs: Vec::new(),
+        info: proto.types(chunk.types_version),
+        types: Vec::new(),
         by_value: Vec::new(),
         by_ref: Vec::new(),
         ever_by_ref: Vec::new(),
@@ -431,6 +448,8 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         rescue,
         bounded,
         assigned_at: usize::MAX,
+        // (without line info it could as well be what it says)
+        unrolled: if proto.lines.is_some() { unroll::runs(chunk, proto_id, chunk.ranges.get_or_init(|| unroll::ranges(chunk))).iter().map(|r| (r.from, r.to)).collect() } else { Vec::new() },
         jumps: Vec::new(),
         locals_of,
         starts_at,
@@ -506,7 +525,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     if most_locals(&body, proto.num_params as usize) > 200 {
         return Err(too_many);
     }
-    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, param_types: proto.param_types(chunk.types_version, &chunk.userdata_types) }, raw, extra: lifter.extra })
+    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues }, raw, extra: lifter.extra })
 }
 
 // From O1 up, Luau folds a local that is never assigned and starts as a constant into every
@@ -599,9 +618,9 @@ fn foldable_with(expr: &Expr, constant: &[bool]) -> bool {
 }
 
 // every expression a statement holds directly (not inside nested statements)
-fn stmt_exprs(stmt: &Stmt, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn stmt_exprs(stmt: &Stmt, f: &mut dyn FnMut(&Expr)) {
     match stmt {
-        Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(&mut *f),
+        Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(&mut *f),
         Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(&mut *f),
         Stmt::Call(e) => f(e),
         Stmt::LocalFunction { closure, .. } => f(&Expr::Closure(Box::new(closure.clone()))),
@@ -740,7 +759,7 @@ fn limit_locals(body: Vec<Stmt>, outer: usize, after: &[u32]) -> Vec<Stmt> {
 
 // the most locals in scope at once in `body`, counting a for loop's own registers the way
 // limit_locals does
-fn most_locals(body: &[Stmt], outer: usize) -> usize {
+pub(crate) fn most_locals(body: &[Stmt], outer: usize) -> usize {
     let mut running = outer;
     let mut most = outer;
     for stmt in body {
@@ -822,14 +841,14 @@ fn scope_runs(body: Vec<Stmt>, after: &[u32]) -> Vec<Stmt> {
 fn declares(stmt: &Stmt) -> Vec<u32> {
     match stmt {
         Stmt::Local { locals, .. } => locals.clone(),
-        Stmt::LocalFunction { local, .. } => vec![*local],
+        Stmt::LocalFunction { local, .. } | Stmt::Class { local, .. } => vec![*local],
         _ => Vec::new(),
     }
 }
 
-fn stmt_refs(stmt: &Stmt, out: &mut Vec<u32>) {
+pub(crate) fn stmt_refs(stmt: &Stmt, out: &mut Vec<u32>) {
     match stmt {
-        Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr_refs(v, out)),
+        Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr_refs(v, out)),
         Stmt::LocalFunction { local, closure } => {
             out.push(*local);
             closure_refs(closure, out);
@@ -855,7 +874,7 @@ fn closure_refs(closure: &Closure, out: &mut Vec<u32>) {
     }
 }
 
-fn expr_refs(e: &Expr, out: &mut Vec<u32>) {
+pub(crate) fn expr_refs(e: &Expr, out: &mut Vec<u32>) {
     match e {
         Expr::Local(l) => out.push(*l),
         Expr::Closure(c) => closure_refs(c, out),
@@ -900,7 +919,7 @@ fn calls_nothing(expr: &Expr) -> bool {
     )
 }
 
-fn foldable(expr: &Expr) -> bool {
+pub(crate) fn foldable(expr: &Expr) -> bool {
     match expr {
         Expr::Nil | Expr::Bool(_) | Expr::Number(_) | Expr::String(_) | Expr::Vector(_) | Expr::Global(_) => true,
         Expr::Unary(_, e) => foldable(e),
@@ -925,6 +944,14 @@ impl Lifter<'_> {
             .max_by_key(|l| l.start_pc)
             .map(|l| l.name.clone());
         self.names.push(name);
+        self.regs.push((reg, Put::Computed));
+        // (the stretch starts where the register is set aside, before the value is worked out)
+        let tag = match self.info.params.get(self.types.len()) {
+            Some(&t) if pc == 0 && reg as usize == self.types.len() => t,
+            _ if self.chunk.retry => types::ANY,
+            _ => self.info.locals.iter().filter(|&&(_, r, start, end)| r == reg && start <= pc && pc < end).max_by_key(|l| l.2).map_or(types::ANY, |l| l.0),
+        };
+        self.types.push(tag);
         self.by_value.push(false);
         self.by_ref.push(false);
         self.ever_by_ref.push(false);
@@ -1109,7 +1136,12 @@ impl Lifter<'_> {
         if let Value::Method(..) = value {
             self.slots[reg as usize + 1] = Slot::Pending(id);
         }
-        self.pending.push(Pending { id, reg, span, value });
+        let put = match self.insns.get(self.at).map(|i| i.op) {
+            Some(Op::CALL | Op::CALLFB) => Put::Called,
+            Some(Op::MOVE) => Put::Copied,
+            _ => Put::Computed,
+        };
+        self.pending.push(Pending { id, reg, span, value, put });
         Ok(())
     }
 
@@ -1200,6 +1232,7 @@ impl Lifter<'_> {
                 .map(|i| {
                     let reg = pending.reg + i;
                     let local = self.new_local(reg, self.pc);
+                    self.regs[local as usize].1 = pending.put;
                     self.slots[reg as usize] = Slot::Local(local);
                     local
                 })
@@ -1488,9 +1521,38 @@ impl Lifter<'_> {
         }
     }
 
+    // whether what's stored here was stored by a loop that started after the table was made
+    fn looped_store(&self, table_reg: u8) -> bool {
+        let Some(&(from, _)) = self.unrolled.iter().find(|&&(from, to)| from <= self.pc && self.pc < to) else { return false };
+        self.filled_by(table_reg, from)
+    }
+
+    // whether the table in `reg` was made on its own before a loop at pc `from`, which then fills
+    // it: the entries of a constructor can look the same, several to a line
+    fn filled_by(&self, reg: u8, from: usize) -> bool {
+        let Some(&(_, to)) = self.unrolled.iter().find(|r| r.0 == from) else { return false };
+        let Some(lines) = &self.proto.lines else { return false };
+        let stores = |i: &Insn| matches!(i.op, Op::SETTABLE | Op::SETTABLEN | Op::SETTABLEKS) && i.b == reg;
+        let (Ok(start) | Err(start)) = self.insns.binary_search_by_key(&from, |i| i.pc);
+        let (Ok(end) | Err(end)) = self.insns.binary_search_by_key(&to, |i| i.pc);
+        let Some(made) = self.insns[..start].iter().rposition(|i| matches!(i.op, Op::NEWTABLE | Op::DUPTABLE | Op::CONSTRUCT) && i.a == reg) else { return false };
+        // (a constructor asks for the room its own entries take)
+        if self.insns[made].op == Op::NEWTABLE && self.insns[made].b != 0 {
+            return false;
+        }
+        let line = |k: usize| lines.get(self.insns[k].pc);
+        let after = self.insns[end..].iter().find(|i| !matches!(i.op, Op::LOADN | Op::LOADK | Op::LOADKX | Op::LOADB | Op::LOADNIL));
+        self.insns[start..end].iter().any(stores)
+            && !self.insns[made..start].iter().any(stores)
+            && !after.is_some_and(stores)
+            && (start..end).all(|k| line(k) != line(made))
+    }
+
     // a store to a table under construction becomes one of its fields
     fn store(&mut self, table_reg: u8, key: Option<u8>, key_const: Option<Expr>, value_reg: u8) -> Result<(), Error> {
-        if let Slot::Pending(table_id) = self.slots[table_reg as usize] {
+        if let Slot::Pending(table_id) = self.slots[table_reg as usize]
+            && !self.looped_store(table_reg)
+        {
             let operands = key.into_iter().chain([value_reg]).collect::<Vec<_>>();
             // a field value computed before the table was made (`local goal = ...` folded into
             // its one reader) was a local in the source: it becomes one again, with everything
@@ -1723,6 +1785,61 @@ impl Lifter<'_> {
                 let key = self.proto.string(if i.op == SETUDATAKS { i.aux & 0xffff } else { i.aux }).ok_or_else(|| self.unsupported("key is not a string"))?.to_vec();
                 self.store(b, None, Some(Expr::String(key)), a)?
             }
+            SETPRIVATEFIELD => self.store_plain(b, None, Some(Expr::String(class::private_key(c, false, i.aux as u8))), a)?,
+            GETPRIVATEFIELD if !liveness::private_call(&i) => {
+                let object = self.take1(b)?;
+                self.write(a, Expr::Index(Box::new(object), Box::new(Expr::String(class::private_key(c, i.aux >> 8 & 1 != 0, i.aux as u8)))))?
+            }
+            NEWCLASS => {
+                let Some(Constant::ClassShape(names)) = self.proto.constants.get(i.aux as usize).cloned() else {
+                    return Err(self.unsupported("a class without its names"));
+                };
+                let mut parent = if b == 255 { None } else { Some(self.take1(b)?) };
+                self.flush_for_statement()?;
+                // (`extends` takes a name or a path, nothing else)
+                if let Some(e) = parent.take_if(|e| !class::is_path(e)) {
+                    let local = self.new_local(u8::MAX, self.pc);
+                    self.emit(Stmt::Local { locals: vec![local], values: vec![e] })?;
+                    parent = Some(Expr::Local(local));
+                }
+                self.clear(a)?;
+                let name = self.name(names.name)?;
+                let member = |private: bool| move |name: Vec<u8>| Member { name, private };
+                let fields = names.fields.iter().map(|&k| self.name(k).map(member(false))).collect::<Result<Vec<_>, _>>()?;
+                let fields = fields.into_iter().chain((0..names.private_fields).map(|k| Member { name: format!("_field{}", k + 1).into_bytes(), private: true })).collect();
+                let (local, place) = match self.slots[a as usize] {
+                    Slot::Local(l) => (l, Place::Assigned),
+                    _ => (self.new_local(a, self.pc), Place::New),
+                };
+                self.names[local as usize].get_or_insert_with(|| name.clone());
+                self.slots[a as usize] = Slot::Local(local);
+                let shape = ClassShape { name, place, open: c & 1 != 0, extends: parent.is_some(), fields, methods: Vec::new() };
+                self.emit(Stmt::Class { local, shape: Box::new(shape), values: parent.into_iter().collect() })?
+            }
+            NEWCLASSMEMBER => {
+                let method = self.take1(c)?;
+                let (Slot::Local(class), Expr::Closure(closure)) = (self.slots[a as usize], &method) else {
+                    return Err(self.unsupported("a class member that isn't a function"));
+                };
+                let private = b & 1 != 0;
+                let name = if private {
+                    let own = self.chunk.protos[closure.proto].debug_name.clone().filter(|n| n.starts_with(b"_") && crate::print::is_identifier(n));
+                    own.unwrap_or_else(|| format!("_method{}", (i.aux & 0xff) + 1).into_bytes())
+                } else {
+                    self.name(i.aux)?
+                };
+                // (a constant a method captures gets its own local, between the class and its member)
+                let Some(at) = self.body.iter().rposition(|s| matches!(s, Stmt::Class { local, .. } if *local == class)) else {
+                    return Err(self.unsupported("a class member away from its class"));
+                };
+                let mut stmt = self.body.remove(at);
+                let Stmt::Class { shape, values, .. } = &mut stmt else { unreachable!() };
+                shape.methods.push(Member { name, private });
+                values.push(method);
+                self.emit(stmt)?
+            }
+            // `f{a = 1}`: a table like any other, unless f turns out to be a class at run time
+            FINCONSTRUCT => {}
             SETTABLEN => self.store(b, None, Some(Expr::Number(c as f64 + 1.0)), a)?,
             NEWCLOSURE => {
                 let child = *self.proto.children.get(i.d() as usize).ok_or_else(|| self.unsupported("child out of range"))?;
@@ -1737,8 +1854,8 @@ impl Lifter<'_> {
             // Luau evaluates the object into the call's base register, then the arguments,
             // and only then looks the method up: the object's pending value turns into the
             // method in place, below the arguments, ready for CALL to fold them together
-            NAMECALL | NAMECALLUDATA => {
-                let method = self.name(if i.op == NAMECALLUDATA { i.aux & 0xffff } else { i.aux })?;
+            NAMECALL | NAMECALLUDATA | GETPRIVATEFIELD => {
+                let method = if i.op == GETPRIVATEFIELD { class::private_key(c, i.aux >> 8 & 1 != 0, i.aux as u8) } else { self.name(if i.op == NAMECALLUDATA { i.aux & 0xffff } else { i.aux })? };
                 self.namecall = Some((a, method.clone()));
                 self.namecall_local = None;
                 self.clear(a + 1)?;
@@ -1800,7 +1917,7 @@ impl Lifter<'_> {
                         self.next_id += 1;
                         self.slots[a as usize] = Slot::Pending(id);
                         self.slots[a as usize + 1] = Slot::Pending(id);
-                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l), method) });
+                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l), method), put: Put::Computed });
                     }
                     _ => return Err(self.unsupported("NAMECALL on an object that is neither a local nor in its base")),
                 }
@@ -1906,8 +2023,9 @@ impl Lifter<'_> {
                 self.write(a, Expr::Unary(op, Box::new(operand)))?
             }
             NEWTABLE => self.new_table(a, Vec::new())?,
-            DUPTABLE => {
-                let Some(Constant::Table(keys)) = self.proto.constants.get(i.d() as usize) else {
+            DUPTABLE | CONSTRUCT => {
+                let template = if i.op == DUPTABLE { Some(i.d() as u32) } else { self.proto.templates.get(i.aux as usize).copied().flatten() };
+                let Some(Constant::Table(keys)) = template.and_then(|t| self.proto.constants.get(t as usize)) else {
                     return Err(self.unsupported("DUPTABLE of a non-table constant"));
                 };
                 // constants the template already holds come first: they are string keys, so
@@ -2199,6 +2317,17 @@ impl Lifter<'_> {
             let stack = self.pending.iter().map(|p| format!("R{}{:?}", p.reg, p.span)).collect::<Vec<_>>();
             eprintln!("f{} {:>4} {:<12} pending [{}]", self.proto_id, self.pc, self.insns[i].op.name(), stack.join(" "));
         }
+        // a table that a loop fills was there before it
+        if self.regions == 0
+            && let Some(&(from, _)) = self.unrolled.iter().find(|r| r.0 == self.pc)
+        {
+            let table = self.pending.iter().rposition(|p| matches!(p.value, Value::Table(..)) && self.filled_by(p.reg, from));
+            if let Some(index) = table
+                && self.pending[..=index].iter().all(|p| p.span == Span::One)
+            {
+                self.flush_except(index + 1, &[])?;
+            }
+        }
         self.scope_changes()
     }
 
@@ -2229,6 +2358,8 @@ impl Lifter<'_> {
         self.emitted_id = s.emitted_id;
         self.body.truncate(s.body);
         self.names.truncate(s.names);
+        self.regs.truncate(s.names);
+        self.types.truncate(s.names);
         self.by_value.clone_from(&s.by_value);
         self.by_ref.clone_from(&s.by_ref);
         self.ever_by_ref.clone_from(&s.ever_by_ref);
@@ -2251,6 +2382,8 @@ impl Lifter<'_> {
         self.restore(s);
         for name in names {
             self.names.push(name);
+            self.regs.push((u8::MAX, Put::Computed));
+            self.types.push(types::ANY);
             self.by_value.push(false);
             self.by_ref.push(false);
             self.ever_by_ref.push(false);
@@ -2387,7 +2520,7 @@ impl Lifter<'_> {
                 let target = insn.target().unwrap();
                 if target == self.pc_at(i + 1) || (i + 1 == end && exits.contains(&target)) {
                     let test = self.test(i, None)?;
-                    self.emit(Stmt::If { cond: test.pred, then_body: Vec::new(), else_body: Vec::new() })?;
+                    self.emit(Stmt::If { cond: test.pred, then_body: Vec::new(), else_body: Vec::new(), after: After::Unknown })?;
                     i += 1;
                     continue;
                 }
@@ -2839,7 +2972,7 @@ impl Lifter<'_> {
                 }
                 _ => self.far_exit_stmts()?,
             };
-            self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: stmts, else_body: Vec::new() });
+            self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: stmts, else_body: Vec::new(), after: After::Unknown });
             return Ok(then_index);
         }
         let end_pc = exits[0];
@@ -2955,8 +3088,43 @@ impl Lifter<'_> {
             };
         }
         self.joins.pop();
-        self.body.push(Stmt::If { cond: tidy_condition(cond), then_body, else_body });
+        let after = if else_range.is_none() && then_returns { self.after(then_index, then_end) } else { After::Unknown };
+        self.body.push(Stmt::If { cond: tidy_condition(cond), then_body, else_body, after });
         Ok(join)
+    }
+
+    // How the source went on after an `if` whose then branch, insns[from..to), leaves. From O1 up
+    // the jump over an `else` that ends the function is a RETURN, on the line of whatever came
+    // before it, while a `return` in the source has its own. And between a branch and an
+    // `elseif` there is no line for an `end`.
+    fn after(&self, from: usize, to: usize) -> After {
+        let Some(next) = self.insns.get(to) else { return After::Unknown };
+        let last = self.insns[to.saturating_sub(1)];
+        // (the branch's own last instruction; closing the locals it shares belongs to leaving it)
+        let before = (from..to.saturating_sub(1)).rev().find(|&k| self.insns[k].op != Op::CLOSEUPVALS);
+        // (what it returns was a variable already, which the other way still needs: worked out for
+        // it, it'd be a `return` of its own)
+        let live = self.live_in.get(to).copied().unwrap_or_default();
+        let bare = before.filter(|_| last.op == Op::RETURN && last.b != 0 && liveness::reads(&last).iter().all(|r| live.has(r)));
+        let Some(lines) = &self.proto.lines else {
+            // (at O0 a jump to a RETURN stays one, so a RETURN was written out. From O1 up, one of
+            // values that the function also ends in is such a jump 80% of the time in scripts
+            // with line info)
+            let threaded = || !self.jumps.iter().any(|&(t, k)| is_jump(self.insns[k].op) && self.idx(t).is_ok_and(|t| self.insns.get(t).is_some_and(|i| i.op == Op::RETURN)));
+            return if bare.is_some() && threaded() { After::Else } else { After::Guess };
+        };
+        let line = |k: usize| lines.get(self.insns[k].pc).copied().unwrap_or(0);
+        if from == 0 || to <= from || line(to - 1) <= line(from - 1) {
+            return After::Unknown;
+        }
+        let close = lines.get(next.pc) == Some(&(line(to - 1) + 1));
+        if bare.is_some_and(|k| line(k) == line(to - 1)) {
+            if close && last.b > 1 { After::SharedElseif } else { After::Else }
+        } else if close {
+            After::Elseif
+        } else {
+            After::Unknown
+        }
     }
 
     // the end of a branch: what it left pending runs inside it
@@ -3584,7 +3752,7 @@ impl Lifter<'_> {
         let Some((_, landing, flag)) = far else { return Ok(exit) };
         let (landing, flag) = (*landing, *flag);
         if landing == PROPAGATE {
-            self.emit(Stmt::If { cond: Expr::Local(flag), then_body: vec![Stmt::Break], else_body: Vec::new() })?;
+            self.emit(Stmt::If { cond: Expr::Local(flag), then_body: vec![Stmt::Break], else_body: Vec::new(), after: After::Unknown })?;
             return Ok(exit);
         }
         if landing > exit {
@@ -3609,7 +3777,7 @@ impl Lifter<'_> {
             let body = body?;
             self.slots = before;
             let cond = Expr::Unary(UnOp::Not, Box::new(Expr::Local(flag)));
-            self.emit(Stmt::If { cond, then_body: body, else_body: Vec::new() })?;
+            self.emit(Stmt::If { cond, then_body: body, else_body: Vec::new(), after: After::Unknown })?;
         }
         Ok(landing)
     }
@@ -3771,7 +3939,7 @@ impl Lifter<'_> {
         if until.is_some() {
             // the condition is one `if c then break end` of its own
             let tail = body.split_off(split);
-            let [Stmt::If { cond, then_body, else_body }] = &tail[..] else { return Err(self.unsupported("an until condition that isn't one test")) };
+            let [Stmt::If { cond, then_body, else_body, .. }] = &tail[..] else { return Err(self.unsupported("an until condition that isn't one test")) };
             if !matches!(then_body[..], [Stmt::Break]) || !else_body.is_empty() || far.is_some() {
                 return Err(self.unsupported("an until condition that isn't one test"));
             }
@@ -3927,7 +4095,7 @@ impl Lifter<'_> {
                     let mut inner = nb.pre;
                     inner.push(Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![nb.pred] });
                     let guard = if and_like { Expr::Local(flag) } else { not(Expr::Local(flag)) };
-                    pre.push(Stmt::If { cond: guard, then_body: inner, else_body: Vec::new() });
+                    pre.push(Stmt::If { cond: guard, then_body: inner, else_body: Vec::new(), after: After::Unknown });
                     (pre, Expr::Local(flag))
                 };
                 nodes[a] = Some(CondNode { pre, pred, t: nb.t, f: nb.f });

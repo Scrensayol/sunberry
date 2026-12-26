@@ -10,11 +10,11 @@ function v1.new(x)
 	return self
 end
 function v1:clone()
-	return (setmetatable({x = self.x}, v1))
+	return setmetatable({x = self.x}, v1)
 end
 function v1:spawner()
 	return function(p3)
-		return (setmetatable({x = self.x + p3}, v1))
+		return setmetatable({x = self.x + p3}, v1)
 	end
 end
 local v4 = setmetatable({}, {__index = v1})

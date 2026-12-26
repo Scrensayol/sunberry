@@ -54,9 +54,7 @@ local function scan(p9, p10)
 				return
 			end
 		until #p9 <= v11
-		return
-	end
-	if p10 then
+	elseif p10 then
 		v1 += 1
 	end
 end

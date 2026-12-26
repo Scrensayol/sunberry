@@ -30,7 +30,7 @@ local function build(kind)
 				LayoutOrder = 1
 			})
 		}
-	return (make("done", out))
+	return make("done", out)
 end
 for kind2 = 1, 3 do
 	for name2, t2 in build(kind2) do

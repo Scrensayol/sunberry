@@ -539,7 +539,7 @@ pub(crate) fn reads_at(ns: &[N], k: usize) -> Vec<u8> {
     reads(n)
 }
 
-fn drop_dead_loads(ns: &mut [N], p: &Proto) {
+pub(crate) fn drop_dead_loads(ns: &mut [N], p: &Proto) {
     use crate::liveness::Regs;
     let numeric_load = |n: &N| n.op == Op::LOADN || (n.op == Op::LOADK && matches!(p.constants.get(n.d as u16 as usize), Some(Constant::Number(_))));
     let mut leader = vec![false; ns.len() + 1];
@@ -1785,6 +1785,23 @@ pub fn clean(p: &Proto) -> Vec<N> {
     }
     join_methods(&mut ns);
     ns
+}
+
+// The same without tests of things that are known by then; None if there are none
+pub fn clean_further(p: &Proto, ns: &[N]) -> Option<Vec<N>> {
+    let mut ns = ns.to_vec();
+    if !crate::known::settle(&mut ns, p, &[], false) {
+        return None;
+    }
+    simplify(&mut ns);
+    drop_dead_loads(&mut ns, p);
+    Some(ns)
+}
+
+// Code as the compiler wrote it that has tests of things known, without those: None if it has none
+pub fn untangle(p: &Proto, up: &[Option<crate::known::Val>], optimized: bool) -> Option<Vec<N>> {
+    let mut ns = decode(p);
+    crate::known::settle(&mut ns, p, up, optimized).then_some(ns)
 }
 
 pub fn lay_out(p: &mut Proto, mut ns: Vec<N>, Shape { sort_registers, keep_chains, merges_first, fuse_skips, nested, undo }: Shape) -> bool {

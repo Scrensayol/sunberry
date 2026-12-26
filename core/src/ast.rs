@@ -128,6 +128,29 @@ pub enum Capture {
     Upvalue(u8),
 }
 
+// What follows an `if` whose then branch leaves: `if a then return x elseif b` compiles to the
+// same code as two `if`s, but line info tells them apart (see shape.rs)
+#[derive(Clone, Copy, Debug, Default)]
+pub enum After {
+    #[default]
+    Unknown,
+    // the rest of the block was its `else`: the `return` is only the jump over it
+    Else,
+    // the `if` right after it was an `elseif`
+    Elseif,
+    // that, and the values it returns are ones the function ends in returning
+    SharedElseif,
+    // no line info to tell
+    Guess,
+}
+
+// (it says how to write the statement, not what it does)
+impl PartialEq for After {
+    fn eq(&self, _: &After) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
     Local { locals: Vec<u32>, values: Vec<Expr> },
@@ -136,7 +159,7 @@ pub enum Stmt {
     Assign { targets: Vec<Expr>, values: Vec<Expr> },
     Call(Expr),
     Return(Vec<Expr>),
-    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt>, after: After },
     While { cond: Expr, body: Vec<Stmt> },
     Repeat { body: Vec<Stmt>, cond: Expr },
     NumericFor { var: u32, from: Expr, to: Expr, step: Option<Expr>, body: Vec<Stmt> },
@@ -144,6 +167,8 @@ pub enum Stmt {
     Break,
     Continue,
     Do(Vec<Stmt>),
+    // `class Name ... end`: what it extends (if anything), then its methods in order
+    Class { local: u32, shape: Box<ClassShape>, values: Vec<Expr> },
 }
 
 impl Stmt {
@@ -170,6 +195,34 @@ impl Stmt {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassShape {
+    pub name: Vec<u8>,
+    pub place: Place,
+    pub open: bool,
+    pub extends: bool,
+    pub fields: Vec<Member>,
+    // one for each function in the statement's values
+    pub methods: Vec<Member>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub name: Vec<u8>,
+    pub private: bool,
+}
+
+// where a class goes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    // `local class Name`
+    New,
+    // `class Name` where Name is a local from before
+    Assigned,
+    // `class Name` where it isn't
+    Global,
+}
+
 #[derive(Clone, Debug)]
 pub struct Function {
     pub params: Vec<u32>,
@@ -177,6 +230,19 @@ pub struct Function {
     pub body: Vec<Stmt>,
     // debug names (debug level 2), indexed by local
     pub names: Vec<Option<Vec<u8>>>,
-    // a type annotation for each parameter, where the compiler's type info gives one
-    pub param_types: Vec<Option<String>>,
+    // what the compiler's type info says each local is, as a tag (see types.rs), and each upvalue
+    pub types: Vec<u8>,
+    pub upvalue_types: Vec<u8>,
+    // the register each local lived in and what put its value there (empty when that says nothing
+    // about the source)
+    pub regs: Vec<(u8, Put)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+    // a call, right where its function was
+    Called,
+    // a copy of another register
+    Copied,
+    Computed,
 }

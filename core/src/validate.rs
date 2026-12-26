@@ -267,6 +267,26 @@ fn instruction(chunk: &Chunk, p: &Proto, insns: &[Insn], i: usize) -> Result<(),
                 _ => regs(&[b]),
             }
         }
-        NOP | BREAK | NATIVECALL | COVERAGE | JUMP | JUMPBACK | JUMPX | NEWCLASSMEMBER | NEWCLASS => Ok(()),
+        NOP | BREAK | NATIVECALL | COVERAGE | JUMP | JUMPBACK | JUMPX | FINCONSTRUCT => Ok(()),
+        NEWCLASS => {
+            regs(&[a])?;
+            need(b == 255 || b < stack, "a register past the function's own")?;
+            let Constant::ClassShape(shape) = constant(insn.aux)? else { return Err("a class that isn't one") };
+            string(shape.name)?;
+            shape.fields.iter().chain(&shape.methods).try_for_each(|&k| string(k))
+        }
+        NEWCLASSMEMBER => {
+            regs(&[a, c])?;
+            if b & 1 == 0 { string(insn.aux) } else { Ok(()) }
+        }
+        CONSTRUCT => {
+            regs(&[a, b])?;
+            let template = p.templates.get(insn.aux as usize).copied().flatten().ok_or("a table template that isn't there")?;
+            need(matches!(constant(template)?, Constant::Table(_)), "a table template that isn't one")
+        }
+        GETPRIVATEFIELD | SETPRIVATEFIELD => {
+            regs(&[a, b])?;
+            upvalue(c)
+        }
     }
 }

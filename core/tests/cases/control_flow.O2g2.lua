@@ -1,11 +1,9 @@
 local function classify(n)
 	if n < 0 then
 		return "negative"
-	end
-	if n == 0 then
+	elseif n == 0 then
 		return "zero"
-	end
-	if n % 2 == 0 then
+	elseif n % 2 == 0 then
 		return "even"
 	end
 	return "odd"
@@ -24,7 +22,7 @@ local function firstPrimeAfter(n2)
 	repeat
 		candidate += 1
 		local prime = candidate > 1
-		for d = 2, math.floor((math.sqrt(candidate))) do
+		for d = 2, math.floor(math.sqrt(candidate)) do
 			if candidate % d == 0 then
 				prime = false
 				break
@@ -47,8 +45,8 @@ for _, word in ipairs({
 	end
 end
 for key, value in pairs(counts) do
-	print(key, value, (classify(value)))
+	print(key, value, classify(value))
 end
 for i2 = 10, 1, -3 do
-	print(i2, sumUntil(i2), (firstPrimeAfter(i2)))
+	print(i2, sumUntil(i2), firstPrimeAfter(i2))
 end

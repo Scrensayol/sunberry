@@ -29,7 +29,7 @@ end
 local function show(p11, p12, p13)
 	local v14 = days(p11, p12)
 	local v15 = mode(p13)
-	print(v14, v15, changed(p13), (passed(p13)))
+	print(v14, v15, changed(p13), passed(p13))
 end
 local v16 = days(2, "week")
 local closed = v4.closed

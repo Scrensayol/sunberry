@@ -6,26 +6,12 @@ local r9 = {[-1] = string.format("%s|%g", "a", v3) .. "0x1F", [1] = true}
 v5 = not not r9[1]
 v3 = math.clamp(math.clamp(v3 * -0, -4, 4), -4, 4)
 local a13 = 65536 * select("#", ...)
-local v1 = "s"
-local v2 = rawequal(true, false)
-a11 = v1
-r9[1] = v2
-local v6 = "s"
-local v7 = rawequal(true, false)
-a11 = v6
-r9[1] = v7
-local v8 = "s"
-local v9 = rawequal(true, false)
-a11 = v8
-r9[1] = v9
-local v10 = "s"
-local v11 = rawequal(true, false)
-a11 = v10
-r9[1] = v11
-local v12 = "s"
-local v13 = rawequal(true, false)
-a11 = v12
-r9[1] = v13
+for _ = 1, 5 do
+	local v1 = "s"
+	local v2 = rawequal(true, false)
+	a11 = v1
+	r9[1] = v2
+end
 out("L1", a13, a11, r9, v5, nil, v3)
 out("L4", 1)
 local w25 = `v={false}{-(0 / 0)}` == tostring(123456789.125)
@@ -42,7 +28,7 @@ local function f39(_, _, _)
 end
 out("L6", w252)
 local t58 = {tostring(false), ""}
-local s60 = tostring((string.len(t58[1])))
+local s60 = tostring(string.len(t58[1]))
 local a62 = false
 local s602 = true
 s602 = select("#", ...) <= 4294967296

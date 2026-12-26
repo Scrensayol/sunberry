@@ -32,7 +32,7 @@ opcodes!(
     GETVARARGS, DUPCLOSURE, PREPVARARGS, LOADKX, JUMPX, FASTCALL, COVERAGE, CAPTURE, SUBRK,
     DIVRK, FASTCALL1, FASTCALL2, FASTCALL2K, FORGPREP, JUMPXEQKNIL, JUMPXEQKB, JUMPXEQKN,
     JUMPXEQKS, IDIV, IDIVK, GETUDATAKS, SETUDATAKS, NAMECALLUDATA, NEWCLASSMEMBER, CALLFB,
-    CMPPROTO, FASTPCALL, NEWCLASS,
+    CMPPROTO, FASTPCALL, NEWCLASS, CONSTRUCT, FINCONSTRUCT, GETPRIVATEFIELD, SETPRIVATEFIELD,
 );
 
 impl Op {
@@ -49,6 +49,7 @@ impl Op {
                 | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT | NEWTABLE | SETLIST | FORGLOOP | LOADKX
                 | FASTCALL2 | FASTCALL2K | FASTCALL3 | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS
                 | GETUDATAKS | SETUDATAKS | NAMECALLUDATA | NEWCLASSMEMBER | CALLFB | CMPPROTO | NEWCLASS
+                | CONSTRUCT | GETPRIVATEFIELD | SETPRIVATEFIELD
         )
     }
 }
@@ -116,7 +117,17 @@ pub enum Constant {
     // DUPTABLE templates: key constant, and the constant it starts with (if any)
     Table(Vec<(u32, Option<u32>)>),
     Closure(u32),
-    ClassShape,
+    ClassShape(ClassNames),
+}
+
+// what a class constant says: private members are only counted
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassNames {
+    pub name: u32,
+    pub private_fields: u8,
+    pub private_methods: u8,
+    pub fields: Vec<u32>,
+    pub methods: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +136,14 @@ pub struct LocalVar {
     pub start_pc: usize,
     pub end_pc: usize,
     pub register: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeInfo {
+    pub params: Vec<u8>,
+    pub upvalues: Vec<u8>,
+    // tag, register, and the pcs from and to
+    pub locals: Vec<(u8, u8, usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -141,10 +160,12 @@ pub struct Proto {
     pub lines: Option<Vec<u32>>,
     pub locals: Vec<LocalVar>,
     pub upvalue_names: Vec<Vec<u8>>,
-    // the compiler's type info for the function, as stored (see `param_types`)
+    // the compiler's type info for the function, as stored (see `types`)
     pub type_info: Vec<u8>,
     // not in the file: it had line info and names for its locals, and they were lies
     pub stripped: bool,
+    // the table template each CONSTRUCT uses, by its feedback slot
+    pub templates: Vec<Option<u32>>,
 }
 
 impl Proto {
@@ -162,54 +183,46 @@ impl Proto {
         self.upvalue_names.clear();
     }
 
-    // Parameter types from the compiler's type info, as annotation text: only those an
-    // annotation can say exactly (`number`, `string?`, a userdata type the host named), not
-    // `any` or the ones that need a shape (tables, functions)
-    pub fn param_types(&self, types_version: u8, userdata: &[(u8, Vec<u8>)]) -> Vec<Option<String>> {
+    // The compiler's type info: a tag for each parameter, each upvalue, and each stretch a register
+    // holds a local of a type (types::ANY where it says nothing)
+    pub fn types(&self, types_version: u8) -> TypeInfo {
         let info = &self.type_info;
-        let signature = if types_version == 1 {
-            Some(&info[..])
-        } else {
-            let varint = |at: &mut usize| {
-                let mut value = 0usize;
-                for shift in (0..35).step_by(7) {
-                    let byte = *info.get(*at)?;
-                    *at += 1;
-                    value |= ((byte & 0x7f) as usize) << shift;
-                    if byte & 0x80 == 0 {
-                        return Some(value);
-                    }
+        let mut at = 0;
+        let any = || vec![crate::types::ANY; self.num_params as usize];
+        let mut out = TypeInfo { params: any(), upvalues: Vec::new(), locals: Vec::new() };
+        let varint = |at: &mut usize| {
+            let mut value = 0usize;
+            for shift in (0..35).step_by(7) {
+                let byte = *info.get(*at)?;
+                *at += 1;
+                value |= ((byte & 0x7f) as usize) << shift;
+                if byte & 0x80 == 0 {
+                    return Some(value);
                 }
-                None
-            };
-            let mut at = 0;
-            (|| {
-                let size = varint(&mut at)?;
-                varint(&mut at)?;
-                varint(&mut at)?;
-                info.get(at..at + size)
-            })()
+            }
+            None
         };
-        let Some(&[5, count, ref types @ ..]) = signature else { return vec![None; self.num_params as usize] };
-        (0..self.num_params as usize)
-            .map(|i| {
-                let t = *types.get(i).filter(|_| i < count as usize)?;
-                let base = match t & 0x7f {
-                    1 => "boolean".to_string(),
-                    2 => "number".to_string(),
-                    3 => "string".to_string(),
-                    6 => "thread".to_string(),
-                    9 => "buffer".to_string(),
-                    tag @ 64..=95 => {
-                        let name = &userdata.iter().find(|(index, _)| *index == tag - 63)?.1;
-                        let name = std::str::from_utf8(name).ok()?;
-                        name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_').then(|| name.to_string())?
-                    }
-                    _ => return None,
-                };
-                Some(if t & 0x80 != 0 { format!("{base}?") } else { base })
-            })
-            .collect()
+        let _ = (|| {
+            let sizes = if types_version == 1 { (info.len(), 0, 0) } else { (varint(&mut at)?, varint(&mut at)?, varint(&mut at)?) };
+            let signature = info.get(at..at.checked_add(sizes.0)?)?;
+            at += sizes.0;
+            if let [5, count, types @ ..] = signature {
+                for (i, slot) in out.params.iter_mut().enumerate().take(*count as usize) {
+                    *slot = *types.get(i)?;
+                }
+            }
+            out.upvalues = info.get(at..at.checked_add(sizes.1)?)?.to_vec();
+            at += sizes.1;
+            for _ in 0..sizes.2 {
+                let (tag, register) = (*info.get(at)?, *info.get(at + 1)?);
+                at += 2;
+                let start = varint(&mut at)?;
+                let end = start + varint(&mut at)?;
+                out.locals.push((tag, register, start, end));
+            }
+            Some(())
+        })();
+        out
     }
 
     pub fn insn(&self, pc: usize) -> Insn {
@@ -251,6 +264,8 @@ pub struct Chunk {
     // not in the file: this is a changed copy of code that didn't lift as it was, and gets less
     // work before the next one is tried
     pub retry: bool,
+    // the lines each function takes up (see unroll.rs), worked out when first asked for
+    pub ranges: std::sync::OnceLock<Vec<Option<(u32, u32)>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +338,9 @@ impl<'a> Reader<'a> {
     }
 }
 
+// the bytecode version with classes, which is still experimental
+const CLASSES: u8 = 100;
+
 // `key` undoes Roblox's opcode encoding: op = byte * key % 256 (1 for plain Luau, 203 for Roblox)
 pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
     let mut r = Reader { data, at: 0 };
@@ -330,7 +348,8 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
     if version == 0 {
         return Err(ReadError(format!("compile error: {}", String::from_utf8_lossy(&data[1..]))));
     }
-    if !(3..=14).contains(&version) {
+    // (100 is the experimental version with classes)
+    if !(3..=14).contains(&version) && version != CLASSES {
         return Err(ReadError(format!("unsupported bytecode version {version}")));
     }
     let types_version = if version >= 4 { r.u8()? } else { 0 };
@@ -410,12 +429,14 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
                     Constant::Integer(if negative { (!magnitude).wrapping_add(1) as i64 } else { magnitude as i64 })
                 }
                 10 => {
-                    r.varint()?;
-                    let members = r.varint()? + r.varint()?;
-                    for _ in 0..members {
-                        r.varint()?;
-                    }
-                    Constant::ClassShape
+                    let name = r.varint()? as u32;
+                    let (private_fields, private_methods) = if version == CLASSES { (r.u8()?, r.u8()?) } else { (0, 0) };
+                    let (fields, methods) = (r.count()?, r.count()?);
+                    let (Some(fields), Some(methods)) = (fields.checked_sub(private_fields as usize), methods.checked_sub(private_methods as usize)) else {
+                        return Err(ReadError("a class with more private members than members".into()));
+                    };
+                    let mut names = |n: usize| (0..n).map(|_| Ok(r.varint()? as u32)).collect::<Result<Vec<_>, ReadError>>();
+                    Constant::ClassShape(ClassNames { name, private_fields, private_methods, fields: names(fields)?, methods: names(methods)? })
                 }
                 11 => Constant::Vector([r.f64()?, r.f64()?, r.f64()?, r.f64()?]),
                 tag => return Err(ReadError(format!("unknown constant tag {tag}"))),
@@ -465,6 +486,15 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             }
         }
 
+        let mut templates = Vec::new();
+        if version == CLASSES {
+            for _ in 0..r.count()? {
+                let construct = r.u8()? == 1;
+                let value = r.varint()? as u32;
+                templates.push(construct.then_some(value));
+            }
+        }
+
         match size {
             // the size covers feedback vectors, cost and anything newer, so skip by it
             Some(size) => {
@@ -497,6 +527,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             upvalue_names,
             type_info,
             stripped: false,
+            templates,
         });
     }
 
@@ -509,7 +540,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             return Err(ReadError("child proto out of range".into()));
         }
     }
-    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false })
+    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false, ranges: Default::default() })
 }
 
 fn decode_ops(mut code: Vec<u32>, key: u8) -> Result<Vec<u32>, ReadError> {

@@ -103,9 +103,7 @@ local function onInput(p23, p24, p25)
 		if not p25 then
 			pick(p24)
 		end
-		return
-	end
-	if p23 == "touch" then
+	elseif p23 == "touch" then
 		v20 += 100
 	end
 end

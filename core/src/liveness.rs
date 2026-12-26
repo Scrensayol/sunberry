@@ -41,13 +41,23 @@ impl Regs {
     }
 }
 
+// a GETPRIVATEFIELD that is a method call: it leaves the object after the function
+pub fn private_call(i: &Insn) -> bool {
+    i.op == Op::GETPRIVATEFIELD && i.aux >> 9 & 1 != 0
+}
+
 pub fn reads(i: &Insn) -> Regs {
     use Op::*;
     let (a, b, c) = (i.a as usize, i.b as usize, i.c as usize);
     let mut r = Regs::default();
     match i.op {
         MOVE | GETTABLEKS | GETTABLEN | GETUDATAKS | NAMECALL | NAMECALLUDATA | NOT | MINUS | LENGTH | ADDK | SUBK
-        | MULK | DIVK | MODK | POWK | IDIVK | ANDK | ORK => r.add(b),
+        | MULK | DIVK | MODK | POWK | IDIVK | ANDK | ORK | CONSTRUCT | GETPRIVATEFIELD => r.add(b),
+        NEWCLASS if b != 255 => r.add(b),
+        NEWCLASSMEMBER => {
+            r.add(a);
+            r.add(c);
+        }
         SUBRK | DIVRK => r.add(c),
         SETGLOBAL | SETUPVAL | JUMPIF | JUMPIFNOT | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS | CMPPROTO => r.add(a),
         GETTABLE | ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR => {
@@ -59,7 +69,7 @@ pub fn reads(i: &Insn) -> Regs {
             r.add(b);
             r.add(c);
         }
-        SETTABLEKS | SETTABLEN | SETUDATAKS => {
+        SETTABLEKS | SETTABLEN | SETUDATAKS | SETPRIVATEFIELD => {
             r.add(a);
             r.add(b);
         }
@@ -91,7 +101,8 @@ pub fn writes(i: &Insn) -> Regs {
         LOADNIL | LOADB | LOADN | LOADK | LOADKX | MOVE | GETGLOBAL | GETUPVAL | GETIMPORT | GETTABLE | GETTABLEKS
         | GETTABLEN | GETUDATAKS | NEWCLOSURE | DUPCLOSURE | NEWTABLE | DUPTABLE | ADD | SUB | MUL | DIV | MOD | POW
         | IDIV | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK | SUBRK | DIVRK | AND | OR | ANDK | ORK | CONCAT
-        | NOT | MINUS | LENGTH => r.add(a),
+        | NOT | MINUS | LENGTH | NEWCLASS | CONSTRUCT => r.add(a),
+        GETPRIVATEFIELD => r.add_range(a, a + 1 + private_call(i) as usize),
         NAMECALL | NAMECALLUDATA => r.add_range(a, a + 2),
         // an open result list replaces everything from its base up
         CALL | CALLFB => r.add_range(a, if c == 0 { 256 } else { a + c - 1 }),

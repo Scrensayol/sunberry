@@ -15,7 +15,7 @@
 
 use crate::{
     Error,
-    ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
+    ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
     bytecode::{Chunk, Constant, Op, Proto},
     normalize::{N, decode, ends, falls},
     print::is_identifier,
@@ -126,7 +126,7 @@ pub fn use_cells(body: &mut [Stmt], cells: &[bool]) {
     }
     for s in body {
         match s {
-            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } => values.iter_mut().for_each(|v| expr(v, cells)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| expr(v, cells)),
             Stmt::Assign { targets, values } => targets.iter_mut().chain(values).for_each(|v| expr(v, cells)),
             Stmt::Call(e) | Stmt::If { cond: e, .. } | Stmt::While { cond: e, .. } | Stmt::Repeat { cond: e, .. } => expr(e, cells),
             Stmt::NumericFor { from, to, step, .. } => {
@@ -365,7 +365,7 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
         let n = code.len();
         body.push(Stmt::While { cond: Expr::Bool(true), body: tree(step, &mut code, 1, n + 1) });
     }
-    Ok(Function { params, is_vararg: p.is_vararg, body, names: f.names, param_types: Vec::new() })
+    Ok(Function { params, is_vararg: p.is_vararg, body, names: f.names, regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() })
 }
 
 // the steps from `from` up to `to`, found by halves
@@ -376,6 +376,7 @@ fn tree(step: Option<u32>, code: &mut [Option<Vec<Stmt>>], from: usize, to: usiz
         cond: binary(BinOp::Lt, Expr::Local(step), Expr::Number(mid as f64)),
         then_body: tree(Some(step), code, from, mid),
         else_body: tree(Some(step), code, mid, to),
+        after: After::Unknown,
     }]
 }
 
@@ -644,14 +645,14 @@ impl Flat<'_> {
                 then_body.extend(self.go(to, depth, steps)?);
                 let on = on(self);
                 let else_body = self.go(on, depth, steps)?;
-                out.push(Stmt::If { cond, then_body, else_body });
+                out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown });
                 return Ok(out);
             }
             op => return self.err(end, op.name()),
         };
         let then_body = self.go(yes, depth, steps)?;
         let else_body = self.go(other, depth, steps)?;
-        out.push(Stmt::If { cond, then_body, else_body });
+        out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown });
         Ok(out)
     }
 
@@ -666,15 +667,19 @@ impl Flat<'_> {
         let targets = vec![g.clone(), s, c];
         let has = |key: &str| binary(BinOp::And, is(m.clone(), "table"), index(m.clone(), key));
         out.push(Stmt::If {
+            after: After::Unknown,
             cond: not(is(g.clone(), "function")),
             then_body: vec![
                 Stmt::Local { locals: vec![meta], values: vec![call(global("getmetatable"), vec![g.clone()], false)] },
                 Stmt::If {
+                    after: After::Unknown,
                     cond: has("__iter"),
                     then_body: vec![Stmt::Assign { targets: targets.clone(), values: vec![call(index(m.clone(), "__iter"), vec![g.clone()], true)] }],
                     else_body: vec![Stmt::If {
                         cond: not(has("__call")),
+                        after: After::Unknown,
                         then_body: vec![Stmt::If {
+                            after: After::Unknown,
                             cond: is(g.clone(), "table"),
                             then_body: vec![Stmt::Assign { targets, values: vec![global("next"), g.clone(), Expr::Nil] }],
                             else_body: vec![Stmt::GenericFor { vars: vec![item], values: vec![g], body: vec![Stmt::Break] }],

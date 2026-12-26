@@ -1,7 +1,7 @@
 local function distance(ax, ay, bx, by)
 	local dx = bx - ax
 	local dy = by - ay
-	return (math.sqrt(dx * dx + dy * dy))
+	return math.sqrt(dx * dx + dy * dy)
 end
 local waypoints = {{0, 0}, {3, 4}, {6, 8}}
 local travelled = 0

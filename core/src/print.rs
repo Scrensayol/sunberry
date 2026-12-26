@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp};
+use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Member, Place, Stmt, UnOp};
+use crate::shape::ITSELF;
 
 const KEYWORDS: &[&str] = &[
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not",
@@ -258,7 +259,7 @@ fn used_as_object(functions: &[Function], body: &[Stmt], local: u32) -> bool {
         };
         body.iter().any(|stmt| {
             let here = match stmt {
-                Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().any(expr),
+                Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().any(expr),
                 Stmt::Assign { targets, values } => targets.iter().chain(values).any(expr),
                 Stmt::Call(e) => expr(e),
                 Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond),
@@ -326,7 +327,7 @@ fn compound(target: &Expr) -> bool {
     }
 }
 
-fn compound_symbol(op: BinOp, right: &Expr) -> Option<&'static str> {
+pub fn compound_symbol(op: BinOp, right: &Expr) -> Option<&'static str> {
     Some(match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",
@@ -383,6 +384,8 @@ struct Printer<'a> {
     style: Style,
     // per function, the line it started on (0 when that isn't known)
     lines: &'a [u32],
+    // what each function's locals are annotated with
+    types: &'a [Vec<Option<String>>],
     functions: &'a [Function],
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
@@ -417,8 +420,8 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], style: Style, renames: Option<&HashMap<String, String>>) -> String {
-    let print_with = |renames| print_with(functions, main, roblox, anonymous, lines, style, renames);
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], types: &[Vec<Option<String>>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
+    let print_with = |renames| print_with(functions, main, roblox, anonymous, lines, types, style, renames);
     let (text, given, reserved) = print_with(HashMap::new());
     let text = match renames.map(|r| settle_names(r, &given, &reserved)) {
         Some(renames) if !renames.is_empty() => print_with(renames).0,
@@ -454,7 +457,7 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     out
 }
 
-fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], types: &[Vec<Option<String>>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
     let mut reserved = HashSet::new();
     let mut methods = HashSet::new();
     for function in functions {
@@ -481,7 +484,7 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
             used
         })
         .collect();
-    let mut printer = Printer { style, lines, functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, lines, types, functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -533,7 +536,7 @@ fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
     }
     for stmt in body {
         match stmt {
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, out)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, out)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, out)),
             Stmt::Call(e) => expr(e, out),
             Stmt::LocalFunction { local, closure: c } => {
@@ -604,7 +607,7 @@ fn collect_methods(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
     }
     for stmt in body {
         match stmt {
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, out)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, out)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, out)),
             Stmt::Call(e) => expr(e, out),
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => expr(cond, out),
@@ -623,6 +626,13 @@ fn collect_methods(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
 }
 
 fn collect_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
+    for stmt in body {
+        if let Stmt::Class { shape, .. } = stmt
+            && shape.place == Place::Global
+        {
+            out.insert(shape.name.clone());
+        }
+    }
     fn expr(e: &Expr, out: &mut HashSet<Vec<u8>>) {
         match e {
             Expr::Global(name) => {
@@ -658,7 +668,7 @@ fn collect_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
     }
     for stmt in body {
         match stmt {
-            Stmt::Local { values, .. } | Stmt::Return(values) => values.iter().for_each(|v| expr(v, out)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } => values.iter().for_each(|v| expr(v, out)),
             Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|v| expr(v, out)),
             Stmt::Call(e) => expr(e, out),
             Stmt::LocalFunction { .. } => {}
@@ -689,7 +699,8 @@ impl Printer<'_> {
         // every method has a `self` of its own, so `self` isn't handed out once like other
         // names; it's only given where no other `self` could be in sight
         if wanted.as_deref() == Some(b"self") {
-            let visible = self.scopes.iter().any(|s| s.locals.iter().flatten().chain(&s.upvalues).any(|n| n == "self"));
+            // (one further out that nothing in here uses can be hidden)
+            let visible = self.scopes.last().is_some_and(|s| s.locals.iter().flatten().chain(&s.upvalues).any(|n| n == "self"));
             // the main chunk's objects are class tables, not a constructor's object
             if !visible && self.scopes.len() > 1 && !self.reserved.contains(&b"self"[..]) {
                 self.scopes.last_mut().unwrap().locals[local as usize] = Some("self".into());
@@ -732,6 +743,21 @@ impl Printer<'_> {
         self.declare_as(local, prefix)
     }
 
+    // with its type, where there's one to say
+    fn typed(&self, local: u32, name: String) -> String {
+        let proto = self.scopes.last().unwrap().proto;
+        match self.types[proto].get(local as usize) {
+            Some(Some(t)) if self.style.types => format!("{name}: {t}"),
+            _ => name,
+        }
+    }
+
+    // the same for `local` in front of it
+    fn declare_typed(&mut self, local: u32) -> String {
+        let name = self.declare(local);
+        self.typed(local, name)
+    }
+
     fn local(&self, local: u32) -> String {
         self.scopes.last().unwrap().locals[local as usize].clone().expect("locals are declared before use")
     }
@@ -765,7 +791,7 @@ impl Printer<'_> {
             }
             // nil is what a bare local starts as
             Stmt::Local { locals, values } if !values.is_empty() && values.len() <= locals.len() && values.iter().all(|v| *v == Expr::Nil) => {
-                let names = locals.iter().map(|&l| self.declare(l)).collect::<Vec<_>>();
+                let names = locals.iter().map(|&l| self.declare_typed(l)).collect::<Vec<_>>();
                 format!("local {}", names.join(", "))
             }
             Stmt::Assign { targets, values } if targets.len() == 1 && matches!(&values[..], [Expr::Closure(c)] if !self.anonymous[c.proto]) && self.path(&targets[0]).is_some() => {
@@ -785,7 +811,7 @@ impl Printer<'_> {
                 }
             }
             Stmt::Local { locals, values } if locals.len() == 1 && values.len() == 1 && is_chain(&values[0]) => {
-                let name = self.declare(locals[0]);
+                let name = self.declare_typed(locals[0]);
                 let prefix = format!("local {name} = ");
                 format!("{prefix}{}", self.chain(&values[0], prefix.len(), indent))
             }
@@ -793,7 +819,7 @@ impl Printer<'_> {
                 // `Roact.Component:extend("Name")` makes a class whose functions are methods
                 let class = matches!(&values[..], [Expr::MethodCall { method, args, .. }] if method == b"extend" && matches!(args[..], [Expr::String(_)]));
                 let values = self.list_for(values, locals.len(), indent);
-                let names = locals.iter().map(|&l| self.declare(l)).collect::<Vec<_>>();
+                let names = locals.iter().map(|&l| self.declare_typed(l)).collect::<Vec<_>>();
                 if class {
                     self.class_tables.insert(names[0].clone());
                 }
@@ -812,9 +838,7 @@ impl Printer<'_> {
             // times: a register, a global, or a register's field with a constant or register key
             Stmt::Assign { targets, values }
                 if let ([target], [Expr::Binary(op, left, right)]) = (&targets[..], &values[..])
-                    && self.style.compound
-                    && **left == *target
-                    && compound(target)
+                    && (**left == ITSELF || self.style.compound && **left == *target && compound(target))
                     && let Some(symbol) = compound_symbol(*op, right) =>
             {
                 let target = self.expr(target, indent);
@@ -837,7 +861,7 @@ impl Printer<'_> {
                 let values = self.list(values, indent);
                 if values.is_empty() { "return".into() } else { format!("return {values}") }
             }
-            Stmt::If { cond, then_body, else_body } => {
+            Stmt::If { cond, then_body, else_body, .. } => {
                 let mut out = String::new();
                 self.if_chain(cond, then_body, else_body, indent, &mut out);
                 out
@@ -878,6 +902,32 @@ impl Printer<'_> {
                 out.push_str("end");
                 out
             }
+            Stmt::Class { local, shape, values } => {
+                let parent = if shape.extends { format!(" extends {}", self.prefix(&values[0], indent)) } else { String::new() };
+                let name = match shape.place {
+                    Place::New => self.declare(*local),
+                    Place::Assigned => self.local(*local),
+                    Place::Global => {
+                        let name = String::from_utf8_lossy(&shape.name).into_owned();
+                        self.scopes.last_mut().unwrap().locals[*local as usize] = Some(name.clone());
+                        name
+                    }
+                };
+                let pad = "\t".repeat(indent + 1);
+                let word = |member: &Member| if member.private { "private " } else { "" };
+                let mut out = format!("{}{}class {name}{parent}\n", if shape.place == Place::New { "local " } else { "" }, if shape.open { "open " } else { "" });
+                for field in &shape.fields {
+                    out.push_str(&format!("{pad}{} {}\n", if field.private { "private" } else { "public" }, String::from_utf8_lossy(&field.name)));
+                }
+                for (method, value) in shape.methods.iter().zip(&values[shape.extends as usize..]) {
+                    let Expr::Closure(closure) = value else { continue };
+                    let function = self.closure(closure, indent + 1);
+                    out.push_str(&format!("{pad}{}function {}{}\n", word(method), String::from_utf8_lossy(&method.name), &function["function".len()..]));
+                }
+                out.push_str(&"\t".repeat(indent));
+                out.push_str("end");
+                out
+            }
             Stmt::Break => "break".into(),
             Stmt::Continue => "continue".into(),
             Stmt::Do(body) => {
@@ -904,7 +954,7 @@ impl Printer<'_> {
         self.block(then_body, indent + 1, out);
         match else_body {
             [] => {}
-            [Stmt::If { cond, then_body, else_body }] => {
+            [Stmt::If { cond, then_body, else_body, .. }] => {
                 out.push_str(&pad);
                 out.push_str("else");
                 return self.if_chain(cond, then_body, else_body, indent, out);
@@ -1304,10 +1354,7 @@ impl Printer<'_> {
                 continue;
             }
             let name = self.declare_maybe_unused(p, "p");
-            params.push(match function.param_types.get(i).cloned().flatten() {
-                Some(t) if self.style.types => format!("{name}: {t}"),
-                _ => name,
-            });
+            params.push(self.typed(p, name));
         }
         if function.is_vararg {
             params.push("...".into());

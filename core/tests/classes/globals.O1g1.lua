@@ -1,0 +1,29 @@
+class Counter
+	public n
+	private _field1
+	function __init(self, _field1)
+		self.n = 0
+		self._field1 = _field1
+	end
+	function tick(self)
+		local function go()
+			self.n += self._field1
+		end
+		go()
+		go()
+		return self.n
+	end
+end
+local v1 = Counter(3)
+print(v1:tick(), v1:tick())
+local Late
+local function make(p2)
+	return Late(p2)
+end
+class Late
+	public v
+	function __init(self, v)
+		self.v = v
+	end
+end
+print(make(7).v)

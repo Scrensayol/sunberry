@@ -7,7 +7,7 @@ end
 local function fn3(_, _, c)
 	local v59
 	v59 = v59 or 6
-	return 1, (math.min(8, c))
+	return 1, math.min(8, c)
 end
 note(fn3(3, 2, 7))
 print(2)

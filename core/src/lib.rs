@@ -1,17 +1,23 @@
 pub mod ast;
 pub mod bytecode;
+mod class;
 pub mod disasm;
 mod flat;
 mod simplify;
 mod structure;
+mod types;
+mod unroll;
 mod hints;
 pub mod inline;
+mod known;
 mod lift;
 mod liveness;
 mod names;
 mod normalize;
 pub mod print;
+mod shape;
 mod validate;
+mod webs;
 
 pub use print::{Casing, Style};
 
@@ -164,22 +170,62 @@ fn rewritten(chunk: &bytecode::Chunk) -> bool {
     chunk.protos.iter().any(|p| p.insns().iter().any(|i| i.op == bytecode::Op::NOP))
 }
 
+// The chunk with the functions that test things already known untangled, each laid out the first way
+// that lifts; None if there are none
+fn settled(chunk: &bytecode::Chunk) -> Option<bytecode::Chunk> {
+    std::panic::catch_unwind(|| {
+        // (only O0 looks library functions up by name every time)
+        let optimized = chunk.protos.iter().any(|p| p.insns().iter().any(|i| i.op == bytecode::Op::GETIMPORT));
+        let up = if optimized { vec![Vec::new(); chunk.protos.len()] } else { known::upvalues(chunk) };
+        let untangled = chunk.protos.par_iter().zip(&up).map(|(p, up)| normalize::untangle(p, up, optimized)).collect::<Vec<_>>();
+        if untangled.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut out = chunk.clone();
+        for (id, ns) in untangled.into_iter().enumerate() {
+            let Some(ns) = ns else { continue };
+            let fits = SHAPES.iter().find_map(|&shape| {
+                let mut tried = chunk.clone();
+                (normalize::lay_out(&mut tried.protos[id], ns.clone(), shape) && lift::lift(&tried, id, None).is_ok()).then(|| tried.protos[id].clone())
+            });
+            if let Some(p) = fits {
+                out.protos[id] = p;
+            }
+        }
+        Some(out)
+    })
+    .ok()
+    .flatten()
+}
+
 // bytecode rewritten away from the compiler's shapes lifts once they're back (see normalize)
 fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Result<String, Error> {
     // (rewritten code goes back into shape before anything is tried)
     let rewritten = rewritten(chunk);
+    if !rewritten
+        && let Some(settled) = settled(chunk)
+        && let Ok(Ok(out)) = std::panic::catch_unwind(|| decompile_chunk(&settled, script, roblox))
+    {
+        return Ok(out);
+    }
     let plain = if rewritten { Err(Error::Unsupported { proto: 0, pc: 0, what: "rewritten code".into() }) } else { decompile_chunk(chunk, script, roblox) };
     plain.or_else(|mut e| {
         // (junk no compiler writes can trip this up: then it's just not something to undo)
         let Ok(cleaned) = std::panic::catch_unwind(|| chunk.protos.par_iter().map(normalize::clean).collect::<Vec<_>>()) else { return Err(e) };
-        for (i, &shape) in SHAPES[..6].iter().enumerate() {
+        // with what's already known followed through, where that changes anything; what's left can
+        // also be harder to lay out, so the rest is tried without
+        let settled = std::panic::catch_unwind(|| chunk.protos.par_iter().zip(&cleaned).map(|(p, ns)| normalize::clean_further(p, ns)).collect::<Vec<_>>());
+        let settled = settled.ok().filter(|s| s.iter().any(Option::is_some));
+        let further = settled.as_ref().map(|s| s.iter().zip(&cleaned).map(|(s, c)| s.as_ref().unwrap_or(c).clone()).collect::<Vec<_>>());
+        let ways = further.iter().chain([&cleaned]).flat_map(|c| SHAPES[..6].iter().map(move |s| (c, s)));
+        for (i, (cleaned, &shape)) in ways.enumerate() {
             // (code the compiler never writes can break the lifter's own expectations: a panic
             // in here is this fallback not working, not a crash)
             let attempt = std::panic::catch_unwind(|| {
                 let mut normal = chunk.clone();
                 normal.retry = !rewritten || i > 0;
                 let mut changed = false;
-                for (p, ns) in normal.protos.iter_mut().zip(&cleaned) {
+                for (p, ns) in normal.protos.iter_mut().zip(cleaned) {
                     changed |= normalize::lay_out(p, ns.clone(), shape);
                     if rewritten {
                         hints::settle_captures(p);
@@ -211,9 +257,10 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
             let mut chunk = chunk.clone();
             chunk.retry = true;
             let mut variants = vec![chunk.clone()];
-            variants.par_extend(SHAPES.par_iter().map(|&shape| {
+            let ways = further.iter().chain([&cleaned]).flat_map(|c| SHAPES.iter().map(move |s| (c, s))).collect::<Vec<_>>();
+            variants.par_extend(ways.into_par_iter().map(|(cleaned, &shape)| {
                 let mut normal = chunk.clone();
-                normal.protos.par_iter_mut().zip(&cleaned).for_each(|(p, ns)| {
+                normal.protos.par_iter_mut().zip(cleaned).for_each(|(p, ns)| {
                     normalize::lay_out(p, ns.clone(), shape);
                     if rewritten {
                         hints::settle_captures(p);
@@ -263,7 +310,7 @@ fn decompile_flat(chunk: &bytecode::Chunk, script: Naming, roblox: bool, lost: V
             .into_par_iter()
             .map(|id| {
                 if !created[id] {
-                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), param_types: Vec::new() });
+                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() });
                 }
                 if cells.flat[id] {
                     return flat::lift(chunk, id, &cells);
@@ -304,10 +351,18 @@ fn decompile_chunk(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Res
 }
 
 fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Naming, roblox: bool) -> Result<String, Error> {
-    for function in &mut functions {
+    class::resolve(&mut functions);
+    let rewritten = chunk.retry || rewritten(chunk);
+    let ranges = chunk.ranges.get_or_init(|| unroll::ranges(chunk));
+    let optimized = shape::never_spreads(&mut functions);
+    for (id, function) in functions.iter_mut().enumerate() {
+        webs::split(function, rewritten);
+        shape::shape(function, script.style.compound, rewritten);
         name_called_closures(&mut function.body, &mut function.names);
         tidy(&mut function.body);
+        unroll::reroll(function, unroll::evidence(chunk, id, ranges, optimized));
     }
+    shape::unwrap(&mut functions);
     // inlined closures nested a few deep would print as hundreds of megabytes of source
     if names::printed_statements(&functions, chunk.main) > 1_000_000 {
         return Err(Error::Unsupported { proto: chunk.main, pc: 0, what: "inlined closures that would print as more than a million statements".into() });
@@ -321,7 +376,14 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     // debug.info(f, "n") says
     let anonymous = chunk.protos.iter().map(|p| (p.lines.is_some() || p.stripped) && p.debug_name.is_none()).collect::<Vec<_>>();
     let lines = chunk.protos.iter().map(|p| if p.stripped { 0 } else { p.line_defined }).collect::<Vec<_>>();
-    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &lines, script.style, script.renames))
+    let types = functions
+        .iter_mut()
+        .map(|f| {
+            types::settle(f);
+            f.types.iter().map(|&t| types::name(t, &chunk.userdata_types, roblox)).collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &lines, &types, script.style, script.renames))
 }
 
 // Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode
@@ -371,7 +433,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
                     errors.push((id, e));
                 }
                 let proto = &chunk.protos[id];
-                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), param_types: Vec::new() };
+                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() };
                 (empty, inline::Raw { ok: false, params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), flags: Vec::new() })
             }
         })
@@ -499,7 +561,7 @@ fn name_called_closures(body: &mut Vec<ast::Stmt>, names: &mut Vec<Option<Vec<u8
         let mut found = Vec::new();
         match &mut body[i] {
             Stmt::Call(e) | Stmt::If { cond: e, .. } => take(e, names, &mut found),
-            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } => values.iter_mut().for_each(|v| take(v, names, &mut found)),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| take(v, names, &mut found)),
             Stmt::Assign { targets, values } => targets.iter_mut().chain(values.iter_mut()).for_each(|v| take(v, names, &mut found)),
             Stmt::NumericFor { from, to, step, .. } => {
                 take(from, names, &mut found);
@@ -517,7 +579,7 @@ fn name_called_closures(body: &mut Vec<ast::Stmt>, names: &mut Vec<Option<Vec<u8
 }
 
 fn flags(function: &ast::Function) -> Vec<bool> {
-    function.params.iter().enumerate().map(|(i, _)| function.param_types.get(i).is_some_and(|t| t.as_deref() == Some("boolean"))).collect()
+    function.params.iter().map(|&p| function.types.get(p as usize) == Some(&1)).collect()
 }
 
 // Junk some scripts carry to slow decompilers down (`if v or v or v ... then end`, hundreds of
@@ -535,7 +597,7 @@ fn tidy(body: &mut Vec<ast::Stmt>) {
             _ => {}
         }
     }
-    body.retain(|stmt| !matches!(stmt, Stmt::If { cond, then_body, else_body } if then_body.is_empty() && else_body.is_empty() && inert(cond)));
+    body.retain(|stmt| !matches!(stmt, Stmt::If { cond, then_body, else_body, .. } if then_body.is_empty() && else_body.is_empty() && inert(cond)));
 }
 
 fn tidy_condition(e: ast::Expr) -> ast::Expr {

@@ -57,9 +57,7 @@ local function scan(list, limit)
 				return
 			end
 		until #list <= i
-		return
-	end
-	if limit then
+	elseif limit then
 		count += 1
 	end
 end
@@ -107,7 +105,7 @@ local function hasKeys(folder)
 		or (if Y then Y:IsA("FloatCurve") and #Y:GetKeys() > 0 else false)
 		or (if Z then Z:IsA("FloatCurve") and #Z:GetKeys() > 0 else false)
 end
-print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), (hasKeys({Y = curve({1, 2})})))
+print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), hasKeys({Y = curve({1, 2})}))
 local flag = count > 3
 local v1 = print
 local v2 = count
@@ -118,7 +116,7 @@ v1(v2, v3, v4, "outside doc")
 print(
 	pick({payload = {kind = 2}, price = 7}),
 	pick({payload = 1, request = {kind = 5}, price = 8}),
-	(pick({payload = {}, price = 9}))
+	pick({payload = {}, price = 9})
 )
 local v6 = print
 local v7 = flag

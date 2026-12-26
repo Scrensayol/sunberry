@@ -69,7 +69,13 @@ fn constant(proto: &Proto, k: &Constant) -> String {
             format!("table {{{}}}", keys.join(", "))
         }
         Constant::Closure(f) => format!("closure function {f}"),
-        Constant::ClassShape => "class shape".into(),
+        Constant::ClassShape(c) => {
+            let name = |i: &u32| proto.string(*i).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or("?".into());
+            let list = |names: &[u32], private: u8| {
+                names.iter().map(name).chain((private > 0).then(|| format!("{private} private"))).collect::<Vec<_>>().join(", ")
+            };
+            format!("class {} fields {{{}}} methods {{{}}}", name(&c.name), list(&c.fields, c.private_fields), list(&c.methods, c.private_methods))
+        }
     }
 }
 
@@ -118,6 +124,13 @@ fn instruction(proto: &Proto, i: &Insn) -> String {
         FASTCALL2K => format!("builtin {a} R{b} {} skip={c}", k(i.aux)),
         FASTCALL3 => format!("builtin {a} R{b} R{} R{} skip={c}", i.aux & 0xff, (i.aux >> 8) & 0xff),
         FASTPCALL => format!("{} args={b} skip={c}", if a == 0 { "pcall" } else { "xpcall" }),
+        NEWCLASS => format!("R{a} {}{}{}", k(i.aux), if b == 255 { String::new() } else { format!(" extends R{b}") }, if c & 1 != 0 { " open" } else { "" }),
+        NEWCLASSMEMBER if b & 1 != 0 => format!("R{a} private #{} R{c}", i.aux & 0xff),
+        NEWCLASSMEMBER => format!("R{a} {} R{c}", k(i.aux)),
+        CONSTRUCT => format!("R{a} for R{b} slot={}", i.aux),
+        GETPRIVATEFIELD | SETPRIVATEFIELD => {
+            format!("R{a} R{b} class U{c} {}#{}{}", if i.aux >> 8 & 1 != 0 { "method " } else { "" }, i.aux & 0xff, if i.aux >> 9 & 1 != 0 { " call" } else { "" })
+        }
         CMPPROTO => format!("R{a} proto={}{}", i.aux, to()),
         _ => format!("{a} {b} {c} aux={}", i.aux),
     };

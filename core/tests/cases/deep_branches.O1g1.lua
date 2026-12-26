@@ -209,417 +209,417 @@ else
 	v3 = if v4 < v1 then v3 - 1 else v3 * 2
 end
 local v5 = (v1 + 2) % 4
-local v6 = if v5 == 0 then v3 + 2 elseif v1 > 2 then v3 - 1 else v3 * 2
+v3 = if v5 == 0 then v3 + 2 elseif v1 > 2 then v3 - 1 else v3 * 2
 if (v1 + 3) % 5 == 0 then
-	v6 += 3
+	v3 += 3
 else
-	local v7 = 3
-	v6 = if v7 < v1 then v6 - 1 else v6 * 2
+	local v6 = 3
+	v3 = if v6 < v1 then v3 - 1 else v3 * 2
 end
-local v8 = (v1 + 4) % 6
-local v9 = if v8 == 0 then v6 + 4 elseif v1 > 4 then v6 - 1 else v6 * 2
+local v7 = (v1 + 4) % 6
+v3 = if v7 == 0 then v3 + 4 elseif v1 > 4 then v3 - 1 else v3 * 2
 if (v1 + 5) % 7 == 0 then
-	v9 += 5
+	v3 += 5
 else
-	local v10 = 5
-	v9 = if v10 < v1 then v9 - 1 else v9 * 2
+	local v8 = 5
+	v3 = if v8 < v1 then v3 - 1 else v3 * 2
 end
-local v11 = (v1 + 6) % 8
-local v12 = if v11 == 0 then v9 + 6 elseif v1 > 6 then v9 - 1 else v9 * 2
+local v9 = (v1 + 6) % 8
+v3 = if v9 == 0 then v3 + 6 elseif v1 > 6 then v3 - 1 else v3 * 2
 if (v1 + 7) % 2 == 0 then
-	v12 += 7
+	v3 += 7
 else
-	local v13 = 7
-	v12 = if v13 < v1 then v12 - 1 else v12 * 2
+	local v10 = 7
+	v3 = if v10 < v1 then v3 - 1 else v3 * 2
 end
-local v14 = (v1 + 8) % 3
-local v15 = if v14 == 0 then v12 + 8 elseif v1 > 8 then v12 - 1 else v12 * 2
+local v11 = (v1 + 8) % 3
+v3 = if v11 == 0 then v3 + 8 elseif v1 > 8 then v3 - 1 else v3 * 2
 if (v1 + 9) % 4 == 0 then
-	v15 += 9
+	v3 += 9
 else
-	local v16 = 9
-	v15 = if v16 < v1 then v15 - 1 else v15 * 2
+	local v12 = 9
+	v3 = if v12 < v1 then v3 - 1 else v3 * 2
 end
-local v17 = (v1 + 10) % 5
-local v18 = if v17 == 0 then v15 + 10 elseif v1 > 10 then v15 - 1 else v15 * 2
+local v13 = (v1 + 10) % 5
+v3 = if v13 == 0 then v3 + 10 elseif v1 > 10 then v3 - 1 else v3 * 2
 if (v1 + 11) % 6 == 0 then
-	v18 += 11
+	v3 += 11
 else
-	local v19 = 11
-	v18 = if v19 < v1 then v18 - 1 else v18 * 2
+	local v14 = 11
+	v3 = if v14 < v1 then v3 - 1 else v3 * 2
 end
-local v20 = (v1 + 12) % 7
-local v21 = if v20 == 0 then v18 + 12 elseif v1 > 12 then v18 - 1 else v18 * 2
+local v15 = (v1 + 12) % 7
+v3 = if v15 == 0 then v3 + 12 elseif v1 > 12 then v3 - 1 else v3 * 2
 if (v1 + 13) % 8 == 0 then
-	v21 += 13
+	v3 += 13
 else
-	local v22 = 0
-	v21 = if v22 < v1 then v21 - 1 else v21 * 2
+	local v16 = 0
+	v3 = if v16 < v1 then v3 - 1 else v3 * 2
 end
-local v23 = (v1 + 14) % 2
-local v24 = if v23 == 0 then v21 + 14 elseif v1 > 1 then v21 - 1 else v21 * 2
+local v17 = (v1 + 14) % 2
+v3 = if v17 == 0 then v3 + 14 elseif v1 > 1 then v3 - 1 else v3 * 2
 if (v1 + 15) % 3 == 0 then
-	v24 += 15
+	v3 += 15
 else
-	local v25 = 2
-	v24 = if v25 < v1 then v24 - 1 else v24 * 2
+	local v18 = 2
+	v3 = if v18 < v1 then v3 - 1 else v3 * 2
 end
-local v26 = (v1 + 16) % 4
-local v27 = if v26 == 0 then v24 + 16 elseif v1 > 3 then v24 - 1 else v24 * 2
+local v19 = (v1 + 16) % 4
+v3 = if v19 == 0 then v3 + 16 elseif v1 > 3 then v3 - 1 else v3 * 2
 if (v1 + 17) % 5 == 0 then
-	v27 += 17
+	v3 += 17
 else
-	local v28 = 4
-	v27 = if v28 < v1 then v27 - 1 else v27 * 2
+	local v20 = 4
+	v3 = if v20 < v1 then v3 - 1 else v3 * 2
 end
-local v29 = (v1 + 18) % 6
-local v30 = if v29 == 0 then v27 + 18 elseif v1 > 5 then v27 - 1 else v27 * 2
+local v21 = (v1 + 18) % 6
+v3 = if v21 == 0 then v3 + 18 elseif v1 > 5 then v3 - 1 else v3 * 2
 if (v1 + 19) % 7 == 0 then
-	v30 += 19
+	v3 += 19
 else
-	local v31 = 6
-	v30 = if v31 < v1 then v30 - 1 else v30 * 2
+	local v22 = 6
+	v3 = if v22 < v1 then v3 - 1 else v3 * 2
 end
-local v32 = (v1 + 20) % 8
-local v33 = if v32 == 0 then v30 + 20 elseif v1 > 7 then v30 - 1 else v30 * 2
+local v23 = (v1 + 20) % 8
+v3 = if v23 == 0 then v3 + 20 elseif v1 > 7 then v3 - 1 else v3 * 2
 if (v1 + 21) % 2 == 0 then
-	v33 += 21
+	v3 += 21
 else
-	local v34 = 8
-	v33 = if v34 < v1 then v33 - 1 else v33 * 2
+	local v24 = 8
+	v3 = if v24 < v1 then v3 - 1 else v3 * 2
 end
-local v35 = (v1 + 22) % 3
-local v36 = if v35 == 0 then v33 + 22 elseif v1 > 9 then v33 - 1 else v33 * 2
+local v25 = (v1 + 22) % 3
+v3 = if v25 == 0 then v3 + 22 elseif v1 > 9 then v3 - 1 else v3 * 2
 if (v1 + 23) % 4 == 0 then
-	v36 += 23
+	v3 += 23
 else
-	local v37 = 10
-	v36 = if v37 < v1 then v36 - 1 else v36 * 2
+	local v26 = 10
+	v3 = if v26 < v1 then v3 - 1 else v3 * 2
 end
-local v38 = (v1 + 24) % 5
-local v39 = if v38 == 0 then v36 + 24 elseif v1 > 11 then v36 - 1 else v36 * 2
+local v27 = (v1 + 24) % 5
+v3 = if v27 == 0 then v3 + 24 elseif v1 > 11 then v3 - 1 else v3 * 2
 if (v1 + 25) % 6 == 0 then
-	v39 += 25
+	v3 += 25
 else
-	local v40 = 12
-	v39 = if v40 < v1 then v39 - 1 else v39 * 2
+	local v28 = 12
+	v3 = if v28 < v1 then v3 - 1 else v3 * 2
 end
-local v41 = (v1 + 26) % 7
-local v42 = if v41 == 0 then v39 + 26 elseif v1 > 0 then v39 - 1 else v39 * 2
+local v29 = (v1 + 26) % 7
+v3 = if v29 == 0 then v3 + 26 elseif v1 > 0 then v3 - 1 else v3 * 2
 if (v1 + 27) % 8 == 0 then
-	v42 += 27
+	v3 += 27
 else
-	local v43 = 1
-	v42 = if v43 < v1 then v42 - 1 else v42 * 2
+	local v30 = 1
+	v3 = if v30 < v1 then v3 - 1 else v3 * 2
 end
-local v44 = (v1 + 28) % 2
-local v45 = if v44 == 0 then v42 + 28 elseif v1 > 2 then v42 - 1 else v42 * 2
+local v31 = (v1 + 28) % 2
+v3 = if v31 == 0 then v3 + 28 elseif v1 > 2 then v3 - 1 else v3 * 2
 if (v1 + 29) % 3 == 0 then
-	v45 += 29
+	v3 += 29
 else
-	local v46 = 3
-	v45 = if v46 < v1 then v45 - 1 else v45 * 2
+	local v32 = 3
+	v3 = if v32 < v1 then v3 - 1 else v3 * 2
 end
-local v47 = (v1 + 30) % 4
-local v48 = if v47 == 0 then v45 + 30 elseif v1 > 4 then v45 - 1 else v45 * 2
+local v33 = (v1 + 30) % 4
+v3 = if v33 == 0 then v3 + 30 elseif v1 > 4 then v3 - 1 else v3 * 2
 if (v1 + 31) % 5 == 0 then
-	v48 += 31
+	v3 += 31
 else
-	local v49 = 5
-	v48 = if v49 < v1 then v48 - 1 else v48 * 2
+	local v34 = 5
+	v3 = if v34 < v1 then v3 - 1 else v3 * 2
 end
-local v50 = (v1 + 32) % 6
-local v51 = if v50 == 0 then v48 + 32 elseif v1 > 6 then v48 - 1 else v48 * 2
+local v35 = (v1 + 32) % 6
+v3 = if v35 == 0 then v3 + 32 elseif v1 > 6 then v3 - 1 else v3 * 2
 if (v1 + 33) % 7 == 0 then
-	v51 += 33
+	v3 += 33
 else
-	local v52 = 7
-	v51 = if v52 < v1 then v51 - 1 else v51 * 2
+	local v36 = 7
+	v3 = if v36 < v1 then v3 - 1 else v3 * 2
 end
-local v53 = (v1 + 34) % 8
-local v54 = if v53 == 0 then v51 + 34 elseif v1 > 8 then v51 - 1 else v51 * 2
+local v37 = (v1 + 34) % 8
+v3 = if v37 == 0 then v3 + 34 elseif v1 > 8 then v3 - 1 else v3 * 2
 if (v1 + 35) % 2 == 0 then
-	v54 += 35
+	v3 += 35
 else
-	local v55 = 9
-	v54 = if v55 < v1 then v54 - 1 else v54 * 2
+	local v38 = 9
+	v3 = if v38 < v1 then v3 - 1 else v3 * 2
 end
-local v56 = (v1 + 36) % 3
-local v57 = if v56 == 0 then v54 + 36 elseif v1 > 10 then v54 - 1 else v54 * 2
+local v39 = (v1 + 36) % 3
+v3 = if v39 == 0 then v3 + 36 elseif v1 > 10 then v3 - 1 else v3 * 2
 if (v1 + 37) % 4 == 0 then
-	v57 += 37
+	v3 += 37
 else
-	local v58 = 11
-	v57 = if v58 < v1 then v57 - 1 else v57 * 2
+	local v40 = 11
+	v3 = if v40 < v1 then v3 - 1 else v3 * 2
 end
-local v59 = (v1 + 38) % 5
-local v60 = if v59 == 0 then v57 + 38 elseif v1 > 12 then v57 - 1 else v57 * 2
+local v41 = (v1 + 38) % 5
+v3 = if v41 == 0 then v3 + 38 elseif v1 > 12 then v3 - 1 else v3 * 2
 if (v1 + 39) % 6 == 0 then
-	v60 += 39
+	v3 += 39
 else
-	local v61 = 0
-	v60 = if v61 < v1 then v60 - 1 else v60 * 2
+	local v42 = 0
+	v3 = if v42 < v1 then v3 - 1 else v3 * 2
 end
-local v62 = (v1 + 40) % 7
-local v63 = if v62 == 0 then v60 + 40 elseif v1 > 1 then v60 - 1 else v60 * 2
+local v43 = (v1 + 40) % 7
+v3 = if v43 == 0 then v3 + 40 elseif v1 > 1 then v3 - 1 else v3 * 2
 if (v1 + 41) % 8 == 0 then
-	v63 += 41
+	v3 += 41
 else
-	local v64 = 2
-	v63 = if v64 < v1 then v63 - 1 else v63 * 2
+	local v44 = 2
+	v3 = if v44 < v1 then v3 - 1 else v3 * 2
 end
-local v65 = (v1 + 42) % 2
-local v66 = if v65 == 0 then v63 + 42 elseif v1 > 3 then v63 - 1 else v63 * 2
+local v45 = (v1 + 42) % 2
+v3 = if v45 == 0 then v3 + 42 elseif v1 > 3 then v3 - 1 else v3 * 2
 if (v1 + 43) % 3 == 0 then
-	v66 += 43
+	v3 += 43
 else
-	local v67 = 4
-	v66 = if v67 < v1 then v66 - 1 else v66 * 2
+	local v46 = 4
+	v3 = if v46 < v1 then v3 - 1 else v3 * 2
 end
-local v68 = (v1 + 44) % 4
-local v69 = if v68 == 0 then v66 + 44 elseif v1 > 5 then v66 - 1 else v66 * 2
+local v47 = (v1 + 44) % 4
+v3 = if v47 == 0 then v3 + 44 elseif v1 > 5 then v3 - 1 else v3 * 2
 if (v1 + 45) % 5 == 0 then
-	v69 += 45
+	v3 += 45
 else
-	local v70 = 6
-	v69 = if v70 < v1 then v69 - 1 else v69 * 2
+	local v48 = 6
+	v3 = if v48 < v1 then v3 - 1 else v3 * 2
 end
-local v71 = (v1 + 46) % 6
-local v72 = if v71 == 0 then v69 + 46 elseif v1 > 7 then v69 - 1 else v69 * 2
+local v49 = (v1 + 46) % 6
+v3 = if v49 == 0 then v3 + 46 elseif v1 > 7 then v3 - 1 else v3 * 2
 if (v1 + 47) % 7 == 0 then
-	v72 += 47
+	v3 += 47
 else
-	local v73 = 8
-	v72 = if v73 < v1 then v72 - 1 else v72 * 2
+	local v50 = 8
+	v3 = if v50 < v1 then v3 - 1 else v3 * 2
 end
-local v74 = (v1 + 48) % 8
-local v75 = if v74 == 0 then v72 + 48 elseif v1 > 9 then v72 - 1 else v72 * 2
+local v51 = (v1 + 48) % 8
+v3 = if v51 == 0 then v3 + 48 elseif v1 > 9 then v3 - 1 else v3 * 2
 if (v1 + 49) % 2 == 0 then
-	v75 += 49
+	v3 += 49
 else
-	local v76 = 10
-	v75 = if v76 < v1 then v75 - 1 else v75 * 2
+	local v52 = 10
+	v3 = if v52 < v1 then v3 - 1 else v3 * 2
 end
-local v77 = (v1 + 50) % 3
-local v78 = if v77 == 0 then v75 + 50 elseif v1 > 11 then v75 - 1 else v75 * 2
+local v53 = (v1 + 50) % 3
+v3 = if v53 == 0 then v3 + 50 elseif v1 > 11 then v3 - 1 else v3 * 2
 if (v1 + 51) % 4 == 0 then
-	v78 += 51
+	v3 += 51
 else
-	local v79 = 12
-	v78 = if v79 < v1 then v78 - 1 else v78 * 2
+	local v54 = 12
+	v3 = if v54 < v1 then v3 - 1 else v3 * 2
 end
-local v80 = (v1 + 52) % 5
-local v81 = if v80 == 0 then v78 + 52 elseif v1 > 0 then v78 - 1 else v78 * 2
+local v55 = (v1 + 52) % 5
+v3 = if v55 == 0 then v3 + 52 elseif v1 > 0 then v3 - 1 else v3 * 2
 if (v1 + 53) % 6 == 0 then
-	v81 += 53
+	v3 += 53
 else
-	local v82 = 1
-	v81 = if v82 < v1 then v81 - 1 else v81 * 2
+	local v56 = 1
+	v3 = if v56 < v1 then v3 - 1 else v3 * 2
 end
-local v83 = (v1 + 54) % 7
-local v84 = if v83 == 0 then v81 + 54 elseif v1 > 2 then v81 - 1 else v81 * 2
+local v57 = (v1 + 54) % 7
+v3 = if v57 == 0 then v3 + 54 elseif v1 > 2 then v3 - 1 else v3 * 2
 if (v1 + 55) % 8 == 0 then
-	v84 += 55
+	v3 += 55
 else
-	local v85 = 3
-	v84 = if v85 < v1 then v84 - 1 else v84 * 2
+	local v58 = 3
+	v3 = if v58 < v1 then v3 - 1 else v3 * 2
 end
-local v86 = (v1 + 56) % 2
-local v87 = if v86 == 0 then v84 + 56 elseif v1 > 4 then v84 - 1 else v84 * 2
+local v59 = (v1 + 56) % 2
+v3 = if v59 == 0 then v3 + 56 elseif v1 > 4 then v3 - 1 else v3 * 2
 if (v1 + 57) % 3 == 0 then
-	v87 += 57
+	v3 += 57
 else
-	local v88 = 5
-	v87 = if v88 < v1 then v87 - 1 else v87 * 2
+	local v60 = 5
+	v3 = if v60 < v1 then v3 - 1 else v3 * 2
 end
-local v89 = (v1 + 58) % 4
-local v90 = if v89 == 0 then v87 + 58 elseif v1 > 6 then v87 - 1 else v87 * 2
+local v61 = (v1 + 58) % 4
+v3 = if v61 == 0 then v3 + 58 elseif v1 > 6 then v3 - 1 else v3 * 2
 if (v1 + 59) % 5 == 0 then
-	v90 += 59
+	v3 += 59
 else
-	local v91 = 7
-	v90 = if v91 < v1 then v90 - 1 else v90 * 2
+	local v62 = 7
+	v3 = if v62 < v1 then v3 - 1 else v3 * 2
 end
-print(v90)
-local v92 = 0
+print(v3)
+local v63 = 0
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 0 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 1 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 2 then
-	v92 += 1
+	v63 += 1
 end
 if v1 == 3 then
-	v92 += 1
+	v63 += 1
 end
-print(v92)
+print(v63)

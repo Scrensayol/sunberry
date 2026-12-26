@@ -18,8 +18,7 @@ for i = 1, 3 do
 	t.n += i
 	t.n *= 2
 	t.list[i] = i
-	local list = t.list
-	list[i] ^= 2
+	t.list[i] ^= 2
 	count -= 1
 end
 local g = 0
@@ -37,4 +36,4 @@ local v3 = t.list[3]
 local v4 = count
 bump()
 local v5 = g
-v1(v2, n, v3, v4, v5, (bump()))
+v1(v2, n, v3, v4, v5, bump())

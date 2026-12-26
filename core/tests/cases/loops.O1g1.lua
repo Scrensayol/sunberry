@@ -125,8 +125,7 @@ local function g2(p23)
 		if v13 == 1 then
 			print("one")
 			return
-		end
-		if v13 == 2 then
+		elseif v13 == 2 then
 			print("two")
 			return
 		end

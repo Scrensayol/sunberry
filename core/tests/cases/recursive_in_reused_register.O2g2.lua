@@ -24,7 +24,7 @@ local v3
 if type(t2) == "table" then
 	local most2 = 0
 	for _, v4 in t2 do
-		most2 = math.max(most2, (depth(v4)))
+		most2 = math.max(most2, depth(v4))
 	end
 	v3 = most2 + 1
 else

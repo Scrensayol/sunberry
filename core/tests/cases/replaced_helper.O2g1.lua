@@ -29,6 +29,6 @@ local function say(p10)
 		table.insert(v1, p10)
 	end
 end
-v2.fetch(nil, say("a"), say("b"), (say("c")))()
-v2.fetch("x", say("d"), say("e"), (say("f")))()
+v2.fetch(nil, say("a"), say("b"), say("c"))()
+v2.fetch("x", say("d"), say("e"), say("f"))()
 print(table.concat(v1, ","), v1.x)

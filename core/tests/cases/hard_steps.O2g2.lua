@@ -9,9 +9,9 @@ local function counter(start)
 	end
 end
 local add2, get = counter(2)
-add2(1)
-add2(2)
-add2(3)
+for i = 1, 3 do
+	add2(i)
+end
 local seen = {}
 for word in string.gmatch("one two three", "%a+") do
 	if #word > 3 then

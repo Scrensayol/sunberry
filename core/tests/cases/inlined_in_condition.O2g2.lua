@@ -99,7 +99,7 @@ if v6 < v8 - d then
 else
 	local v13 = if a2 % 2 == 0 then 1 else 2 - (if d < d then a2 else d)
 end
-b = (f3(6 - c, (f3(b, d))) + d) % 997
+b = (f3(6 - c, f3(b, d)) + d) % 997
 print(-3, if c == b then b - d else f3(d, 1))
 local l9029 = f1(c, a2) - b - d
 local x12 = 3
@@ -155,7 +155,7 @@ local v31 = f1
 local x19 = b
 local v32, v33 = two(c)
 x19 = v32
-v30(v31(v33, (f0(b, d))), (f0(math.abs(d), if b < d then c else a2)))
+v30(v31(v33, f0(b, d)), f0(math.abs(d), if b < d then c else a2))
 a2 = (if c * 6 == f3(c, b) then a2 else a2) % 997
 local v34 = a2 % 2 == 0
 if not v34 then
@@ -170,5 +170,5 @@ end
 local v37 = print
 local v38 = c
 log[#log + 1] = 0
-v37(v38, (f3(b, 2)))
+v37(v38, f3(b, 2))
 print(a2, b, c, d, g, T.n, #log, log[1], log[#log])

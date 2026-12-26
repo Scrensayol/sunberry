@@ -18,8 +18,7 @@ for i = 1, 3 do
 	v3.n += i
 	v3.n *= 2
 	v3.list[i] = i
-	local list = v3.list
-	list[i] ^= 2
+	v3.list[i] ^= 2
 	v2 -= 1
 end
 local v5 = 0
