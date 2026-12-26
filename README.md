@@ -173,6 +173,16 @@ The Settings page is only for the master and applies to everyone: whether script
 
 If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
 
+#### On the internet, through Cloudflare
+
+With a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on the same machine, no port has to be open:
+
+```bash
+sunberry serve --dashboard --cloudflare --captcha captcha.keys
+```
+
+`--cloudflare` limits how much each visitor can ask for, and lets each account decompile two scripts at a time (the master has no limit). `--captcha` adds a [Turnstile](https://developers.cloudflare.com/turnstile/) captcha to signing in: put its site key on the first line of the file and its secret key on the second. People on your own network, who don't come through the tunnel, get neither.
+
 ### Just a key, no dashboard
 
 ```bash

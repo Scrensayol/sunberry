@@ -149,7 +149,7 @@ impl Sessions {
 }
 
 // (one IPv6 connection has 2^64 addresses to try from)
-fn network(from: IpAddr) -> IpAddr {
+pub fn network(from: IpAddr) -> IpAddr {
     match from.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !(u64::MAX as u128)).into()),
         v4 => v4,

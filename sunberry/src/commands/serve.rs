@@ -1,15 +1,16 @@
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
     time::Instant,
 };
 
 use axum::{
-    Router,
+    Extension, Router,
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
+    middleware,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -26,6 +27,7 @@ use crate::commands::{
     ai::{Own, Provider},
     dashboard::{self, History},
     decompile_no_io,
+    front::{self, Front, Visitor},
     options::Options as Wanted,
     sealed::{Id, Key, Lock, Opened, Refused},
     session::Sessions,
@@ -42,6 +44,8 @@ pub struct Options {
     pub key_file: Option<PathBuf>,
     pub dashboard: bool,
     pub data: Option<PathBuf>,
+    pub cloudflare: bool,
+    pub captcha: Option<PathBuf>,
     pub renamer: Renamer,
 }
 
@@ -77,12 +81,14 @@ struct Server {
     asking: Semaphore,
     // what the dashboard shows, when there is one
     history: Option<Arc<History>>,
+    front: Arc<Front>,
 }
 
 type Answer = (StatusCode, String);
 
 pub async fn serve(options: Options) -> Result<(), std::io::Error> {
-    let Options { port, luau, lua51, core, key_file, dashboard, data, renamer } = options;
+    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, renamer } = options;
+    let front = Arc::new(Front::new(cloudflare, captcha.as_deref())?);
     renamer.ai.check()?;
     let access = if dashboard {
         let dir = data.unwrap_or_else(accounts::default_dir);
@@ -125,6 +131,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         history,
+        front: front.clone(),
     });
 
     // Build our application with a route
@@ -138,9 +145,9 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
     }
     if dashboard {
         app = app
-            .route("/dashboard", get(|| async { dashboard::page("") }))
+            .route("/dashboard", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
             .route("/dashboard/", get(|| async { Redirect::permanent("/dashboard") }))
-            .route("/dashboard/{file}", get(|Path(file): Path<String>| async move { dashboard::page(&file) }))
+            .route("/dashboard/{file}", get(|Path(file): Path<String>, State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page(&file, server.asks(who)) }))
             .route("/api/hello", get(hello))
             .route("/api/sign-in", post(sign_in).layer(DefaultBodyLimit::max(16 << 10)))
             .route("/api/dashboard", post(ask));
@@ -149,7 +156,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
 
     // output is a few MB of text that gzips ~7x, and clients that don't ask for it
     // (no Accept-Encoding) still get it plain
-    let app = app.layer(CompressionLayer::new()).layer(DefaultBodyLimit::max(MAX_BODY));
+    let app = app.layer(middleware::from_fn_with_state(front, front::guard)).layer(CompressionLayer::new()).layer(DefaultBodyLimit::max(MAX_BODY));
 
     // Run the web server
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
@@ -232,15 +239,26 @@ fn seal(key: &Key, salt: &[u8; 16], text: &str) -> Answer {
 }
 
 // How to sign in, and the public key to do it with
-async fn hello(State(server): State<Arc<Server>>) -> Answer {
+async fn hello(State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>) -> Answer {
     let Access::Accounts(accounts) = &server.access else { return no(StatusCode::NOT_FOUND, "nothing to sign in to") };
     match server.sessions.hello() {
-        Ok(public) => (StatusCode::OK, json!({ "mode": accounts.book().mode, "key": BASE64_STANDARD.encode(public) }).to_string()),
+        Ok(public) => {
+            let captcha = server.front.captcha.as_ref().filter(|_| who.outside).map(|c| &c.site);
+            (StatusCode::OK, json!({ "mode": accounts.book().mode, "key": BASE64_STANDARD.encode(public), "captcha": captcha }).to_string())
+        }
         Err(e) => no(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
 // in a sign-in, sealed with the key it agreed on
+#[derive(Deserialize)]
+struct SignIn {
+    #[serde(default)]
+    captcha: Option<String>,
+    #[serde(flatten)]
+    enter: Enter,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "with", rename_all = "lowercase")]
 enum Enter {
@@ -251,7 +269,7 @@ enum Enter {
     Invite { invite: String, name: String, password: String, stay: bool },
 }
 
-async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(from): ConnectInfo<SocketAddr>, body: Bytes) -> Answer {
+async fn sign_in(State(server): State<Arc<Server>>, Extension(from): Extension<Visitor>, body: Bytes) -> Answer {
     let Access::Accounts(accounts) = &server.access else { return no(StatusCode::NOT_FOUND, "nothing to sign in to") };
     let refused = || no(StatusCode::UNAUTHORIZED, "That key doesn't work here.");
     let Ok(message) = BASE64_STANDARD.decode(body.trim_ascii()) else { return refused() };
@@ -265,7 +283,10 @@ async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(from): ConnectIn
         Err(Refused::Forged) => return refused(),
     };
     let entered = match serde_json::from_slice(&opened.text) {
-        Ok(enter) => server.clone().enter(enter, key, api_key, from.ip()).await,
+        Ok(SignIn { captcha, enter }) => match server.front.human(captcha, from).await {
+            Ok(()) => server.clone().enter(enter, key, api_key, from).await,
+            Err(why) => Err(why),
+        },
         Err(_) => Err("That sign-in doesn't read.".into()),
     };
     seal(&opened.key, &opened.salt, &reply(entered))
@@ -308,13 +329,13 @@ enum Ask {
     Clear,
 }
 
-async fn ask(State(server): State<Arc<Server>>, ConnectInfo(from): ConnectInfo<SocketAddr>, body: Bytes) -> Answer {
+async fn ask(State(server): State<Arc<Server>>, Extension(from): Extension<Visitor>, body: Bytes) -> Answer {
     let opened = match server.open(&body) {
         Ok(opened) => opened,
         Err(answer) => return answer,
     };
     let answer = match (opened.who.session, &opened.who.account, serde_json::from_slice(&opened.text)) {
-        (Some(session), Some(account), Ok(ask)) => server.clone().asked(ask, session, account, from.ip()).await,
+        (Some(session), Some(account), Ok(ask)) => server.clone().asked(ask, session, account, from).await,
         (_, _, Err(_)) => Err("That request doesn't read.".into()),
         _ => Err("Sign in first.".into()),
     };
@@ -364,7 +385,20 @@ impl Server {
         let uri = std::str::from_utf8(&request[..at]).ok().and_then(|q| format!("/?{q}").parse().ok());
         let query = uri.and_then(|uri| Query::<LuauQuery>::try_from_uri(&uri).ok());
         let Some(Query(query)) = query else { return "-- sunberry: options that don't read\n".into() };
+        // (whoever runs the server doesn't wait behind themselves)
+        let _turn = match who.account.as_ref().filter(|a| !a.master) {
+            Some(account) => match self.front.turn(&account.id).await {
+                Some(turn) => Some(turn),
+                None => return "-- sunberry: you're sending too many scripts at once. Try this one again in a moment\n".into(),
+            },
+            None => None,
+        };
         self.either(query, Bytes::copy_from_slice(&request[at + 1..]), who).await
+    }
+
+    // whether this visitor gets a captcha on the sign-in page
+    fn asks(&self, who: Visitor) -> bool {
+        who.outside && self.front.captcha.is_some()
     }
 
     async fn either(&self, query: LuauQuery, body: Bytes, who: &Caller) -> String {
@@ -387,7 +421,7 @@ impl Server {
         .map_err(|e| e.to_string())?
     }
 
-    async fn enter(self: Arc<Self>, enter: Enter, key: Key, api_key: Option<Id>, from: IpAddr) -> Result<Value, String> {
+    async fn enter(self: Arc<Self>, enter: Enter, key: Key, api_key: Option<Id>, Visitor { ip: from, .. }: Visitor) -> Result<Value, String> {
         const WAIT: &str = "Too many tries. Wait five minutes.";
         let Access::Accounts(accounts) = &self.access else { return Err("There are no accounts here.".into()) };
         let mode = accounts.book().mode;
@@ -428,7 +462,7 @@ impl Server {
         Ok(json!({}))
     }
 
-    async fn asked(self: Arc<Self>, ask: Ask, session: Id, me: &Account, from: IpAddr) -> Result<Value, String> {
+    async fn asked(self: Arc<Self>, ask: Ask, session: Id, me: &Account, Visitor { ip: from, .. }: Visitor) -> Result<Value, String> {
         let (Access::Accounts(accounts), Some(history)) = (&self.access, &self.history) else { return Err("There's no dashboard here.".into()) };
         let book = accounts.book();
         let only = (!me.master).then_some(me.id.as_str());

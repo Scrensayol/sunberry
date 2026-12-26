@@ -46,7 +46,7 @@ fn run() -> Result<(), std::io::Error> {
         commands::Commands::Disasm { input, encode_key } => commands::disasm(&input, encode_key)?,
         // only the server needs the async runtime and the logger: starting them for a
         // one-shot decompile costs more CPU than the decompile itself on a small script
-        commands::Commands::Serve { port, luau, lua51, core, key_file, dashboard, data, renamer } => {
+        commands::Commands::Serve { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, renamer } => {
             let subscriber = tracing_subscriber::fmt()
                 .compact()
                 .with_file(true)
@@ -56,7 +56,7 @@ fn run() -> Result<(), std::io::Error> {
                 .finish();
             tracing::subscriber::set_global_default(subscriber)
                 .expect("failed to set global tracing subscriber");
-            tokio::runtime::Runtime::new()?.block_on(serve(Options { port, luau, lua51, core, key_file, dashboard, data, renamer }))?
+            tokio::runtime::Runtime::new()?.block_on(serve(Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, renamer }))?
         }
     }
 

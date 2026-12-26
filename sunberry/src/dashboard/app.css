@@ -236,6 +236,7 @@ body.out main { margin-left: 0; max-width: none; padding: 0; display: grid; }
 .gate .field input { background: var(--layer-2); height: 48px; }
 .gate .form { max-width: 420px; gap: 20px; }
 .gate .form .button { min-height: 48px; }
+.gate .captcha { min-height: 65px; color: var(--text-2); font-size: 14px; }
 .gate .other { border-top: 1px solid #525252; margin-top: 32px; padding-top: 16px; color: var(--text-2); }
 .gate .art { position: relative; overflow: hidden; background: linear-gradient(180deg, #009d9a, #004144); }
 .gate .art .sun { position: absolute; width: 150%; max-width: 1000px; left: 50%; top: 50%; transform: translate(-32%, -50%); fill: none; stroke: #9ef0f0; stroke-width: .7; opacity: .6; }

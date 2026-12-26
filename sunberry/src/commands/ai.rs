@@ -158,18 +158,22 @@ impl Ai {
     }
 }
 
+pub fn agent(timeout: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        // (a key goes to the address it was meant for)
+        .max_redirects(0)
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
 impl Request {
     fn send(&self, source: &str, names: &[&str]) -> Result<String, Error> {
         let ask = format!("<script>\n{source}\n</script>\n\nName these: {}", names.join(", "));
-        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).build();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            // (a key goes to the address it was meant for)
-            .max_redirects(0)
-            .tls_config(tls)
-            .build()
-            .into();
+        let agent = agent(TIMEOUT);
         let (url, body) = match self.provider {
             Provider::Anthropic => {
                 let body = json!({ "model": self.model, "max_tokens": 32000, "system": RULES, "messages": [{ "role": "user", "content": ask }] });

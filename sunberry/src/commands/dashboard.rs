@@ -275,8 +275,8 @@ pub const SAMPLE: &[u8] = include_bytes!("../dashboard/sample.luauc");
 
 type File_ = (StatusCode, [(header::HeaderName, &'static str); 4], &'static [u8]);
 
-/// The page and what it loads
-pub fn page(path: &str) -> File_ {
+/// The page and what it loads. `captcha`: whether the sign-in page shows one of Cloudflare's
+pub fn page(path: &str, captcha: bool) -> File_ {
     macro_rules! files {
         ($($name:literal => $file:literal, $kind:literal;)*) => {
             match path {
@@ -302,6 +302,8 @@ pub fn page(path: &str) -> File_ {
     };
     // (script names come from whoever sent them: nothing from outside this page can run in it)
     let policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let with_captcha = "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let policy = if captcha { with_captcha } else { policy };
     let headers = [
         (header::CONTENT_TYPE, kind),
         (header::CONTENT_SECURITY_POLICY, policy),

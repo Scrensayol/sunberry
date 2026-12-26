@@ -555,19 +555,44 @@ async function settings() {
 
 // ---- signing in ----
 
+// Cloudflare's captcha, which the server only asks for when it's reached through their tunnel
+let turnstile = null;
+const UNANSWERED = "Finish the captcha first.";
+function captchaScript() {
+  turnstile ??= new Promise((done, failed) => {
+    const script = el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit", async: true });
+    script.onload = () => window.turnstile ? done(window.turnstile) : failed();
+    script.onerror = () => { turnstile = null; script.remove(); failed(); };
+    document.head.append(script);
+  });
+  return turnstile;
+}
+// a box for the form, and what was answered in it
+function captchaBox(site, answered) {
+  const box = el("div", { class: "captcha" }), state = { box, answer: "", again() {} };
+  captchaScript().then((t) => {
+    if (!box.isConnected) return;
+    const id = t.render(box, { sitekey: site, theme: "dark", size: "flexible", action: "sign-in", callback: (a) => { state.answer = a; answered(); }, "expired-callback": () => { state.answer = ""; }, "error-callback": () => { state.answer = ""; } });
+    // (an answer works once)
+    state.again = () => { state.answer = ""; t.reset(id); };
+  }, () => { box.textContent = "The captcha couldn't load. Something may be blocking challenges.cloudflare.com."; });
+  return state;
+}
+
 async function signIn(why, joining) {
   clearTimeout(timer); drawing++;
   store.clear();
   key = null; info = null; all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
   document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
-  let mode;
-  try { mode = (await hello()).mode; }
+  let mode, site;
+  try { ({ mode, captcha: site } = await hello()); }
   catch (e) { main.replaceChildren(el("p", { class: "empty" }, "Can't reach the server. ", el("button", { class: "link", onclick: () => signIn("") }, "Try again"))); return; }
   const field = (id, label, type, more) => el("div", { class: "field" }, el("label", { for: id }, label), el("input", { id, type, required: true, spellcheck: "false", autocapitalize: "none", ...more }));
   const keys = mode === "keys", stay = el("input", { type: "checkbox" }), wrong = el("p", { class: "wrong", role: "alert" }, why || "");
   const fields = keys ? [field("secret", "Key", "password", { placeholder: "sb1_...", autocomplete: "current-password" })]
     : joining ? [field("invite", "Activation key", "text", { placeholder: "sba_...", autocomplete: "off" }), field("name", "Username", "text", { autocomplete: "username", maxlength: 32 }), field("password", "Password, at least 10 characters", "password", { autocomplete: "new-password" }), field("again", "Password again", "password", { autocomplete: "new-password" })]
     : [field("name", "Username", "text", { autocomplete: "username" }), field("password", "Password", "password", { autocomplete: "current-password" })];
+  const captcha = site ? captchaBox(site, () => { if (wrong.textContent === UNANSWERED) wrong.textContent = ""; }) : null;
   const go = el("button", { class: "button", type: "submit" }, joining ? "Create account" : "Log in", el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d: "M2 8h11M9 3.5L13.5 8 9 12.5" })));
   const submit = async (e) => {
     e.preventDefault();
@@ -581,10 +606,14 @@ async function signIn(why, joining) {
       if (value("password") !== value("again")) { wrong.textContent = "Those passwords aren't the same."; return; }
       what = { with: "invite", invite: value("invite"), name: value("name").trim(), password: value("password"), stay: stay.checked };
     } else what = { with: "password", name: value("name"), password: value("password"), stay: stay.checked };
+    if (captcha) {
+      if (!captcha.answer) { wrong.textContent = UNANSWERED; return; }
+      what.captcha = captcha.answer;
+    }
     go.disabled = true; wrong.textContent = "";
     try { await enter(what, apiKey); await refresh(); }
     catch (x) {
-      key = null; go.disabled = false; wrong.textContent = x.message || "That didn't work.";
+      key = null; go.disabled = false; captcha?.again(); wrong.textContent = x.message || "That didn't work.";
       move(wrong.parentElement, [0, -6, 6, -4, 4, 0].map((x) => ({ transform: "translateX(" + x + "px)" })), 300);
       return;
     }
@@ -594,7 +623,7 @@ async function signIn(why, joining) {
   };
   main.replaceChildren(el("div", { class: "gate" }, el("section", { class: "panel" },
     el("h1", null, joining ? "Create an account" : "Log in"), el("p", { class: "sub" }, joining ? "With the activation key you were given." : keys ? "With the key you were given. The key itself is never sent." : "To your sunberry server."),
-    el("form", { class: "form", onsubmit: submit }, fields, el("label", { class: "check" }, stay, "Stay signed in on this device"), wrong, go),
+    el("form", { class: "form", onsubmit: submit }, fields, el("label", { class: "check" }, stay, "Stay signed in on this device"), captcha && captcha.box, wrong, go),
     keys ? null : el("div", { class: "other" }, joining ? "Have an account? " : "Have an activation key? ", el("button", { class: "link", onclick: () => signIn("", !joining) }, joining ? "Log in" : "Create an account"))),
     el("section", { class: "art", "aria-hidden": "true" }, sunArt(), el("p", null, "Bytecode in, source out."))));
   main.querySelector("input").focus();

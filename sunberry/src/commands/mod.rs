@@ -16,6 +16,7 @@ pub use accounts::{default_dir, invite, list, remove, reset, setup};
 mod ai;
 mod dashboard;
 mod decompile;
+mod front;
 pub use decompile::*;
 mod options;
 mod rename;
@@ -110,6 +111,16 @@ pub enum Commands {
         /// The folder with the dashboard's accounts and history [default: sunberry in your data folder]
         #[arg(long, value_name = "DIR", requires = "dashboard")]
         data: Option<PathBuf>,
+
+        /// The server is reached through a Cloudflare Tunnel that runs on this machine: go by who
+        /// Cloudflare says a visitor is, and limit how much each of them can ask for
+        #[arg(long, default_value_t = false, requires = "dashboard")]
+        cloudflare: bool,
+
+        /// Ask people who come through the tunnel for a Cloudflare Turnstile captcha when they sign
+        /// in. The file has its site key on the first line and its secret key on the second
+        #[arg(long, value_name = "FILE", requires = "cloudflare")]
+        captcha: Option<PathBuf>,
 
         #[command(flatten)]
         renamer: Renamer,
