@@ -4,7 +4,7 @@
 
 use crate::bytecode::{Insn, Op};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Regs([u64; 4]);
 
 impl Regs {
@@ -39,6 +39,13 @@ impl Regs {
     pub fn intersect(self, other: Regs) -> Regs {
         Regs([0, 1, 2, 3].map(|i| self.0[i] & other.0[i]))
     }
+}
+
+// an open list of values: from a register up to the top, past the registers that can't be part of it
+fn open(i: &Insn, from: usize) -> Regs {
+    let mut r = Regs::default();
+    r.add_range(from, 256);
+    r.without(i.own)
 }
 
 // a GETPRIVATEFIELD that is a method call: it leaves the object after the function
@@ -79,11 +86,17 @@ pub fn reads(i: &Insn) -> Regs {
         }
         CONCAT => r.add_range(b, c + 1),
         // an open count reads up to the top, which only ever holds the values being passed
-        CALL | CALLFB => r.add_range(a, if b == 0 { 256 } else { a + b }),
-        RETURN => r.add_range(a, if b == 0 { 256 } else { a + b - 1 }),
+        CALL | CALLFB if b == 0 => r = open(i, a),
+        CALL | CALLFB => r.add_range(a, a + b),
+        RETURN if b == 0 => r = open(i, a),
+        RETURN => r.add_range(a, a + b - 1),
         SETLIST => {
+            if c == 0 {
+                r = open(i, b);
+            } else {
+                r.add_range(b, b + c - 1);
+            }
             r.add(a);
-            r.add_range(b, if c == 0 { 256 } else { b + c - 1 });
         }
         FORNPREP | FORNLOOP | FORGLOOP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => r.add_range(a, a + 3),
         CAPTURE if a != 2 => r.add(b),
@@ -105,8 +118,10 @@ pub fn writes(i: &Insn) -> Regs {
         GETPRIVATEFIELD => r.add_range(a, a + 1 + private_call(i) as usize),
         NAMECALL | NAMECALLUDATA => r.add_range(a, a + 2),
         // an open result list replaces everything from its base up
-        CALL | CALLFB => r.add_range(a, if c == 0 { 256 } else { a + c - 1 }),
-        GETVARARGS => r.add_range(a, if b == 0 { 256 } else { a + b - 1 }),
+        CALL | CALLFB if c == 0 => r = open(i, a),
+        CALL | CALLFB => r.add_range(a, a + c - 1),
+        GETVARARGS if b == 0 => r = open(i, a),
+        GETVARARGS => r.add_range(a, a + b - 1),
         // the index, and for a generic loop its variables
         FORNLOOP => r.add(a + 2),
         FORGLOOP => r.add_range(a + 2, a + 3 + (i.aux as usize & 0xff)),

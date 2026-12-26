@@ -114,7 +114,7 @@ struct Lifter<'a> {
     index_of: Vec<usize>,
     // registers each enclosing branch writes that are read after it joins: writes to them
     // assign the variable declared before the `if`
-    joins: Vec<Vec<u8>>,
+    joins: Vec<Join>,
     // registers each enclosing loop's body captures (by value or by reference): a write to one in
     // the loop is a new local, not an assignment to a variable from before the capture, since a
     // closure made later in the body would see the next iteration's write. (One carried around
@@ -198,6 +198,13 @@ type Far = Option<(Vec<usize>, usize, u32)>;
 const PROPAGATE: usize = usize::MAX;
 
 // the loop being lifted: where a `break` and a `continue` jump to
+// the registers a branch or a loop writes that are read once it's over, and which insns it is
+struct Join {
+    regs: Vec<u8>,
+    from: usize,
+    to: usize,
+}
+
 struct LoopCtx {
     breaks: Vec<usize>,
     cont: usize,
@@ -993,7 +1000,7 @@ impl Lifter<'_> {
             let read_later = self.live_in.get(self.at).is_some_and(|live| live.has(reg));
             // (nor one a branch or loop joins: that's the variable from before it, which the
             // name ending here only shared the register with)
-            let joined = self.joins.iter().any(|j| j.contains(&reg));
+            let joined = self.joins.iter().any(|j| j.regs.contains(&reg));
             if start < pc && !still_held && !read_later && !joined && matches!(self.slots[reg as usize], Slot::Local(_)) {
                 self.slots[reg as usize] = Slot::Free;
             }
@@ -1031,7 +1038,7 @@ impl Lifter<'_> {
     fn assigns(&self, reg: u8) -> Option<u32> {
         let Slot::Local(l) = self.slots[reg as usize] else { return None };
         // read after the branch it's in joins: the variable from before the `if`
-        if self.joins.iter().any(|j| j.contains(&reg)) {
+        if self.joins.iter().any(|j| j.regs.contains(&reg)) {
             return Some(l);
         }
         if self.by_value[l as usize] || self.starts_local(reg) {
@@ -1069,8 +1076,7 @@ impl Lifter<'_> {
         let current = match self.slots[r as usize] {
             Slot::Local(l) if live => Some(Expr::Local(l)),
             // (a variable without its value would be wrong without a word)
-            // (not in code being put back into shape, whose branches that never run look like this)
-            Slot::Free if live && !self.chunk.retry => return Err(self.unsupported(format!("R{r} is read on a way that never set it"))),
+            Slot::Free if live => return Err(self.unsupported(format!("R{r} is read on a way that never set it"))),
             _ => None,
         };
         let local = self.new_local(r, self.pc);
@@ -1521,6 +1527,44 @@ impl Lifter<'_> {
         }
     }
 
+    // whether something can write a register after insns[from] and before the join
+    fn written_from(&self, from: usize, reg: u8, join: &Join) -> bool {
+        self.finds(vec![from], join, |i| if liveness::writes(i).has(reg) { Some(true) } else { None }).0
+    }
+
+    // the same, once closures stop sharing it
+    fn written_once_closed(&self, from: usize, reg: u8, join: &Join) -> bool {
+        let closes = |i: &Insn| (i.op == Op::CLOSEUPVALS && i.a <= reg).then_some(false);
+        let (_, closed) = self.finds(vec![from], join, closes);
+        !closed.is_empty() && self.finds(closed, join, |i| liveness::writes(i).has(reg).then_some(true)).0
+    }
+
+    // follows the code from these places on: whether it comes by something that's Some(true), and
+    // what comes after each Some(false), where it stops
+    fn finds(&self, mut work: Vec<usize>, join: &Join, is: impl Fn(&Insn) -> Option<bool>) -> (bool, Vec<usize>) {
+        let mut seen = vec![false; self.insns.len()];
+        let mut stopped = Vec::new();
+        while let Some(k) = work.pop() {
+            let Some(i) = self.insns.get(k).filter(|_| (join.from..join.to).contains(&k)) else { continue };
+            if std::mem::replace(&mut seen[k], true) {
+                continue;
+            }
+            match is(i) {
+                Some(true) => return (true, stopped),
+                Some(false) => {
+                    stopped.push(k + 1);
+                    continue;
+                }
+                None => {}
+            }
+            work.extend(i.target().and_then(|t| self.idx(t).ok()));
+            if !matches!(i.op, Op::RETURN | Op::JUMP | Op::JUMPBACK | Op::JUMPX) && !(i.op == Op::LOADB && i.c != 0) {
+                work.push(k + 1);
+            }
+        }
+        (false, stopped)
+    }
+
     // whether what's stored here was stored by a loop that started after the table was made
     fn looped_store(&self, table_reg: u8) -> bool {
         let Some(&(from, _)) = self.unrolled.iter().find(|&&(from, to)| from <= self.pc && self.pc < to) else { return false };
@@ -1672,6 +1716,20 @@ impl Lifter<'_> {
         for c in &captures {
             list.push(match c.a {
                 0 if into && c.b == target => Capture::Local(local.unwrap()),
+                // (a variable the branch gives its value for after the `if`: the function keeps what
+                // it holds now)
+                0 if c.b != target && matches!(self.slots[c.b as usize], Slot::Local(_)) && self.joins.iter().any(|j| j.regs.contains(&c.b) && self.written_from(at + 1, c.b, j)) => {
+                    let Slot::Local(l) = self.slots[c.b as usize] else { unreachable!() };
+                    let copy = self.new_local(u8::MAX, self.pc);
+                    self.by_value[copy as usize] = true;
+                    self.body.push(Stmt::Local { locals: vec![copy], values: vec![Expr::Local(l)] });
+                    Capture::Local(copy)
+                }
+                // (one the closure shares until it's closed, after which the branch gives the variable
+                // another value: the closure would see that)
+                1 if self.joins.iter().any(|j| j.regs.contains(&c.b) && self.written_once_closed(at + 1, c.b, j)) => {
+                    return Err(self.unsupported(format!("R{} is shared with a closure and then something else", c.b)));
+                }
                 0 | 1 => match self.slots[c.b as usize] {
                     Slot::Local(l) => {
                         if c.a == 0 {
@@ -1885,7 +1943,7 @@ impl Lifter<'_> {
                 // v = v:rep(2)` in each branch of an `if`): the result still goes to the variable
                 if b == a
                     && let Slot::Local(m) = self.slots[a as usize]
-                    && self.joins.iter().any(|j| j.contains(&a))
+                    && self.joins.iter().any(|j| j.regs.contains(&a))
                 {
                     self.namecall_local = Some((a, m));
                 }
@@ -2854,7 +2912,7 @@ impl Lifter<'_> {
                     let live = self.live_in.get(tests[n - 1] + 1).is_some_and(|l| l.has(r));
                     self.join_variable(r, live)?;
                 }
-                self.joins.push(out);
+                self.joins.push(Join { regs: out, from: tests[n - 1] + 1, to: k + 1 });
                 // a part that ends in a plain JUMP only runs on the way to where that jump goes
                 // (`if c then break end` with a capture in the loop is CLOSEUPVALS; JUMP), so
                 // the variables it closes stay shared for the code after the condition
@@ -3023,8 +3081,8 @@ impl Lifter<'_> {
             let live = self.live_in.get(then_index).is_some_and(|l| l.has(r)) || else_range.is_some_and(|(s, _)| self.live_in.get(s).is_some_and(|l| l.has(r)));
             self.join_variable(r, live)?;
         }
-        self.joins.push(joined);
-
+        let to = else_range.map_or(then_end, |(_, e)| e);
+        self.joins.push(Join { regs: joined, from: then_index, to });
         let before = self.slots.clone();
         // which locals closures share is per path too: a branch that returns closes them
         // (CLOSEUPVALS) on its way out, which says nothing about the code after the `if`
@@ -3633,8 +3691,8 @@ impl Lifter<'_> {
             let live = self.live_in.get(start).is_some_and(|l| l.has(r));
             self.join_variable(r, live)?;
         }
-        self.joins.push(joined);
-        let captures = (start..back).filter(|&k| self.insns[k].op == Op::CAPTURE && self.insns[k].a <= 1).map(|k| self.insns[k].b).collect();
+        self.joins.push(Join { regs: joined, from: start, to: exit });
+       let captures = (start..back).filter(|&k| self.insns[k].op == Op::CAPTURE && self.insns[k].a <= 1).map(|k| self.insns[k].b).collect();
         self.loop_captures.push(captures);
         let (far_pcs, flag) = match far {
             Some((pcs, _, flag)) => (pcs.clone(), Some(*flag)),
@@ -3767,7 +3825,7 @@ impl Lifter<'_> {
                 let live = self.live_in.get(exit).is_some_and(|l| l.has(r));
                 self.join_variable(r, live)?;
             }
-            self.joins.push(joined);
+            self.joins.push(Join { regs: joined, from: exit, to: landing });
             let before = self.slots.clone();
             let body = self.sub_body(|l| {
                 l.block(exit, landing, &region_exits)?;
@@ -3860,13 +3918,18 @@ impl Lifter<'_> {
         }
         let exit = back + 1;
         // the generator, state and control: one call's three results, or values one by one
+        if let Slot::Pending(id) = self.slots[a as usize]
+            && matches!(self.pending[self.index_of(id)].span, Span::Many(3))
+            && let newer = &self.pending[self.index_of(id) + 1..]
+            && !newer.iter().all(|p| p.span == Span::One && matches!(&p.value, Value::Expr(e) if pure_constant(e)))
+        {
+            self.flush()?;
+        }
         let values = match self.slots[a as usize] {
             Slot::Pending(id) if matches!(self.pending[self.index_of(id)], Pending { reg, span: Span::Many(3), .. } if reg == a) => {
-                let index = self.index_of(id);
-                if index + 1 != self.pending.len() {
-                    self.flush_oldest(index)?;
-                }
-                let pending = self.pending.pop().unwrap();
+                // (constants loaded after the call can as well come before it)
+                self.flush_oldest(self.index_of(id))?;
+                let pending = self.pending.remove(0);
                 for r in a..a + 3 {
                     self.slots[r as usize] = Slot::Free;
                 }
@@ -3961,7 +4024,7 @@ impl Lifter<'_> {
     }
 }
 
-fn negate(e: Expr) -> Expr {
+pub(crate) fn negate(e: Expr) -> Expr {
     match e {
         Expr::Unary(UnOp::Not, inner) => *inner,
         e => Expr::Unary(UnOp::Not, Box::new(e)),

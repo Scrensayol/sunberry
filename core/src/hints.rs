@@ -9,7 +9,7 @@
 use crate::{
     bytecode::{Constant, Op, Proto},
     liveness,
-    normalize::{N, decode, encode, falls, live_from, set_d},
+    normalize::{N, decode, encode, falls, live_from, reg_run, set_d},
 };
 
 // The builtins a fast call can name, by id (LuauBuiltinFunction in Luau's Bytecode.h): the paths a
@@ -303,7 +303,7 @@ fn loaded_kind(ns: &[N], p: &Proto, targeted: &[bool], k: usize, r: u8) -> u8 {
         if n.target.is_some() && !is_fast(n.op) || is_call(n.op) {
             break;
         }
-        if liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0)).has(r) {
+        if liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(p.own)).has(r) {
             return match n.op {
                 Op::LOADN => b'n',
                 Op::LOADK => kind_of(p.constants.get(n.d as u16 as usize)),
@@ -431,7 +431,7 @@ fn kinds(ns: &[N], p: &Proto) -> Kinds {
                 }
             }
             _ => {
-                let w = liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0));
+                let w = liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(p.own));
                 for r in w.iter() {
                     s[r as usize] = b'?';
                 }
@@ -469,7 +469,7 @@ fn number(ns: &[N], p: &Proto, targeted: &[bool], k: usize, arg: Arg) -> Option<
         if n.target.is_some() && !is_fast(n.op) || is_call(n.op) {
             return None;
         }
-        if liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0)).has(r) {
+        if liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(p.own)).has(r) {
             match n.op {
                 Op::LOADN => return Some(n.d as f64),
                 Op::LOADK => return from(n.d as u16 as usize),
@@ -617,7 +617,8 @@ fn copies(ns: &mut Vec<N>, p: &mut Proto) -> bool {
     if back.is_empty() {
         return false;
     }
-    let writes = |n: &N| liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0));
+    let own = p.own;
+    let writes = |n: &N| liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(own));
     // (a for loop's own variables are new each time round, so its step isn't a write to one)
     let steps = |n: &N| matches!(n.op, Op::FORNPREP | Op::FORNLOOP | Op::FORGLOOP | Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT);
     let written = ns.iter().zip(&reached).map(|(n, &r)| if steps(n) || !r { liveness::Regs::default() } else { writes(n) }).collect::<Vec<_>>();
@@ -646,7 +647,7 @@ fn give_copies(ns: &mut Vec<N>, p: &mut Proto, copies: Vec<(usize, Vec<u8>)>) ->
     if most == 0 || top as usize + most > 250 {
         return false;
     }
-    p.max_stack = top + most as u8;
+    p.add_registers(most);
     for (k, regs) in copies.into_iter().rev() {
         let mut j = k + 1;
         while j < ns.len() && ns[j].op == Op::CAPTURE {
@@ -679,6 +680,174 @@ pub fn settle_captures(p: &mut Proto) -> bool {
     false
 }
 
+// A variable a closure shares goes on being its variable until it's closed, whatever its register is
+// used for after that. Rewritten code uses it for something else right away, also in the middle of a
+// branch, so the shared one gets a register of its own. False when nothing needed one
+pub fn settle_shared(p: &mut Proto) -> bool {
+    let before = p.clone();
+    let mut ns = decode(p);
+    if own_registers(&mut ns, p) && encode(&ns, p).is_some() {
+        return true;
+    }
+    *p = before;
+    false
+}
+
+fn own_registers(ns: &mut Vec<N>, p: &mut Proto) -> bool {
+    let n = ns.len();
+    let shared = ns.iter().filter(|c| !c.gone && c.op == Op::CAPTURE && c.a == 1 && c.b >= p.num_params).map(|c| c.b).collect::<std::collections::BTreeSet<_>>();
+    if shared.is_empty() || !ns.iter().any(|c| c.op == Op::CLOSEUPVALS) {
+        return false;
+    }
+    let own = p.own;
+    let parts = |n: &N| crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(own);
+    let steps = |k: usize| {
+        let jump = ns[k].target.filter(|_| !is_fast(ns[k].op));
+        jump.into_iter().chain((falls(&ns[k]) || is_fast(ns[k].op)).then_some(k + 1)).filter(|&t| t < n).collect::<Vec<_>>()
+    };
+    let next = (0..n).map(steps).collect::<Vec<_>>();
+    let written = ns.iter().map(|n| liveness::writes(&parts(n))).collect::<Vec<_>>();
+    let read = ns.iter().map(|n| liveness::reads(&parts(n))).collect::<Vec<_>>();
+    // (only registers written again once they've been closed can be two things)
+    let mut closed = vec![liveness::Regs::default(); n];
+    let mut work = (0..n).filter(|&k| ns[k].op == Op::CLOSEUPVALS).collect::<Vec<_>>();
+    while let Some(k) = work.pop() {
+        let mut out = closed[k];
+        if ns[k].op == Op::CLOSEUPVALS {
+            out.add_range(ns[k].a as usize, 256);
+        }
+        for &s in &next[k] {
+            let joined = closed[s].union(out);
+            if joined != closed[s] {
+                closed[s] = joined;
+                work.push(s);
+            }
+        }
+    }
+    let again = (0..n).fold(liveness::Regs::default(), |acc, k| acc.union(written[k].intersect(closed[k])));
+    let mut moves: Vec<(u8, Vec<usize>, Vec<usize>)> = Vec::new();
+    for &r in shared.iter().filter(|&&r| again.has(r)) {
+        let writes = written.iter().map(|w| w.has(r)).collect::<Vec<_>>();
+        let reads = ns.iter().zip(&read).map(|(n, w)| w.has(r) || n.op == Op::CAPTURE && n.a <= 1 && n.b == r).collect::<Vec<_>>();
+        let defs = (0..n).filter(|&k| writes[k]).collect::<Vec<_>>();
+        if defs.len() < 2 || defs.len() > 400 {
+            continue;
+        }
+        // what may be in the register on the way into each instruction, and whether it's shared
+        let words = defs.len().div_ceil(64);
+        let number = defs.iter().enumerate().map(|(i, &k)| (k, i)).collect::<std::collections::HashMap<_, _>>();
+        let mut into = vec![(vec![0u64; words], false); n];
+        let mut reached = vec![false; n];
+        reached[0] = true;
+        let mut work = vec![0];
+        while let Some(k) = work.pop() {
+            let (mut held, mut open) = into[k].clone();
+            if let Some(i) = number.get(&k) {
+                // (someone else can still see the one before)
+                if !open {
+                    held.fill(0);
+                }
+                held[i / 64] |= 1 << (i % 64);
+            }
+            match ns[k].op {
+                Op::CAPTURE if ns[k].a == 1 && ns[k].b == r => open = true,
+                Op::CLOSEUPVALS if ns[k].a <= r => open = false,
+                _ => {}
+            }
+            for &s in &next[k] {
+                let to = &mut into[s];
+                let mut changed = !std::mem::replace(&mut reached[s], true) || open && !to.1;
+                to.1 |= open;
+                for (a, b) in to.0.iter_mut().zip(&held) {
+                    changed |= *b & !*a != 0;
+                    *a |= b;
+                }
+                if changed {
+                    work.push(s);
+                }
+            }
+        }
+        // values one read (or one closure) can see are one variable
+        let mut same = (0..defs.len()).collect::<Vec<_>>();
+        fn root(same: &mut [usize], mut i: usize) -> usize {
+            while same[i] != i {
+                same[i] = same[same[i]];
+                i = same[i];
+            }
+            i
+        }
+        let (into, count) = (&into, defs.len());
+        let held = move |k: usize| (0..count).filter(|i| into[k].0[i / 64] >> (i % 64) & 1 != 0).collect::<Vec<_>>();
+        for k in (0..n).filter(|&k| reached[k]) {
+            let mut all = if reads[k] || writes[k] && into[k].1 { held(k) } else { Vec::new() };
+            if writes[k] && into[k].1 {
+                all.push(number[&k]);
+            }
+            for w in all.windows(2) {
+                let (a, b) = (root(&mut same, w[0]), root(&mut same, w[1]));
+                same[a] = b;
+            }
+        }
+        let mut of = |k: usize| held(k).first().map(|&i| root(&mut same, i));
+        let captured = (0..n).filter(|&k| reached[k] && ns[k].op == Op::CAPTURE && ns[k].a == 1 && ns[k].b == r).filter_map(&mut of).collect::<std::collections::BTreeSet<_>>();
+        let read_in = (0..n).map(|k| if reached[k] && reads[k] { of(k) } else { None }).collect::<Vec<_>>();
+        let roots = (0..defs.len()).map(|i| root(&mut same, i)).collect::<Vec<_>>();
+        for w in captured {
+            if roots.iter().enumerate().all(|(i, &x)| x == w || !reached[defs[i]]) {
+                continue;
+            }
+            let mut rename = Vec::new();
+            let mut copy = Vec::new();
+            let fine = (0..n).filter(|&k| reached[k]).all(|k| {
+                // (a register further up would be closed by this too)
+                if ns[k].op == Op::CLOSEUPVALS && ns[k].a > r && into[k].1 && held(k).iter().any(|&i| roots[i] == w) {
+                    return false;
+                }
+                let (used, set) = (read_in[k] == Some(w), writes[k] && roots[number[&k]] == w);
+                if !used && !set {
+                    return true;
+                }
+                let list = matches!(reg_run(&ns[k]), Some((s, count)) if s <= r && (count < 0 || (r as i32) < s as i32 + count));
+                if set && !used && !reads[k] && list {
+                    copy.push(k);
+                    return true;
+                }
+                rename.push(k);
+                // (an instruction that has it both as this variable and as another)
+                !list && (!reads[k] || used) && (!writes[k] || set)
+            });
+            if fine {
+                moves.push((r, rename, copy));
+            }
+        }
+    }
+    if moves.is_empty() || p.max_stack as usize + moves.len() > 250 {
+        return false;
+    }
+    let mut copies = Vec::new();
+    for (r, rename, copy) in moves {
+        let own = p.add_registers(1);
+        let mut map = [0u8; 256];
+        map.iter_mut().enumerate().for_each(|(i, m)| *m = i as u8);
+        map[r as usize] = own;
+        // (its name, which starts once its value is there)
+        for l in p.locals.iter_mut().filter(|l| l.register == r) {
+            let set = ns.partition_point(|n| n.old_pc < l.start_pc).wrapping_sub(1);
+            if rename.contains(&set) || copy.contains(&set) {
+                l.register = own;
+            }
+        }
+        rename.into_iter().for_each(|k| crate::normalize::remap(&mut ns[k], &map));
+        copies.extend(copy.into_iter().map(|k| (k, own, r)));
+    }
+    copies.sort_unstable();
+    for &(k, own, r) in copies.iter().rev() {
+        let new = vec![ns[k], N { op: Op::MOVE, a: own, b: r, c: 0, d: 0, aux: 0, target: None, ..ns[k] }];
+        splice(ns, k, new, None, &[]);
+    }
+    true
+}
+
 fn own_captures(ns: &mut Vec<N>, p: &mut Proto) -> bool {
     let n = ns.len();
     let captures = |how: u8| ns.iter().filter(move |c| c.op == Op::CAPTURE && c.a == how);
@@ -686,7 +855,7 @@ fn own_captures(ns: &mut Vec<N>, p: &mut Proto) -> bool {
         return false;
     }
     let steps = |n: &N| matches!(n.op, Op::FORNPREP | Op::FORNLOOP | Op::FORGLOOP | Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT);
-    let written = ns.iter().map(|n| liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0))).collect::<Vec<_>>();
+    let written = ns.iter().map(|n| liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(p.own))).collect::<Vec<_>>();
     // (nothing to look for in most functions: every register captured by value has one write, or
     // is a parameter with none, and no closure has it by reference)
     let mut shared = [false; 256];

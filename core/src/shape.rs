@@ -16,6 +16,11 @@ const MOST_MOVED: usize = 400;
 // `rewritten`: no compiler laid this code out
 pub fn shape(function: &mut Function, compound: bool, rewritten: bool) {
     if rewritten {
+        let before = function.body.clone();
+        once(&mut function.body);
+        if crate::lift::most_locals(&function.body, function.params.len()) > 190 {
+            function.body = before;
+        }
         whiles(&mut function.body);
     }
     shared_returns(&mut function.body);
@@ -40,6 +45,122 @@ fn flipped(e: &Expr) -> Option<Expr> {
         _ => return None,
     };
     Some(Expr::Binary(op, b.clone(), a.clone()))
+}
+
+// What a test of nothing but numbers says: the compiler works those out itself
+fn decided(e: &Expr) -> Option<bool> {
+    fn number(e: &Expr) -> Option<f64> {
+        match e {
+            Expr::Number(x) => Some(*x),
+            Expr::Unary(UnOp::Neg, a) => Some(-number(a)?),
+            Expr::Binary(BinOp::Add, a, b) => Some(number(a)? + number(b)?),
+            Expr::Binary(BinOp::Sub, a, b) => Some(number(a)? - number(b)?),
+            Expr::Binary(BinOp::Mul, a, b) => Some(number(a)? * number(b)?),
+            _ => None,
+        }
+    }
+    match e {
+        Expr::Bool(b) => Some(*b),
+        Expr::Nil => Some(false),
+        Expr::Number(_) | Expr::String(_) => Some(true),
+        Expr::Unary(UnOp::Not, a) => decided(a).map(|b| !b),
+        Expr::Binary(op, a, b) if op.compares() => {
+            let (a, b) = (number(a)?, number(b)?);
+            Some(match op {
+                BinOp::Eq => a == b,
+                BinOp::Ne => a != b,
+                BinOp::Lt => a < b,
+                BinOp::Le => a <= b,
+                BinOp::Gt => a > b,
+                _ => a >= b,
+            })
+        }
+        _ => None,
+    }
+}
+
+// Tests that are always decided, and loops that only go round once, which rewriting leaves behind
+fn once(body: &mut Vec<Stmt>) {
+    // whether something in there leaves or restarts the loop around it
+    fn leaves(body: &[Stmt]) -> bool {
+        body.iter().any(|s| match s {
+            Stmt::Break | Stmt::Continue => true,
+            Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::NumericFor { .. } | Stmt::GenericFor { .. } => false,
+            s => s.bodies().into_iter().any(|b| leaves(b)),
+        })
+    }
+    let mut i = 0;
+    while i < body.len() {
+        for nested in body[i].bodies_mut() {
+            once(nested);
+        }
+        let inside = match &mut body[i] {
+            Stmt::If { cond, then_body, else_body, .. } => decided(cond).map(|yes| std::mem::take(if yes { then_body } else { else_body })),
+            Stmt::While { cond, .. } if decided(cond) == Some(false) => Some(Vec::new()),
+            Stmt::While { cond, body } if decided(cond) == Some(true) => match body.split_last() {
+                Some((Stmt::Break, rest)) if !leaves(rest) => {
+                    body.pop();
+                    Some(std::mem::take(body))
+                }
+                Some((Stmt::Return(_), rest)) if !leaves(rest) => Some(std::mem::take(body)),
+                _ => None,
+            },
+            _ => None,
+        };
+        // (what both branches end in was copied into them)
+        let inside = inside.or_else(|| {
+            let Stmt::If { cond, then_body, else_body, .. } = &mut body[i] else { return None };
+            let mut same = then_body.iter().rev().zip(else_body.iter().rev()).take_while(|(a, b)| a == b).count();
+            let inner = |body: &[Stmt], same: usize| {
+                let mut locals = Vec::new();
+                body[..body.len() - same].iter().for_each(|s| match s {
+                    Stmt::Local { locals: l, .. } => locals.extend(l),
+                    Stmt::LocalFunction { local, .. } => locals.push(*local),
+                    _ => {}
+                });
+                locals
+            };
+            // (not what uses a local of the branch)
+            while same > 0 {
+                let own = [inner(then_body, same), inner(else_body, same)].concat();
+                let mut used = Vec::new();
+                then_body[then_body.len() - same..].iter().for_each(|s| crate::lift::stmt_refs(s, &mut used));
+                if !used.iter().any(|l| own.contains(l)) {
+                    break;
+                }
+                same -= 1;
+            }
+            if same == 0 {
+                return None;
+            }
+            let tail = then_body.split_off(then_body.len() - same);
+            else_body.truncate(else_body.len() - same);
+            let quiet = |e: &Expr| matches!(e, Expr::Local(_) | Expr::Upvalue(_) | Expr::Bool(_) | Expr::Nil);
+            let mut out = Vec::new();
+            if !then_body.is_empty() || !else_body.is_empty() || !(quiet(cond) || matches!(&*cond, Expr::Unary(UnOp::Not, e) if quiet(e))) {
+                let (mut cond, mut then_body, mut else_body) = (cond.clone(), std::mem::take(then_body), std::mem::take(else_body));
+                if then_body.is_empty() && !else_body.is_empty() {
+                    cond = crate::lift::negate(cond);
+                    std::mem::swap(&mut then_body, &mut else_body);
+                }
+                out.push(Stmt::If { cond, then_body, else_body, after: Default::default() });
+            }
+            out.extend(tail);
+            Some(out)
+        });
+        let Some(inside) = inside else {
+            i += 1;
+            continue;
+        };
+        let ends = inside.last().is_some_and(Stmt::terminates);
+        // (what it holds has been looked at)
+        let added = inside.len();
+        body.splice(i..=i, inside);
+        i += added;
+        if ends {
+            body.truncate(i);
+        }
+    }
 }
 
 // `if c then repeat ... until not c end` is `while c do ... end`

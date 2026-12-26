@@ -17,6 +17,8 @@ done
 for name in laid_out flattened known_tests; do
 	"$rosetta" compile "$root/core/tests/cases/$name.luau" --profile O0g1 -o "$root/core/tests/cases/$name.O0g1.luauc"
 done
+# (as an obfuscator that leaves no NOPs would)
+ROSETTA_TRANSFORM_OFF=nop "$rosetta" compile "$root/core/tests/cases/unmarked.luau" --profile O2g1+x6 -o "$root/core/tests/cases/unmarked.O2g1x6.luauc"
 # (tests/classes needs a Luau with DebugLuauUserDefinedClasses on, which Rosetta's isn't)
 # (only O2 without local names chains calls deep enough to run out of registers)
 "$rosetta" compile "$root/core/tests/cases/deep_calls.luau" --profile O2g1 -o "$root/core/tests/cases/deep_calls.O2g1.luauc"

@@ -165,9 +165,21 @@ const SHAPES: [normalize::Shape; 24] = {
     out
 };
 
-// the compiler never writes a NOP, so code with one was rewritten
-fn rewritten(chunk: &bytecode::Chunk) -> bool {
-    chunk.protos.iter().any(|p| p.insns().iter().any(|i| i.op == bytecode::Op::NOP))
+// Whether something moved the code around after it was compiled. The compiler never writes a NOP, and
+// only goes back with a JUMPBACK or the end of a for loop (nothing else does in 21,149 real scripts)
+pub(crate) fn rewritten(chunk: &bytecode::Chunk) -> bool {
+    use bytecode::Op::*;
+    let sign = |i: &bytecode::Insn| {
+        let back = || i.target().map(|t| t <= i.pc);
+        match i.op {
+            NOP => true,
+            JUMPBACK => back() == Some(false),
+            // (a jump too long for one instruction)
+            JUMPX | FORNPREP | FORNLOOP | FORGLOOP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => false,
+            _ => back() == Some(true),
+        }
+    };
+    chunk.protos.iter().any(|p| p.insns().iter().any(sign))
 }
 
 // The chunk with the functions that test things already known untangled, each laid out the first way
@@ -228,6 +240,7 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
                 for (p, ns) in normal.protos.iter_mut().zip(cleaned) {
                     changed |= normalize::lay_out(p, ns.clone(), shape);
                     if rewritten {
+                        hints::settle_shared(p);
                         hints::settle_captures(p);
                     }
                 }
@@ -263,6 +276,7 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
                 normal.protos.par_iter_mut().zip(cleaned).for_each(|(p, ns)| {
                     normalize::lay_out(p, ns.clone(), shape);
                     if rewritten {
+                        hints::settle_shared(p);
                         hints::settle_captures(p);
                     }
                 });

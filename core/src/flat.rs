@@ -510,7 +510,7 @@ impl Flat<'_> {
             self.open_in[b] = Some(low);
             // (a register that's in the list already on one way can't change on another)
             for n in self.ns[self.starts[b]..=self.end(b)].iter().filter(|n| !n.gone) {
-                let writes = crate::liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0));
+                let writes = crate::liveness::writes(&crate::bytecode::Insn::from_parts(n.op, n.a, n.b, n.c, n.aux, 0).besides(self.p.own));
                 if is_call(n.op) || n.op == Op::SETLIST && n.c == 0 || n.op == Op::GETVARARGS && n.b == 0 {
                     break;
                 }
@@ -860,7 +860,7 @@ impl Flat<'_> {
                     out.push(Stmt::Call(call(index(global("table"), "move"), args, false)));
                     // (the values stay in their registers, and rewritten code can read them there)
                     let live = self.live[k];
-                    for r in live.iter().filter(|&r| r >= b) {
+                    for r in live.iter().filter(|&r| r >= b && !self.p.own.has(r)) {
                         let kept = Expr::Local(self.kept());
                         out.push(assign(self.reg(r), Expr::Index(Box::new(kept), Box::new(Expr::Number((r - b) as f64 + 1.0)))));
                     }

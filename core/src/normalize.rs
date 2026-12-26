@@ -138,6 +138,11 @@ fn reg_fields(n: &N) -> (Vec<u32>, Vec<u32>, Option<(u8, i32)>) {
     (main, aux, range)
 }
 
+// the run of registers it reaches from its first one, -1 long for "to the top"
+pub(crate) fn reg_run(n: &N) -> Option<(u8, i32)> {
+    reg_fields(n).2.filter(|&(_, count)| count != 1)
+}
+
 pub(crate) fn regs_of(n: &N) -> Vec<u8> {
     let (main, aux, range) = reg_fields(n);
     let w = word_of(n);
@@ -150,7 +155,7 @@ pub(crate) fn regs_of(n: &N) -> Vec<u8> {
     out
 }
 
-fn remap(n: &mut N, map: &[u8; 256]) {
+pub(crate) fn remap(n: &mut N, map: &[u8; 256]) {
     let (main, aux, _) = reg_fields(n);
     let mut w = word_of(n);
     for s in main {
@@ -892,6 +897,10 @@ fn renumber(ns: &mut [N], p: &mut Proto, sort: bool) {
 }
 
 fn apply(ns: &mut [N], p: &mut Proto, map: &[u8; 256]) {
+    // (only where it's still used: the rest of the map means nothing)
+    let mut own = crate::liveness::Regs::default();
+    ns.iter().filter(|n| !n.gone).flat_map(regs_of).filter(|&r| p.own.has(r)).for_each(|r| own.add(map[r as usize] as usize));
+    p.own = own;
     for n in ns.iter_mut() {
         remap(n, map);
     }
@@ -1689,7 +1698,7 @@ fn drop_jumps_to_next(ns: &mut [N]) {
 // out as GETGLOBAL and GETTABLEKS into the same register, it's that import again. With
 // Rosetta's settings the compiler never writes GETGLOBAL itself.
 fn restore_imports(ns: &mut [N], p: &mut Proto) {
-    let targets = ns.iter().filter(|n| !n.gone).filter_map(|n| n.target).collect::<HashSet<_>>();
+    let targets = ns.iter().filter(|n| !n.gone).filter_map(|n| n.target).map(|t| live_from(ns, t)).collect::<HashSet<_>>();
     let mut known = HashMap::new();
     for (i, c) in p.constants.iter().enumerate() {
         if let Constant::Import(path) = c {
@@ -1809,9 +1818,15 @@ pub fn lay_out(p: &mut Proto, mut ns: Vec<N>, Shape { sort_registers, keep_chain
     finish(&mut ns, undo);
     drop_jumps_to_next(&mut ns);
     if sort_registers {
+        let top = p.max_stack;
         let out = if nested { structure(&ns, &mut p.max_stack) } else { relayout(&ns, keep_chains, merges_first) };
         match out {
-            Some(out) => ns = out,
+            Some(out) => {
+                ns = out;
+                if p.max_stack > top {
+                    p.own.add_range(top as usize, p.max_stack as usize);
+                }
+            }
             None => {
                 *p = before;
                 return false;

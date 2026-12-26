@@ -104,8 +104,21 @@ fn proto(chunk: &Chunk, id: usize, rewritten: bool) -> Result<(), Error> {
         };
         at = next.and_then(|pc| index[pc]);
     }
+    // (with the branches that always go one way worked out)
+    let kept = std::cell::OnceCell::<Option<std::collections::HashSet<usize>>>::new();
+    let runs = |pc: usize| {
+        let kept = kept.get_or_init(|| {
+            std::panic::catch_unwind(|| {
+                let ns = crate::normalize::clean(p);
+                let ns = crate::normalize::clean_further(p, &ns).unwrap_or(ns);
+                ns.iter().filter(|n| !n.gone).map(|n| n.old_pc).collect()
+            })
+            .ok()
+        });
+        kept.as_ref().is_none_or(|k| k.contains(&pc))
+    };
     for (i, insn) in insns.iter().enumerate() {
-        if takes(insn) && seen[i][0] && !seen[i][1] && (!rewritten || never_made || always[i]) {
+        if takes(insn) && seen[i][0] && !seen[i][1] && (!rewritten || always[i] || never_made && runs(insn.pc)) {
             return fail(insn.pc, "takes an open value list, and nothing makes one");
         }
     }
