@@ -27,10 +27,11 @@ fn every_case_in_every_style() {
         Style { casing: Casing::Snake, compound: false, interpolation: false, ..plain },
         Style { methods: false, types: false, unicode: false, single_quotes: true, ..plain },
         Style { indent: 4, blank_lines: true, function_comments: true, ..plain },
+        Style { loose_types: true, ..plain },
     ];
     let mut cases = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter_map(|f| f.strip_suffix(".luauc").map(String::from)).collect::<Vec<_>>();
     cases.sort();
-    let mut changed = [0; 4];
+    let mut changed = [0; 5];
     for name in &cases {
         let before = std::panic::catch_unwind(|| case(name, plain));
         let Ok(before) = before else { continue };
@@ -45,5 +46,6 @@ fn every_case_in_every_style() {
         assert_eq!(code(&laid_out), code(&before), "{name}");
         assert!(case(name, styles[2]).is_ascii(), "{name}");
     }
-    assert!(changed.iter().all(|&n| n > 5), "{changed:?} of {}", cases.len());
+    // (few cases are compiled with types)
+    assert!(changed[..4].iter().all(|&n| n > 5) && changed[4] > 0, "{changed:?} of {}", cases.len());
 }

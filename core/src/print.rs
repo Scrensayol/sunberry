@@ -143,6 +143,8 @@ pub struct Style {
     // `function t:m()`, or `function t.m(self)`
     pub methods: bool,
     pub types: bool,
+    // on parameters known only to be a table or a function too, as the widest type that is one
+    pub loose_types: bool,
     // letters outside ASCII as they are, or as `\u{...}`
     pub unicode: bool,
     pub single_quotes: bool,
@@ -172,6 +174,7 @@ impl Default for Style {
             interpolation: true,
             methods: true,
             types: true,
+            loose_types: false,
             unicode: true,
             single_quotes: false,
             indent: 0,

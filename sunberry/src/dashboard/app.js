@@ -516,6 +516,7 @@ async function options() {
         flip("interpolation", "Interpolated strings", [code("`Hi {name}`"), " instead of ", code('("Hi %*"):format(name)')]),
         flip("methods", "Method definitions", [code("function t:m()"), " instead of ", code("function t.m(self)")]),
         flip("types", "Parameter types", ["When the bytecode has them: ", code("amount: number")]),
+        flip("loose_types", "Table and function types", ["What's inside is lost: ", code("callback: (...any) -> ...any")]),
         flip("unicode", "Readable Unicode", [code('"é"'), " instead of ", code('"\\u{E9}"')])),
       group("Layout",
         pick("indent", "Indentation", null, [[0, "Tabs"], [2, "2 spaces"], [4, "4 spaces"]]),

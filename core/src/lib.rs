@@ -418,7 +418,11 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         .iter_mut()
         .map(|f| {
             types::settle(f);
-            f.types.iter().map(|&t| types::name(t, &chunk.userdata_types, roblox)).collect::<Vec<_>>()
+            let name = |(l, &t): (usize, &u8)| {
+                let loose = script.style.loose_types && f.params.contains(&(l as u32));
+                if loose { types::loose_name(t, &chunk.userdata_types, roblox) } else { types::name(t, &chunk.userdata_types, roblox) }
+            };
+            f.types.iter().enumerate().map(name).collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
     Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &lines, &types, script.style, script.renames))

@@ -19,6 +19,8 @@ pub struct Options {
     pub interpolation: bool,
     pub methods: bool,
     pub types: bool,
+    /// tables and functions too, as `{ [any]: any }` and `(...any) -> ...any`
+    pub loose_types: bool,
     pub unicode: bool,
     pub single_quotes: bool,
     /// spaces per level, 0 for tabs
@@ -60,6 +62,7 @@ impl Default for Options {
             interpolation: style.interpolation,
             methods: style.methods,
             types: style.types,
+            loose_types: style.loose_types,
             unicode: style.unicode,
             single_quotes: style.single_quotes,
             indent: style.indent,
@@ -87,6 +90,7 @@ impl Options {
             interpolation: self.interpolation,
             methods: self.methods,
             types: self.types,
+            loose_types: self.loose_types,
             unicode: self.unicode,
             single_quotes: self.single_quotes,
             indent: self.indent.min(8),

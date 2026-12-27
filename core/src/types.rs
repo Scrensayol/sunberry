@@ -9,7 +9,21 @@ const BOOLEAN: u8 = 1;
 const NUMBER: u8 = 2;
 const STRING: u8 = 3;
 const TABLE: u8 = 4;
+const FUNCTION: u8 = 5;
 const VECTOR: u8 = 8;
+
+// `name`, or for a table or a function the type any table or function has. Luau's compiler makes the
+// same tag of it, which is all the bytecode says
+pub fn loose_name(tag: u8, userdata: &[(u8, Vec<u8>)], roblox: bool) -> Option<String> {
+    let optional = tag & 0x80 != 0;
+    Some(match (tag & 0x7f, optional) {
+        (TABLE, false) => "{ [any]: any }".to_string(),
+        (TABLE, true) => "{ [any]: any }?".to_string(),
+        (FUNCTION, false) => "(...any) -> ...any".to_string(),
+        (FUNCTION, true) => "((...any) -> ...any)?".to_string(),
+        _ => return name(tag, userdata, roblox),
+    })
+}
 
 // What a type tag is in source, where an annotation can say just that: not `any`, nor tables and
 // functions, whose shape is gone
