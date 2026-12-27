@@ -645,7 +645,8 @@ fn foldable_with(expr: &Expr, constant: &[bool]) -> bool {
     let known = |e: &Expr, list: &[&str]| matches!(e, Expr::Global(name) if list.iter().any(|k| k.as_bytes() == name));
     match expr {
         Expr::Local(l) => constant.get(*l as usize).is_some_and(|c| *c),
-        Expr::Global(_) => known(expr, &KNOWN_FUNCTIONS),
+        // (a library only matters for what's read from it, the same as a function)
+        Expr::Global(_) => known(expr, &KNOWN_FUNCTIONS) || known(expr, &KNOWN_LIBRARIES),
         Expr::Unary(_, e) => foldable_with(e, constant),
         Expr::Binary(_, a, b) => foldable_with(a, constant) && foldable_with(b, constant),
         Expr::Index(t, k) => known(t, &KNOWN_LIBRARIES) && foldable_with(k, constant),

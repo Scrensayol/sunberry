@@ -18,6 +18,9 @@ pub fn validate(chunk: &Chunk) -> Result<(), Error> {
     if chunk.protos[chunk.main].num_upvalues != 0 {
         return Err(Error::Invalid { proto: chunk.main, pc: 0, what: "the main function has upvalues".into() });
     }
+    if chunk.protos[chunk.main].num_params != 0 {
+        return Err(Error::Invalid { proto: chunk.main, pc: 0, what: "the main function has parameters".into() });
+    }
     Ok(())
 }
 

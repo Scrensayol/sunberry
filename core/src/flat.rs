@@ -238,14 +238,21 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
     // itself. `next` does the same there, except where other code gets to read that register
     let mut leaves_nil = vec![false; n];
     let highest = crate::simplify::highest_list(&ns);
+    // (a closure that shares it can read it any time)
+    let captured = |a: u8| ns.iter().any(|i| !i.gone && i.op == Op::CAPTURE && i.a == 1 && i.b == a);
     for (a, t) in ns.iter().filter(|i| i.op == Op::FORGPREP && !i.gone).filter_map(|i| Some((i.a, i.target?))) {
+        if captured(a) {
+            leaves_nil[t] = true;
+            continue;
+        }
         let mut seen = vec![false; n];
         let mut work = vec![t];
         while let Some(k) = work.pop() {
             if std::mem::replace(&mut seen[k], true) {
                 continue;
             }
-            if k != t && crate::simplify::reads(&ns, k, highest).has(a) {
+            let own = ns[k].op == Op::FORGLOOP && ns[k].a == a;
+            if !own && crate::simplify::reads(&ns, k, highest).has(a) {
                 leaves_nil[t] = true;
                 break;
             }

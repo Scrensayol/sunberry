@@ -520,8 +520,16 @@ fn lie(ns: &[N], p: &Proto, k: usize, call: usize, known: &Builtin, args: Option
             _ => None,
         },
     };
+    // (a register something in between has already loaded over isn't the argument any more)
+    let stale = |r: u8| {
+        let Some(j) = between().filter(|&j| ns[j].a == r).last() else { return false };
+        ns[j].op == Op::MOVE && (k + 1..j).any(|i| !ns[i].gone && ns[i].a == ns[j].b)
+    };
     if let Some(args) = args.filter(|_| ns[k].a != SELECT && ns[k].a != EXTRACTK) {
         for (i, want) in args.iter().enumerate() {
+            if stale(base.wrapping_add(1 + i as u8)) {
+                return Some(Lie::Rest);
+            }
             let have = source(base.wrapping_add(1 + i as u8));
             // (a constant the compiler loads another way is left alone)
             let same = match (have, want) {
@@ -1095,8 +1103,18 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Resul
         let Some(call) = ns[at].target.filter(|&t| t > at && is_call(ns[t].op)) else { continue };
         let Some(known) = builtin(ns[at].a) else { continue };
         let args = arguments(&ns[at], &ns[call], p);
-        let Some(lie) = lie(ns, p, at, call, &known, args.as_deref(), doubt) else { continue };
         let id = ns[at].a;
+        // (the VM writes a cross product where the call was, part by part, while it still reads both
+        // vectors: into one of them, the later parts come from the earlier ones. Every other builtin
+        // is done reading a part before it writes it)
+        let torn = id == CROSS && args.as_ref().is_some_and(|args| args.contains(&Arg::Reg(ns[call].a)));
+        const TORN: &str = "a cross product written over a vector it still reads";
+        let Some(lie) = lie(ns, p, at, call, &known, args.as_deref(), doubt) else {
+            if torn {
+                return Err((ns[at].old_pc, TORN));
+            }
+            continue;
+        };
         let results = ns[call].c as i32 - 1;
         let given = args.as_ref().map(|a| a.iter().filter(|a| **a != Arg::Rest).count());
         // (worked out from the code as it came: a fast call keeps its pc until it's settled)
@@ -1159,6 +1177,9 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Resul
         if id == ASSERT && matches!(lie, Lie::Callee(_)) {
             continue;
         }
+        if torn {
+            return Err((ns[at].old_pc, TORN));
+        }
         if let Lie::Callee(load) = lie
             && (unsure.is_empty() || args.is_none())
         {
@@ -1174,12 +1195,6 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Resul
             n.target = Some(call + 1);
             changed = true;
             continue;
-        }
-        // (the VM writes a cross product where the call was, part by part, while it still reads both
-        // vectors: into one of them, the later parts come from the earlier ones. Every other builtin
-        // is done reading a part before it writes it)
-        if id == CROSS && args.contains(&Arg::Reg(ns[call].a)) {
-            return Err((ns[at].old_pc, "a cross product written over a vector it still reads"));
         }
         let path = loaded(ns, p, at, call).filter(|l| known.paths.contains(&l.as_str())).unwrap_or_else(|| known.paths[0].to_string());
         // (two ways there can only leave one result, not however many)
