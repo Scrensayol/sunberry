@@ -1844,6 +1844,27 @@ impl Lifter<'_> {
     }
 
     // handles insns[at]; returns how many instructions it used
+    // Whether something reads the register after an instruction before anything writes it. (`live_in`
+    // also counts code that's never reached.) Not a copy of the instruction: rewritten code has
+    // those in branches it never takes
+    fn read_after(&self, at: usize, r: u8) -> bool {
+        let (mut seen, this) = (HashSet::default(), self.insns[at]);
+        let mut work = vec![at + 1];
+        while let Some(k) = work.pop() {
+            let Some(insn) = self.insns.get(k).filter(|_| seen.insert(k)) else { continue };
+            if (insn.op, insn.a, insn.b, insn.c) == (this.op, this.a, this.b, this.c) {
+                continue;
+            }
+            if liveness::reads(insn).has(r) {
+                return true;
+            }
+            if !liveness::writes(insn).has(r) {
+                work.extend(liveness::successors(&self.insns, &self.index_of, k));
+            }
+        }
+        false
+    }
+
     fn step(&mut self, at: usize) -> Result<usize, Error> {
         use Op::*;
         let i = self.insns[at];
@@ -2148,7 +2169,20 @@ impl Lifter<'_> {
                 }
                 let values = self.take_exprs(&(b..=c).collect::<Vec<_>>())?;
                 let expr = values.into_iter().rev().reduce(|right, left| Expr::Binary(BinOp::Concat, Box::new(left), Box::new(right))).unwrap();
-                self.write(a, expr)?
+                self.write(a, expr)?;
+                // It works in its operands' registers: the first is left with the result, and the
+                // numbers among the others are strings now. Nothing a compiler writes reads them
+                // again, but rewritten code can
+                let after = self.live_in.get(at + 1).copied().unwrap_or_default();
+                let left = (b..=c).filter(|&r| r != a && after.has(r) && self.read_after(at, r)).collect::<Vec<_>>();
+                if !left.is_empty() {
+                    self.flush()?;
+                }
+                for r in left {
+                    let value = self.take1(if r == b { a } else { r })?;
+                    let value = if r == b { value } else { Expr::Binary(BinOp::Concat, Box::new(value), Box::new(Expr::String(Vec::new()))) };
+                    self.write(r, value)?;
+                }
             }
             NOT | MINUS | LENGTH => {
                 let operand = self.take1(b)?;
