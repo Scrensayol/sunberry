@@ -10,6 +10,8 @@ const NUMBER: u8 = 2;
 const STRING: u8 = 3;
 const TABLE: u8 = 4;
 const FUNCTION: u8 = 5;
+// an object of the host's: its type was a name the compiler didn't know
+const USERDATA: u8 = 7;
 const VECTOR: u8 = 8;
 
 // `name`, or for a table or a function the type any table or function has. Luau's compiler makes the
@@ -58,6 +60,11 @@ pub fn words(tag: u8) -> Option<&'static str> {
         9 => "a buffer",
         _ => return None,
     })
+}
+
+// The locals with a type of the host's
+pub fn objects(function: &Function) -> impl Iterator<Item = u32> + '_ {
+    function.types.iter().enumerate().filter(|(_, t)| *t & 0x7f == USERDATA).map(|(l, _)| l as u32)
 }
 
 enum Value {

@@ -2,6 +2,7 @@ mod about;
 pub mod ast;
 pub mod bytecode;
 mod class;
+mod classes;
 pub mod disasm;
 mod flat;
 mod simplify;
@@ -425,17 +426,25 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         children: p.children.clone(),
     });
     let about = about.collect::<Vec<_>>();
-    let types = functions
-        .iter_mut()
-        .map(|f| {
-            types::settle(f);
-            let name = |(l, &t): (usize, &u8)| {
-                let loose = script.style.loose_types && f.params.contains(&(l as u32));
-                if loose { types::loose_name(t, &chunk.userdata_types, roblox) } else { types::name(t, &chunk.userdata_types, roblox) }
-            };
-            f.types.iter().enumerate().map(name).collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    functions.iter_mut().for_each(types::settle);
+    // (whether it's Roblox's code: its bytecode, or a global only Roblox has)
+    let objects = functions.iter().enumerate().flat_map(|(id, f)| types::objects(f).map(move |l| (id, l))).collect::<map::HashSet<_>>();
+    let classes = Some(objects).filter(|o| script.style.types && !o.is_empty()).map(|objects| {
+        let facts = about::facts(&functions, chunk.main);
+        if roblox || facts.roblox { classes::types(&facts, &objects, &|id| functions[id].params.clone()) } else { Default::default() }
+    });
+    let classes = classes.unwrap_or_default();
+    let named = |(id, f): (usize, &ast::Function)| {
+        let name = |(l, &t): (usize, &u8)| {
+            if let Some(class) = classes.get(&(id, l as u32)) {
+                return Some(if t & 0x80 != 0 { format!("{class}?") } else { class.to_string() });
+            }
+            let loose = script.style.loose_types && f.params.contains(&(l as u32));
+            if loose { types::loose_name(t, &chunk.userdata_types, roblox) } else { types::name(t, &chunk.userdata_types, roblox) }
+        };
+        f.types.iter().enumerate().map(name).collect::<Vec<_>>()
+    };
+    let types = functions.iter().enumerate().map(named).collect::<Vec<_>>();
     Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, script.style, script.renames))
 }
 
