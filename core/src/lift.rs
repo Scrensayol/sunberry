@@ -5097,7 +5097,7 @@ impl Lifter<'_> {
                     ref other => other.clone(),
                 };
                 let plan = self.unread_arguments(at, end, plan, sub);
-                match self.call_inlined(end, func.clone(), &plan, sub) {
+                match self.call_inlined(at, end, func.clone(), &plan, sub) {
                     // the block was cut in the middle of the copy (a condition's part that ends
                     // at a test of the copy's own): another cut may keep it whole
                     Ok(()) if end > limit => return Err(self.unsupported("an inlined call that goes on past its block")),
@@ -5407,7 +5407,22 @@ impl Lifter<'_> {
     }
 
     // the region as a call: arguments from the registers the parameters were bound to
-    fn call_inlined(&mut self, end: usize, func: Expr, plan: &inline::Plan, sub: &Sub) -> Result<(), Error> {
+    // `local a = n; return a * f()`, where f changes n, isn't `n * f()` where this function is
+    // pasted in turn (see `Ctx::read_late`), so the value stays in a local
+    fn keep_read_before(&mut self, at: usize, end: usize) -> Result<(), Error> {
+        let Some(ctx) = self.inline else { return Ok(()) };
+        let calls = self.insns[at..end].iter().any(|i| matches!(i.op, Op::CALL | Op::CALLFB));
+        let late = self.pending.iter().rposition(|p| {
+            let Value::Expr(Expr::Upvalue(u)) = p.value else { return false };
+            let sets = self.insns[at..end].iter().any(|i| i.op == Op::SETUPVAL && i.b == u);
+            // (what a call is given, a list and what's joined get a register of their own)
+            let own = self.insns[end..].iter().find(|i| i.target().is_some() || liveness::reads(i).has(p.reg)).is_some_and(|i| matches!(i.op, Op::CALL | Op::CALLFB | Op::CONCAT | Op::SETLIST | Op::RETURN));
+            !own && (sets || calls) && ctx.read_late(self.proto_id, u, sets)
+        });
+        late.map_or(Ok(()), |k| self.flush_oldest(k + 1))
+    }
+
+    fn call_inlined(&mut self, at: usize, end: usize, func: Expr, plan: &inline::Plan, sub: &Sub) -> Result<(), Error> {
         // operands are read as of the region's end
         self.at = end - 1;
         self.pc = self.insns[end - 1].pc;
@@ -5457,6 +5472,7 @@ impl Lifter<'_> {
                 }
             }
         }
+        self.keep_read_before(at, end)?;
         let n = sub.targets.len();
         let call = Expr::Call { func: Box::new(func), args, multret: sub.many || n > 1 };
         match n {

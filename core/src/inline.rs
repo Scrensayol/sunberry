@@ -129,6 +129,10 @@ pub struct Ctx {
     pub calls: Vec<Vec<usize>>,
     // how many of each kind its code has, and whether it never jumps
     pub kinds: Vec<([usize; KINDS], bool)>,
+    // whether another function may have a copy of it
+    pasted: Vec<bool>,
+    // the functions that change each variable as an upvalue
+    writers: HashMap<(usize, u32), Vec<usize>>,
     // whether it calls one of its parameters (a function passed in can be inlined with it)
     pub calls_param: Vec<bool>,
     // functions the first body calls through upvalues it got when it lifted again
@@ -150,6 +154,18 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    // Whether a copy of `f` could tell when `f` reads the upvalue `u`: the variable is a local where
+    // the copy is, and Luau reads a local's register as late as it can, after what a call in the
+    // same expression did to it. `sets` is whether the call itself does, or it calls something else
+    pub fn read_late(&self, f: usize, u: u8, sets: bool) -> bool {
+        self.pasted[f]
+            && (sets
+                || self.origin[f].get(u as usize).copied().flatten().is_none_or(|var| {
+                    let writers = self.writers.get(&var).map_or(&[][..], Vec::as_slice);
+                    writers.iter().any(|&w| w != f) || !writers.is_empty() && self.holder[f].is_none_or(|h| self.origin.iter().any(|o| o.contains(&Some(h))))
+                }))
+    }
+
     pub fn run_at(&self, proto: usize, at: usize) -> Option<&Run> {
         self.runs[proto].iter().find(|r| r.start <= at && at < r.end)
     }
@@ -450,7 +466,18 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     let ready = raw.iter().map(|_| OnceLock::new()).collect();
     let alt_ready = alts.iter().map(|a| a.iter().map(|_| OnceLock::new()).collect()).collect();
     let trace = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
-    Ctx { trace, ready, alt_ready, kinds, raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
+    let mut pasted = vec![false; n];
+    callees.iter().flat_map(|c| c.values().flatten()).for_each(|&q| pasted[q] = true);
+    let mut writers = HashMap::<_, Vec<usize>>::default();
+    for (f, proto) in chunk.protos.iter().enumerate() {
+        for var in proto.insns().iter().filter(|i| i.op == Op::SETUPVAL).filter_map(|i| *origin[f].get(i.b as usize)?) {
+            let writers = writers.entry(var).or_default();
+            if writers.last() != Some(&f) {
+                writers.push(f);
+            }
+        }
+    }
+    Ctx { trace, pasted, writers, ready, alt_ready, kinds, raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
 }
 
 // Locals holding a table made with constant fields that is only ever read by field: never

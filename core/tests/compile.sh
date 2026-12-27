@@ -23,7 +23,9 @@ ROSETTA_TRANSFORM_OFF=nop "$rosetta" compile "$root/core/tests/cases/unmarked.lu
 # (only O2 without local names chains calls deep enough to run out of registers)
 "$rosetta" compile "$root/core/tests/cases/deep_calls.luau" --profile O2g1 -o "$root/core/tests/cases/deep_calls.O2g1.luauc"
 "$rosetta" compile "$root/core/tests/cases/unrolled.luau" --profile O2g1 -o "$root/core/tests/cases/unrolled.O2g1.luauc"
-"$rosetta" compile "$root/core/tests/cases/changed_parameter.luau" --profile O2g1 -o "$root/core/tests/cases/changed_parameter.O2g1.luauc"
+for name in changed_parameter value_before_call constant_fields; do
+	"$rosetta" compile "$root/core/tests/cases/$name.luau" --profile O2g1 -o "$root/core/tests/cases/$name.O2g1.luauc"
+done
 # (with the compiler's type info)
 "$rosetta" compile "$root/core/tests/cases/typed_locals.luau" --profile O1g1+t1 -o "$root/core/tests/cases/typed_locals.O1g1t1.luauc"
 "$rosetta" compile "$root/core/tests/cases/roblox_types.luau" --profile O1g1+t1 -o "$root/core/tests/cases/roblox_types.O1g1t1.luauc"
