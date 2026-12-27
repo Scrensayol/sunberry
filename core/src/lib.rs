@@ -1,3 +1,4 @@
+mod about;
 pub mod ast;
 pub mod bytecode;
 mod class;
@@ -413,7 +414,13 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     // that would give it one (`local function f`, `function t.f`, `{f = function}`) change what
     // debug.info(f, "n") says
     let anonymous = chunk.protos.iter().map(|p| (p.lines.is_some() || p.stripped) && p.debug_name.is_none()).collect::<Vec<_>>();
-    let lines = chunk.protos.iter().map(|p| if p.stripped { 0 } else { p.line_defined }).collect::<Vec<_>>();
+    let about = chunk.protos.iter().map(|p| about::Proto {
+        line: if p.stripped { 0 } else { p.line_defined },
+        name: p.debug_name.as_ref().map(|n| String::from_utf8_lossy(n).into_owned()),
+        upvalues: p.num_upvalues.into(),
+        children: p.children.clone(),
+    });
+    let about = about.collect::<Vec<_>>();
     let types = functions
         .iter_mut()
         .map(|f| {
@@ -425,7 +432,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
             f.types.iter().enumerate().map(name).collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &lines, &types, script.style, script.renames))
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, script.style, script.renames))
 }
 
 // Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode

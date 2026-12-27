@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::about;
 use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Member, Place, Stmt, UnOp};
 use crate::shape::ITSELF;
 
@@ -152,7 +153,7 @@ pub struct Style {
     pub indent: u8,
     // around functions
     pub blank_lines: bool,
-    // the line a function was on and what it uses from outside, on its first line
+    // where a function was and what it uses from outside, above its code (see about.rs)
     pub function_comments: bool,
 }
 
@@ -381,15 +382,19 @@ struct Scope {
     proto: usize,
     locals: Vec<Option<String>>,
     upvalues: Vec<String>,
+    // the variables those are
+    origins: Vec<Option<about::Var>>,
 }
 
 struct Printer<'a> {
     style: Style,
-    // per function, the line it started on (0 when that isn't known)
-    lines: &'a [u32],
+    // for the comments on functions
+    about: &'a [about::Proto],
+    facts: about::Facts,
     // what each function's locals are annotated with
     types: &'a [Vec<Option<String>>],
     functions: &'a [Function],
+    main: usize,
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
     reserved: HashSet<Vec<u8>>,
@@ -423,8 +428,8 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], types: &[Vec<Option<String>>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
-    let print_with = |renames| print_with(functions, main, roblox, anonymous, lines, types, style, renames);
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
+    let print_with = |renames| print_with(functions, main, roblox, anonymous, about, types, style, renames);
     let (text, given, reserved) = print_with(HashMap::new());
     let text = match renames.map(|r| settle_names(r, &given, &reserved)) {
         Some(renames) if !renames.is_empty() => print_with(renames).0,
@@ -460,7 +465,7 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     out
 }
 
-fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], lines: &[u32], types: &[Vec<Option<String>>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
     let mut reserved = HashSet::new();
     let mut methods = HashSet::new();
     for function in functions {
@@ -487,8 +492,9 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
             used
         })
         .collect();
-    let mut printer = Printer { style, lines, types, functions, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
-    printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new() });
+    let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
+    let mut printer = Printer { style, about, facts, types, functions, main, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
     (out, printer.given, printer.reserved)
@@ -1348,8 +1354,14 @@ impl Printer<'_> {
                 Capture::Upvalue(u) => parent.upvalues[*u as usize].clone(),
             })
             .collect();
+        let captured = closure.captures.iter().map(|c| match c {
+            Capture::Local(l) => Some((parent.proto, *l)),
+            Capture::Upvalue(u) => parent.origins[*u as usize],
+        });
+        let origins = captured.collect();
+        let outer = parent.proto;
         let function = &self.functions[closure.proto];
-        self.scopes.push(Scope { proto: closure.proto, locals: vec![None; function.names.len()], upvalues });
+        self.scopes.push(Scope { proto: closure.proto, locals: vec![None; function.names.len()], upvalues, origins });
         let mut params = Vec::new();
         for (i, &p) in function.params.iter().enumerate() {
             if method && i == 0 {
@@ -1364,20 +1376,83 @@ impl Printer<'_> {
         }
         let mut body = String::new();
         if self.style.function_comments {
-            let mut about = Vec::new();
-            if self.lines[closure.proto] > 0 {
-                about.push(format!("line {}", self.lines[closure.proto]));
-            }
-            let upvalues = &self.scopes.last().unwrap().upvalues;
-            if !upvalues.is_empty() {
-                about.push(format!("uses {}", upvalues.join(", ")));
-            }
-            if !about.is_empty() {
-                body = format!("{}-- {}\n", "\t".repeat(indent + 1), about.join(", "));
+            for line in self.about(outer) {
+                body += &format!("{}-- {line}\n", "\t".repeat(indent + 1));
             }
         }
         self.body(&function.body, indent + 1, &mut body);
         self.scopes.pop();
         format!("function({})\n{body}{}end", params.join(", "), "\t".repeat(indent))
+    }
+
+    // the comments on the function being printed, made in `outer`
+    fn about(&mut self, outer: usize) -> Vec<String> {
+        let scope = self.scopes.last().unwrap();
+        let (proto, upvalues, origins) = (scope.proto, scope.upvalues.clone(), scope.origins.clone());
+        let this = &self.about[proto];
+        let mut place = Vec::new();
+        if this.line > 0 {
+            place.push(format!("line {}", this.line));
+        }
+        if let Some(i) = self.about[outer].children.iter().position(|&c| c == proto) {
+            place.push(format!("proto {}", i + 1));
+        }
+        let mut out = if place.is_empty() { Vec::new() } else { vec![place.join(", ")] };
+        for (i, (name, var)) in upvalues.iter().zip(origins).enumerate() {
+            // (a call the compiler inlined is a call again here, so this needs the function it calls)
+            if i >= this.upvalues {
+                out.push(format!("also uses {name}, which the compiler pasted in"));
+                continue;
+            }
+            let owner = var.filter(|v| v.0 != self.main).map(|v| format!(" from {}", self.called(v.0)));
+            let mut known = vec![name.clone() + &owner.unwrap_or_default()];
+            let tag = self.functions[proto].upvalue_types.get(i).and_then(|&t| crate::types::words(t));
+            let (value, changed) = var.map_or((&about::Value::Unknown, Vec::new()), |v| self.facts.of(v));
+            let value = match value {
+                about::Value::Constant(e) => Some(e.clone()),
+                about::Value::Table if changed.is_empty() => {
+                    known.push("a table".into());
+                    None
+                }
+                about::Value::Function if changed.is_empty() => {
+                    known.push("a function".into());
+                    None
+                }
+                _ => {
+                    known.extend(tag.map(String::from));
+                    None
+                }
+            };
+            if let Some(value) = value {
+                let text = self.expr(&value, 0);
+                let text = if text.chars().count() > 60 { "a long string".into() } else { text };
+                known.push(format!("{} {text}", if changed.is_empty() { "always" } else { "starts as" }));
+            }
+            if !changed.is_empty() {
+                let mut by = changed.iter().filter(|&&p| p != proto).map(|&p| format!("by {}", self.called(p))).collect::<Vec<_>>();
+                if by.len() > 3 {
+                    let more = by.split_off(3).len();
+                    by.push(format!("by {more} more"));
+                }
+                if changed.contains(&proto) {
+                    by.insert(0, "here".into());
+                }
+                let last = by.pop().unwrap();
+                known.push(if by.is_empty() { format!("changed {last}") } else { format!("changed {} and {last}", by.join(", ")) });
+            }
+            out.push(format!("upvalue {}: {}", i + 1, known.join(", ")));
+        }
+        out
+    }
+
+    // a function, for a comment
+    fn called(&self, proto: usize) -> String {
+        let about = &self.about[proto];
+        match &about.name {
+            _ if proto == self.main => "the main script".into(),
+            Some(name) if is_identifier(name.as_bytes()) => name.clone(),
+            _ if about.line > 0 => format!("line {}", about.line),
+            _ => "another function".into(),
+        }
     }
 }

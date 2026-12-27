@@ -523,7 +523,7 @@ async function options() {
         pick("single_quotes", "Quotes", null, [[false, "Double"], [true, "Single"]]),
         flip("blank_lines", "Blank lines around functions")),
       group("Comments",
-        flip("function_comments", "Function details", "The line it was on and the variables it uses from outside"),
+        flip("function_comments", "Function details", ["Its line, and its upvalues, numbered for ", code("debug.getupvalue")]),
         flip("header", "Header", "The script's name, the result and the time it took")),
       group("Decompiler",
         pick("core", "Core", "The options above only change the new one's output", [[null, "Server's choice"], ["next", "New"], ["old", "Old"]]),

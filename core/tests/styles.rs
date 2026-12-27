@@ -20,6 +20,24 @@ fn casing() {
 }
 
 #[test]
+fn function_comments() {
+    let text = case("upvalue_comments.O2g2", Style { function_comments: true, ..Style::default() });
+    let comments = text.lines().map(str::trim).filter(|l| l.starts_with("-- ")).collect::<Vec<_>>();
+    assert_eq!(comments[..10], [
+        "-- line 6, proto 1",
+        "-- upvalue 1: count, starts as 0, changed here, by line 18 and by reset",
+        "-- line 10, proto 2",
+        "-- upvalue 1: cache, a table",
+        "-- upvalue 2: count, starts as 0, changed by nextId, by line 18 and by reset",
+        "-- also uses nextId, which the compiler pasted in",
+        "-- line 13, proto 1",
+        "-- upvalue 1: joined from setup, starts as 0, changed here and by line 18",
+        "-- upvalue 2: connection from setup",
+        "-- upvalue 3: cache, a table",
+    ]);
+}
+
+#[test]
 fn every_case_in_every_style() {
     let plain = Style::default();
     let styles = [

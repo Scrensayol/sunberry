@@ -45,6 +45,21 @@ pub fn name(tag: u8, userdata: &[(u8, Vec<u8>)], roblox: bool) -> Option<String>
     Some(if tag & 0x80 != 0 { format!("{base}?") } else { base })
 }
 
+// what a tag is in words, for a comment
+pub fn words(tag: u8) -> Option<&'static str> {
+    Some(match tag {
+        BOOLEAN => "a boolean",
+        NUMBER => "a number",
+        STRING => "a string",
+        TABLE => "a table",
+        FUNCTION => "a function",
+        6 => "a thread",
+        VECTOR => "a vector",
+        9 => "a buffer",
+        _ => return None,
+    })
+}
+
 enum Value {
     // what the compiler makes of it
     Is(u8),
