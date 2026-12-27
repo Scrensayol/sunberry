@@ -4597,265 +4597,305 @@ impl Lifter<'_> {
         }
         // diagnostics: the first callee's reason when nothing matches
         let mut why: Option<&'static str> = None;
+        // (a failed attempt leaves nothing behind, not even the closure it named made a local)
+        let outer = self.snapshot();
+        // the first bodies first, exactly as before
+        for &callee in &callees {
+            self.restore(&outer);
+            if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, None, &mut why)? {
+                return Ok(Some(n));
+            }
+        }
+        self.restore(&outer);
+        // then, only where none of them matched, the bodies later lifts gave the same functions
+        // with their own inlined calls made back into calls
+        let budget = self.nested_budget;
+        let mut alt_why: Option<&'static str> = None;
+        for &callee in &callees {
+            for alt in 0..ctx.alts[callee].len() {
+                self.restore(&outer);
+                if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, Some(alt), &mut alt_why)? {
+                    return Ok(Some(n));
+                }
+            }
+        }
+        self.restore(&outer);
+        self.nested_budget = budget;
+        if std::env::var_os("SUNBERRY_TRACE_TRY").is_some() {
+            eprintln!("   try f{} at {at}: {}", self.proto_id, why.unwrap_or("nothing matched"));
+        }
+        if at == run.start {
+            inline::reason(why.unwrap_or("no callee"));
+        }
+        Ok(None)
+    }
+
+    fn try_callee(
+        &mut self,
+        ctx: &Ctx,
+        at: usize,
+        limit: usize,
+        run_end: usize,
+        callee: usize,
+        alt: Option<usize>,
+        why: &mut Option<&'static str>,
+    ) -> Result<Option<usize>, Error> {
+        if self.trying.contains(&(at, callee)) {
+            return Ok(None);
+        }
+        // (at the top of a loop, a copy shorter than the loop is in its body)
+        let back = self.back_edge(at, limit);
         let note = |why: &mut Option<&'static str>, w: &'static str| {
             if why.is_none() {
                 *why = Some(w);
             }
         };
         let flow = |b: &[Stmt]| b.iter().any(|s| !s.bodies().is_empty() || matches!(s, Stmt::Return(_)) && !std::ptr::eq(s, b.last().unwrap()));
-        // (a failed attempt leaves nothing behind, not even the closure it named made a local)
-        let outer = self.snapshot();
-        // (at the top of a loop, a copy shorter than the loop is in its body)
-        let back = self.back_edge(at, limit);
-        for callee in callees {
-            self.restore(&outer);
-            if self.trying.contains(&(at, callee)) {
+        if ctx.reassigned[callee] {
+            note(why, "callee's variable is assigned again");
+            return Ok(None);
+        }
+        let raw = ctx.raw_of(callee, alt);
+        if alt.is_some() && (!raw.ok || raw.is_vararg) {
+            return Ok(None);
+        }
+        let callee_flow = flow(&raw.body);
+        if callee_flow {
+            note(why, "callee has control flow");
+        }
+        // the callee's closure has to be somewhere the call can name it
+        if let Some(index) = self.pending.iter().position(|p| matches!(&p.value, Value::Expr(Expr::Closure(c)) if c.proto == callee)) {
+            if self.pending[index].span != Span::One {
+                return Ok(None);
+            }
+            self.flush_oldest(index + 1)?;
+        }
+        // created here: named by its local, its upvalues are its captures; created in an
+        // enclosing function: named by this function's upvalue for that local
+        let orphan = ctx.orphan[callee];
+        // (one that makes closures stays inlined: the closures it makes are counted where
+        // its copy makes them, and a call would move them into its own body)
+        if orphan && !self.chunk.protos[callee].children.is_empty() {
+            note(why, "closure expression that makes closures");
+            return Ok(None);
+        }
+        let (func, captures) = match self.made.iter().rev().find(|m| m.0 == callee) {
+            Some((_, local, captures)) => (Expr::Local(*local), Some(captures.clone())),
+            // (the closure expression itself, once matching says what it captures)
+            None if orphan => (Expr::Nil, None),
+            None => {
+                let Some(holder) = ctx.holder[callee] else {
+                    note(why, if ctx.site[callee].is_none() { "callee created in several places" } else { "callee not kept in a local" });
+                    return Ok(None);
+                };
+                // every call was inlined, so nothing captured it: it gets a new upvalue
+                let k = match ctx.origin[self.proto_id].iter().position(|o| *o == Some(holder)) {
+                    Some(k) => k,
+                    None => self.proto.num_upvalues as usize + self.extra.iter().position(|&p| p == callee).unwrap_or(self.extra.len()),
+                };
+                if k > 255 {
+                    return Ok(None);
+                }
+                if ctx.site[self.proto_id].is_none() {
+                    note(why, "caller created in several places");
+                }
+                (Expr::Upvalue(k as u8), None)
+            }
+        };
+        // the longest copy that matches: a shorter one can match by leaving the result out.
+        // A copy is about as long as the callee (moves to the result instead of RETURN)
+        let longest = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
+        // each length as a value first, then (for a callee with control flow) with its jumps
+        // to the end as early returns
+        // (and, failing that, with copies of other functions inside made back into calls:
+        // one inlined into the callee before it was inlined here)
+        let here = &ctx.callees[self.proto_id];
+        let inner = ctx.calls_of(callee, alt);
+        let any = ctx.calls_param_of(callee, alt);
+        let others = |end: usize| (at + 1..end).any(|k| here.get(&k).is_some_and(|c| c.iter().any(|&q| q != callee && (any || inner.contains(&q)))));
+        let modes = |e: usize| [(e, false, false), (e, true, false), (e, false, true), (e, true, true)];
+        // (end, returns) whose plain sandbox lifted: a copy inside another is only looked
+        // for where the region lifts at all, or the tries multiply (each nested sandbox
+        // tries every copy inside it at every length)
+        let mut lifted = Vec::new();
+        // a match that binds arguments to values made before the region but leaves out the
+        // newest one (arguments are evaluated just before the body) is a poor one: Luau
+        // 0.746+ elides moves, so a longer region can take in the caller's next move and
+        // still match with the arguments shifted. Those are tried last, after every length.
+        let mut weak = Vec::new();
+        let mut tries = (at + 1..=longest).rev().flat_map(modes).map(|t| (t, true)).collect::<Vec<_>>();
+        let mut k = 0;
+        loop {
+            if k == tries.len() {
+                if weak.is_empty() {
+                    break;
+                }
+                tries.extend(weak.drain(..).map(|t| (t, false)));
+            }
+            let ((end, returns, nested), strict) = tries[k];
+            k += 1;
+            if back.is_some_and(|b| end <= b) || !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
                 continue;
             }
-            if ctx.reassigned[callee] {
-                note(&mut why, "callee's variable is assigned again");
+            if nested
+                && (self.nested > 0
+                    || !others(end)
+                    || alt.is_none() && ctx.extras[callee].is_empty() && !lifted.contains(&(end, returns))
+                    || self.nested_budget == 0)
+            {
                 continue;
             }
-            let callee_flow = flow(&ctx.raw[callee].body);
-            if callee_flow {
-                note(&mut why, "callee has control flow");
+            // (each nested sandbox tries every copy inside it at every length, so a
+            // function only gets so many)
+            if nested {
+                self.nested_budget -= 1;
             }
-            // the callee's closure has to be somewhere the call can name it
-            if let Some(index) = self.pending.iter().position(|p| matches!(&p.value, Value::Expr(Expr::Closure(c)) if c.proto == callee)) {
-                if self.pending[index].span != Span::One {
-                    continue;
-                }
-                self.flush_oldest(index + 1)?;
-            }
-            // created here: named by its local, its upvalues are its captures; created in an
-            // enclosing function: named by this function's upvalue for that local
-            let orphan = ctx.orphan[callee];
-            // (one that makes closures stays inlined: the closures it makes are counted where
-            // its copy makes them, and a call would move them into its own body)
-            if orphan && !self.chunk.protos[callee].children.is_empty() {
-                note(&mut why, "closure expression that makes closures");
-                continue;
-            }
-            let (func, captures) = match self.made.iter().rev().find(|m| m.0 == callee) {
-                Some((_, local, captures)) => (Expr::Local(*local), Some(captures.clone())),
-                // (the closure expression itself, once matching says what it captures)
-                None if orphan => (Expr::Nil, None),
-                None => {
-                    let Some(holder) = ctx.holder[callee] else {
-                        note(&mut why, if ctx.site[callee].is_none() { "callee created in several places" } else { "callee not kept in a local" });
-                        continue;
-                    };
-                    // every call was inlined, so nothing captured it: it gets a new upvalue
-                    let k = match ctx.origin[self.proto_id].iter().position(|o| *o == Some(holder)) {
-                        Some(k) => k,
-                        None => self.proto.num_upvalues as usize + self.extra.iter().position(|&p| p == callee).unwrap_or(self.extra.len()),
-                    };
-                    if k > 255 {
-                        continue;
-                    }
-                    if ctx.site[self.proto_id].is_none() {
-                        note(&mut why, "caller created in several places");
-                    }
-                    (Expr::Upvalue(k as u8), None)
-                }
-            };
-            // the longest copy that matches: a shorter one can match by leaving the result out.
-            // A copy is about as long as the callee (moves to the result instead of RETURN)
-            let longest = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
-            // each length as a value first, then (for a callee with control flow) with its jumps
-            // to the end as early returns
-            // (and, failing that, with copies of other functions inside made back into calls:
-            // one inlined into the callee before it was inlined here)
-            let here = &ctx.callees[self.proto_id];
-            let inner = &ctx.calls[callee];
-            let any = ctx.calls_param[callee];
-            let others = |end: usize| (at + 1..end).any(|k| here.get(&k).is_some_and(|c| c.iter().any(|&q| q != callee && (any || inner.contains(&q)))));
-            let modes = |e: usize| [(e, false, false), (e, true, false), (e, false, true), (e, true, true)];
-            // (end, returns) whose plain sandbox lifted: a copy inside another is only looked
-            // for where the region lifts at all, or the tries multiply (each nested sandbox
-            // tries every copy inside it at every length)
-            let mut lifted = Vec::new();
-            // a match that binds arguments to values made before the region but leaves out the
-            // newest one (arguments are evaluated just before the body) is a poor one: Luau
-            // 0.746+ elides moves, so a longer region can take in the caller's next move and
-            // still match with the arguments shifted. Those are tried last, after every length.
-            let mut weak = Vec::new();
-            let mut tries = (at + 1..=longest).rev().flat_map(modes).map(|t| (t, true)).collect::<Vec<_>>();
-            let mut k = 0;
-            loop {
-                if k == tries.len() {
-                    if weak.is_empty() {
-                        break;
-                    }
-                    tries.extend(weak.drain(..).map(|t| (t, false)));
-                }
-                let ((end, returns, nested), strict) = tries[k];
-                k += 1;
-                if back.is_some_and(|b| end <= b) || !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
-                    continue;
-                }
-                if nested && (self.nested > 0 || !others(end) || !lifted.contains(&(end, returns)) || self.nested_budget == 0) {
-                    continue;
-                }
-                // (each nested sandbox tries every copy inside it at every length, so a
-                // function only gets so many)
-                if nested {
-                    self.nested_budget -= 1;
-                }
-                let start = self.snapshot();
-                let off = self.inlining_off;
-                let extra_before = self.extra.len();
-                self.nested += 1;
-                self.inlining_off = !nested;
-                self.trying.push((at, callee));
-                let sub = self.sandbox(at, end, returns);
-                self.trying.pop();
-                self.nested -= 1;
-                self.inlining_off = off;
-                self.restore(&start);
-                let newest = self.pending.last().map(|p| p.reg);
-                let pending_at = |slots: &[Slot], r: u8| matches!(slots[r as usize], Slot::Pending(_));
-                let slots_before = self.slots.clone();
-                // (or a variable the statement just before assigned, when it holds the value
-                // through the region: the argument Luau put straight into it, see `starts_local`)
-                let assigned = match self.body.last() {
-                    Some(Stmt::Assign { targets, values }) if values.len() == 1 => match targets[..] {
-                        [Expr::Local(l)] => self.slots.iter().position(|s| *s == Slot::Local(l)).map(|r| r as u8),
-                        _ => None,
-                    },
+            let start = self.snapshot();
+            let off = self.inlining_off;
+            let extra_before = self.extra.len();
+            self.nested += 1;
+            self.inlining_off = !nested;
+            self.trying.push((at, callee));
+            let sub = self.sandbox(at, end, returns);
+            self.trying.pop();
+            self.nested -= 1;
+            self.inlining_off = off;
+            self.restore(&start);
+            let newest = self.pending.last().map(|p| p.reg);
+            let pending_at = |slots: &[Slot], r: u8| matches!(slots[r as usize], Slot::Pending(_));
+            let slots_before = self.slots.clone();
+            // (or a variable the statement just before assigned, when it holds the value
+            // through the region: the argument Luau put straight into it, see `starts_local`)
+            let assigned = match self.body.last() {
+                Some(Stmt::Assign { targets, values }) if values.len() == 1 => match targets[..] {
+                    [Expr::Local(l)] => self.slots.iter().position(|s| *s == Slot::Local(l)).map(|r| r as u8),
                     _ => None,
+                },
+                _ => None,
+            }
+            .filter(|&r| self.live_in.get(end).is_some_and(|live| live.has(r)) && (at..end).all(|k| !liveness::writes(&self.insns[k]).has(r)));
+            // calls made back inside are only for matching: the new upvalues they took go
+            // (the subject still names them, so matching sees them)
+            let seen_extra = self.extra.clone();
+            self.extra.truncate(extra_before);
+            if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
+                match &sub {
+                    Err(e) => eprintln!("   sandbox f{} {at}..{end}: {e}", self.proto_id),
+                    Ok(None) => eprintln!("   sandbox f{} {at}..{end}: no shape", self.proto_id),
+                    _ => {}
                 }
-                .filter(|&r| self.live_in.get(end).is_some_and(|live| live.has(r)) && (at..end).all(|k| !liveness::writes(&self.insns[k]).has(r)));
-                // calls made back inside are only for matching: the new upvalues they took go
-                // (the subject still names them, so matching sees them)
-                let seen_extra = self.extra.clone();
-                self.extra.truncate(extra_before);
-                if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
-                    match &sub {
-                        Err(e) => eprintln!("   sandbox f{} {at}..{end}: {e}", self.proto_id),
-                        Ok(None) => eprintln!("   sandbox f{} {at}..{end}: no shape", self.proto_id),
-                        _ => {}
-                    }
+            }
+            let Ok(Some(variants)) = sub else {
+                if end == run_end {
+                    note(why, "region doesn't lift alone");
                 }
-                let Ok(Some(variants)) = sub else {
+                continue;
+            };
+            if !nested {
+                lifted.push((end, returns));
+            }
+            for sub in variants {
+                let found = std::cell::RefCell::new(vec![None; self.chunk.protos[callee].num_upvalues as usize]);
+                let upvalues = match &captures {
+                    Some(c) => Upvalues::Here { caps: c, extra: &seen_extra },
+                    None if orphan => Upvalues::Infer { found: &found, count: self.proto.num_upvalues as usize },
+                    None => Upvalues::Outer { callee, caller: self.proto_id, extra: &seen_extra },
+                };
+                let sub = &sub;
+                let mut plan = inline::unify(ctx, callee, alt, self.proto_id, upvalues, sub);
+                let mut func = func.clone();
+                if orphan && plan.is_some() {
+                    // every upvalue accounted for, and the match holds with exactly those
+                    // (a try that failed part way may have named one first)
+                    let named = found.borrow().iter().map(|k| k.map(Capture::Upvalue)).collect::<Option<Vec<_>>>();
+                    plan = named.and_then(|captures| {
+                        let plan = inline::unify(ctx, callee, alt, self.proto_id, Upvalues::Here { caps: &captures, extra: &seen_extra }, sub)?;
+                        func = Expr::Closure(Box::new(Closure { proto: callee, captures }));
+                        Some(plan)
+                    });
+                }
+                let Some(plan) = plan else {
                     if end == run_end {
-                        note(&mut why, "region doesn't lift alone");
+                        note(why, "no match");
+                    }
+                    if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
+                        eprintln!("== f{} {at}..{end} vs f{callee}: targets {:?} values {:?}\n   subject {:?}\n   callee {:?}", self.proto_id, sub.targets, sub.values, sub.stmts, raw.body);
                     }
                     continue;
                 };
-                if !nested {
-                    lifted.push((end, returns));
+                // a register the copy writes that is read after it has to be one the call
+                // writes: a parameter the callee assigns and then returns is one register in
+                // the copy, and a call leaves the argument as it was
+                // (a write to a captured local's register is the call's too: the callee
+                // writes it through its upvalue)
+                let live_after = self.live_in.get(end).copied().unwrap_or_default();
+                let clobbers = |r: u8| plan.binds.contains(&Bind::Reg(r)) && !sub.targets.contains(&r);
+                if (at..end).any(|k| liveness::writes(&self.insns[k]).intersect(live_after).iter().any(clobbers)) {
+                    note(why, "the copy writes a register read after it");
+                    continue;
                 }
-                for sub in variants {
-                    let found = std::cell::RefCell::new(vec![None; self.chunk.protos[callee].num_upvalues as usize]);
-                    let upvalues = match &captures {
-                        Some(c) => Upvalues::Here(c),
-                        None if orphan => Upvalues::Infer { found: &found, count: self.proto.num_upvalues as usize },
-                        None => Upvalues::Outer { callee, caller: self.proto_id, extra: &seen_extra },
-                    };
-                    let sub = &sub;
-                    let mut plan = inline::unify(ctx, callee, self.proto_id, upvalues, sub);
-                    let mut func = func.clone();
-                    if orphan && plan.is_some() {
-                        // every upvalue accounted for, and the match holds with exactly those
-                        // (a try that failed part way may have named one first)
-                        let named = found.borrow().iter().map(|k| k.map(Capture::Upvalue)).collect::<Option<Vec<_>>>();
-                        plan = named.and_then(|captures| {
-                            let plan = inline::unify(ctx, callee, self.proto_id, Upvalues::Here(&captures), sub)?;
-                            func = Expr::Closure(Box::new(Closure { proto: callee, captures }));
-                            Some(plan)
-                        });
+                // (a local bound as an argument says nothing: Luau passes it without a copy)
+                let binds_reg = plan.binds.iter().any(|b| matches!(b, Bind::Reg(_)));
+                if strict
+                    && (plan.binds.iter().any(|b| matches!(b, Bind::Reg(r) if pending_at(&slots_before, *r)))
+                        && newest.is_some_and(|n| !plan.binds.contains(&Bind::Reg(n)))
+                        || binds_reg
+                            && assigned.is_some_and(|r| !plan.binds.contains(&Bind::Reg(r)))
+                            && newest.is_none_or(|n| !plan.binds.contains(&Bind::Reg(n))))
+                {
+                    if !weak.contains(&(end, returns, nested)) {
+                        weak.push((end, returns, nested));
                     }
-                    let Some(plan) = plan else {
-                        if end == run_end {
-                            note(&mut why, "no match");
+                    continue;
+                }
+                // a new upvalue is numbered now: one level down, the sandbox may have given
+                // other functions new upvalues since `func` was worked out
+                let n = self.proto.num_upvalues as usize;
+                let func = match func {
+                    Expr::Upvalue(k) if k as usize >= n => {
+                        let k = n + self.extra.iter().position(|&p| p == callee).unwrap_or(self.extra.len());
+                        if k > 255 {
+                            continue;
                         }
-                        if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
-                            eprintln!("== f{} {at}..{end} vs f{callee}: targets {:?} values {:?}\n   subject {:?}\n   callee {:?}", self.proto_id, sub.targets, sub.values, sub.stmts, ctx.raw[callee].body);
-                        }
-                        continue;
-                    };
-                    // a register the copy writes that is read after it has to be one the call
-                    // writes: a parameter the callee assigns and then returns is one register in
-                    // the copy, and a call leaves the argument as it was
-                    // (a write to a captured local's register is the call's too: the callee
-                    // writes it through its upvalue)
-                    let live_after = self.live_in.get(end).copied().unwrap_or_default();
-                    let clobbers = |r: u8| plan.binds.contains(&Bind::Reg(r)) && !sub.targets.contains(&r);
-                    if (at..end).any(|k| liveness::writes(&self.insns[k]).intersect(live_after).iter().any(clobbers)) {
-                        note(&mut why, "the copy writes a register read after it");
-                        continue;
+                        Expr::Upvalue(k as u8)
                     }
-                    // (a local bound as an argument says nothing: Luau passes it without a copy)
-                    let binds_reg = plan.binds.iter().any(|b| matches!(b, Bind::Reg(_)));
-                    if strict
-                        && (plan.binds.iter().any(|b| matches!(b, Bind::Reg(r) if pending_at(&slots_before, *r)))
-                            && newest.is_some_and(|n| !plan.binds.contains(&Bind::Reg(n)))
-                            || binds_reg
-                                && assigned.is_some_and(|r| !plan.binds.contains(&Bind::Reg(r)))
-                                && newest.is_none_or(|n| !plan.binds.contains(&Bind::Reg(n))))
-                    {
-                        if !weak.contains(&(end, returns, nested)) {
-                            weak.push((end, returns, nested));
+                    ref other => other.clone(),
+                };
+                let plan = self.unread_arguments(at, end, plan, sub);
+                match self.call_inlined(end, func.clone(), &plan, sub) {
+                    // the block was cut in the middle of the copy (a condition's part that ends
+                    // at a test of the copy's own): another cut may keep it whole
+                    Ok(()) if end > limit => return Err(self.unsupported("an inlined call that goes on past its block")),
+                    Ok(()) => {
+                        // a CLOSEUPVALS the copy took in still ends the caller's variables
+                        // it closes: a write to their registers after it is a new local
+                        for k in at..end {
+                            if self.insns[k].op == Op::CLOSEUPVALS {
+                                self.close_upvalues(self.insns[k].a);
+                            }
                         }
-                        continue;
+                        if let Expr::Upvalue(k) = func
+                            && k as usize >= n
+                            && !self.extra.contains(&callee)
+                        {
+                            debug_assert_eq!(k as usize, n + self.extra.len());
+                            self.extra.push(callee);
+                        }
+                        if self.trace {
+                            eprintln!("       de-inlined f{callee} at {at}..{end}");
+                        }
+                        inline::CALLS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return Ok(Some(end - at));
                     }
-                    // a new upvalue is numbered now: one level down, the sandbox may have given
-                    // other functions new upvalues since `func` was worked out
-                    let n = self.proto.num_upvalues as usize;
-                    let func = match func {
-                        Expr::Upvalue(k) if k as usize >= n => {
-                            let k = n + self.extra.iter().position(|&p| p == callee).unwrap_or(self.extra.len());
-                            if k > 255 {
-                                continue;
-                            }
-                            Expr::Upvalue(k as u8)
+                    Err(e) => {
+                        note(why, "call doesn't fit");
+                        if self.trace {
+                            eprintln!("       de-inlining f{callee} at {at}..{end} failed: {e}");
                         }
-                        ref other => other.clone(),
-                    };
-                    let plan = self.unread_arguments(at, end, plan, sub);
-                    match self.call_inlined(end, func.clone(), &plan, sub) {
-                        // the block was cut in the middle of the copy (a condition's part that ends
-                        // at a test of the copy's own): another cut may keep it whole
-                        Ok(()) if end > limit => return Err(self.unsupported("an inlined call that goes on past its block")),
-                        Ok(()) => {
-                            // a CLOSEUPVALS the copy took in still ends the caller's variables
-                            // it closes: a write to their registers after it is a new local
-                            for k in at..end {
-                                if self.insns[k].op == Op::CLOSEUPVALS {
-                                    self.close_upvalues(self.insns[k].a);
-                                }
-                            }
-                            if let Expr::Upvalue(k) = func
-                                && k as usize >= n
-                                && !self.extra.contains(&callee)
-                            {
-                                debug_assert_eq!(k as usize, n + self.extra.len());
-                                self.extra.push(callee);
-                            }
-                            if self.trace {
-                                eprintln!("       de-inlined f{callee} at {at}..{end}");
-                            }
-                            inline::CALLS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            return Ok(Some(end - at));
-                        }
-                        Err(e) => {
-                            note(&mut why, "call doesn't fit");
-                            if self.trace {
-                                eprintln!("       de-inlining f{callee} at {at}..{end} failed: {e}");
-                            }
-                            self.restore(&start);
-                        }
+                        self.restore(&start);
                     }
                 }
             }
-        }
-        self.restore(&outer);
-        if std::env::var_os("SUNBERRY_TRACE_TRY").is_some() {
-            eprintln!("   try f{} at {at}: {}", self.proto_id, why.unwrap_or("nothing matched"));
-        }
-        if at == run.start {
-            inline::reason(why.unwrap_or("no callee"));
         }
         Ok(None)
     }

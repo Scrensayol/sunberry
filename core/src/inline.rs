@@ -43,6 +43,16 @@ pub struct Raw {
     pub flags: Vec<bool>,
 }
 
+// another body of a function, from a lift that made some of its own inlined calls back into
+// calls; tried when the first body doesn't match a copy
+#[derive(Clone)]
+pub struct Alt {
+    pub raw: Raw,
+    // functions the body calls through upvalues it got for those calls (numbered after the
+    // function's own upvalues, in order)
+    pub extra: Vec<usize>,
+}
+
 // instructions whose lines belong to other functions' bodies, in runs without control flow
 pub struct Run {
     pub start: usize,
@@ -71,6 +81,13 @@ pub struct Ctx {
     pub calls: Vec<Vec<usize>>,
     // whether it calls one of its parameters (a function passed in can be inlined with it)
     pub calls_param: Vec<bool>,
+    // functions the first body calls through upvalues it got when it lifted again
+    pub extras: Vec<Vec<usize>>,
+    // other bodies of each function, tried after its first one finds nothing (see `Alt`)
+    pub alts: Vec<Vec<Alt>>,
+    // what `calls` and `calls_param` are for each alternate body
+    alt_calls: Vec<Vec<Vec<usize>>>,
+    alt_calls_param: Vec<Vec<bool>>,
     // tables of constants nothing ever changes, by the local each is made in: Luau folds a
     // read of one in the function itself, but not always in an inlined copy
     pub fields: HashMap<(usize, u32), Vec<(Vec<u8>, Expr)>>,
@@ -79,6 +96,41 @@ pub struct Ctx {
 impl Ctx {
     pub fn run_at(&self, proto: usize, at: usize) -> Option<&Run> {
         self.runs[proto].iter().find(|r| r.start <= at && at < r.end)
+    }
+
+    pub fn raw_of(&self, callee: usize, alt: Option<usize>) -> &Raw {
+        match alt {
+            Some(i) => &self.alts[callee][i].raw,
+            None => &self.raw[callee],
+        }
+    }
+
+    pub fn calls_of(&self, callee: usize, alt: Option<usize>) -> &[usize] {
+        match alt {
+            Some(i) => &self.alt_calls[callee][i],
+            None => &self.calls[callee],
+        }
+    }
+
+    pub fn calls_param_of(&self, callee: usize, alt: Option<usize>) -> bool {
+        match alt {
+            Some(i) => self.alt_calls_param[callee][i],
+            None => self.calls_param[callee],
+        }
+    }
+
+    // the variable an upvalue of the callee (or its alternate body) captures
+    pub fn origin_of(&self, callee: usize, alt: Option<usize>, u: usize) -> Option<(usize, u32)> {
+        let own = &self.origin[callee];
+        if u < own.len() {
+            own[u]
+        } else {
+            let extra = match alt {
+                Some(i) => self.alts.get(callee)?.get(i)?.extra.as_slice(),
+                None => self.extras.get(callee)?.as_slice(),
+            };
+            self.holder[*extra.get(u - own.len())?]
+        }
     }
 }
 
@@ -89,7 +141,7 @@ fn breaks_run(insns: &[crate::bytecode::Insn], i: usize) -> bool {
     r.op == Op::RETURN && (r.b == 0 || !insns[i + 1..].iter().any(|o| o.op == Op::RETURN && o.a == r.a && o.b == r.b))
 }
 
-pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
+pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec<Vec<usize>>, alts: Vec<Vec<Alt>>) -> Ctx {
     let n = chunk.protos.len();
     let mut parent = vec![usize::MAX; n];
     for (i, p) in chunk.protos.iter().enumerate() {
@@ -234,17 +286,52 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
         for stmt in &raw[f].body {
             called(stmt, &mut funcs);
         }
+        let var = |u: usize| match origin[f].get(u) {
+            Some(v) => *v,
+            None => extras[f].get(u - origin[f].len()).and_then(|&p| holder[p]),
+        };
         calls.push(
             (0..n)
-                .filter(|&q| {
-                    holder[q].is_some_and(|h| funcs.iter().any(|e| matches!(e, Expr::Upvalue(u) if origin[f].get(*u as usize) == Some(&Some(h)))))
-                })
+                .filter(|&q| holder[q].is_some_and(|h| funcs.iter().any(|e| matches!(e, Expr::Upvalue(u) if var(*u as usize) == Some(h)))))
                 .collect(),
         );
         calls_param.push(funcs.iter().any(|e| matches!(e, Expr::Local(l) if raw[f].params.contains(l))));
     }
+    // the same for each alternate body, whose new upvalues are in its `extra`
+    let mut alt_calls = Vec::with_capacity(n);
+    let mut alt_calls_param = Vec::with_capacity(n);
+    for f in 0..n {
+        let mut fcalls = Vec::with_capacity(alts[f].len());
+        let mut fparam = Vec::with_capacity(alts[f].len());
+        for alt in &alts[f] {
+            let mut funcs = Vec::new();
+            for stmt in &alt.raw.body {
+                called(stmt, &mut funcs);
+            }
+            fcalls.push(
+                (0..n)
+                    .filter(|&q| {
+                        holder[q].is_some_and(|h| {
+                            funcs.iter().any(|e| {
+                                let Expr::Upvalue(u) = e else { return false };
+                                let u = *u as usize;
+                                if u < origin[f].len() {
+                                    origin[f][u] == Some(h)
+                                } else {
+                                    alt.extra.get(u - origin[f].len()).is_some_and(|&p| holder[p] == Some(h))
+                                }
+                            })
+                        })
+                    })
+                    .collect(),
+            );
+            fparam.push(funcs.iter().any(|e| matches!(e, Expr::Local(l) if alt.raw.params.contains(l))));
+        }
+        alt_calls.push(fcalls);
+        alt_calls_param.push(fparam);
+    }
     let fields = constant_tables(&raw, &site, &origin);
-    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, fields }
+    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, alt_calls, alt_calls_param, fields }
 }
 
 // Locals holding a table made with constant fields that is only ever read by field: never
@@ -573,8 +660,8 @@ pub struct Plan {
 
 // how the callee's upvalues look from the caller
 pub enum Upvalues<'a> {
-    // created in the caller: its closure's captures there
-    Here(&'a [Capture]),
+    // created in the caller: its closure's captures there, and the caller's new upvalues
+    Here { caps: &'a [Capture], extra: &'a [usize] },
     // created in an enclosing function: the caller sees the same variables as its upvalues
     // (its own, then the new ones in `extra`, see `Lifter::extra`)
     Outer { callee: usize, caller: usize, extra: &'a [usize] },
@@ -583,28 +670,42 @@ pub enum Upvalues<'a> {
     Infer { found: &'a std::cell::RefCell<Vec<Option<u8>>>, count: usize },
 }
 
-pub fn unify(ctx: &Ctx, callee: usize, caller: usize, upvalues: Upvalues, sub: &Sub) -> Option<Plan> {
-    let raw = &ctx.raw[callee];
+pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalues: Upvalues, sub: &Sub) -> Option<Plan> {
+    let raw = ctx.raw_of(callee, alt);
     if raw.is_vararg || !raw.ok {
         return None;
     }
     let mutated = raw.params.iter().map(|&p| assigned(&ctx.raw, &raw.body, &Expr::Local(p))).collect::<Vec<_>>();
     let upvalue = |u: u8, s: &Expr| -> bool {
         match &upvalues {
-            Upvalues::Here(caps) => match caps.get(u as usize) {
+            Upvalues::Here { caps, extra } => match caps.get(u as usize) {
                 Some(Capture::Local(l)) => *s == Expr::Local(*l),
                 Some(Capture::Upvalue(k)) => *s == Expr::Upvalue(*k),
-                None => false,
+                None => {
+                    // an upvalue the callee got for a call made back: the caller names the
+                    // variable it holds itself
+                    if alt.is_none() && (u as usize) < ctx.origin[callee].len() {
+                        return false;
+                    }
+                    let Some(var) = ctx.origin_of(callee, alt, u as usize) else { return false };
+                    let own = &ctx.origin[caller];
+                    match *s {
+                        Expr::Upvalue(k) if (k as usize) < own.len() => own[k as usize] == Some(var),
+                        Expr::Upvalue(k) => extra.get(k as usize - own.len()).is_some_and(|&p| ctx.holder[p] == Some(var)),
+                        Expr::Local(l) => var == (caller, l),
+                        _ => false,
+                    }
+                }
             },
             Upvalues::Outer { callee, caller, extra } => {
-                let Some(Some(var)) = ctx.origin[*callee].get(u as usize) else { return false };
+                let Some(var) = ctx.origin_of(*callee, alt, u as usize) else { return false };
                 let own = &ctx.origin[*caller];
                 match *s {
-                    Expr::Upvalue(k) if (k as usize) < own.len() => own[k as usize] == Some(*var),
+                    Expr::Upvalue(k) if (k as usize) < own.len() => own[k as usize] == Some(var),
                     // one the caller gets for a function it calls made back (one level down)
-                    Expr::Upvalue(k) => extra.get(k as usize - own.len()).is_some_and(|&p| ctx.holder[p] == Some(*var)),
+                    Expr::Upvalue(k) => extra.get(k as usize - own.len()).is_some_and(|&p| ctx.holder[p] == Some(var)),
                     // the local itself, where the caller declares it
-                    Expr::Local(l) => *var == (*caller, l),
+                    Expr::Local(l) => var == (*caller, l),
                     _ => false,
                 }
             }
