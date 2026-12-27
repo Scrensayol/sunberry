@@ -138,6 +138,12 @@ struct Lifter<'a> {
     nested: u8,
     // nested sandboxes this function may still try (see try_inline)
     nested_budget: usize,
+    // in one of those: only the copies found before (see `Ctx::known`), without looking for more
+    known_only: bool,
+    // where it makes closures, and of what
+    closures: Vec<(usize, usize)>,
+    // the copies made calls so far (some may be from an attempt that was dropped)
+    found: Vec<inline::Found>,
     // output past Luau's limits is being lifted again (see `lift`)
     rescue: Option<Rescue>,
     // only look for inlined calls that end within their block
@@ -310,6 +316,8 @@ pub struct Lifted {
     pub raw: Vec<Stmt>,
     // functions called through new upvalues (see `Lifter::extra`)
     pub extra: Vec<usize>,
+    // the inlined copies it made calls again
+    pub found: Vec<inline::Found>,
 }
 
 pub fn lift(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>) -> Result<Lifted, Error> {
@@ -443,6 +451,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         inlining_off: false,
         nested: 0,
         nested_budget: NESTED_BUDGET,
+        known_only: false,
+        closures: Vec::new(),
+        found: Vec::new(),
         trying: Vec::new(),
         ret: None,
         made: Vec::new(),
@@ -517,6 +528,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.jumps = insns.iter().enumerate().filter_map(|(k, i)| i.target().map(|t| (t, k))).collect();
     lifter.jumps.sort_unstable();
     lifter.insns = insns;
+    if inline.is_some() {
+        lifter.closures = lifter.insns.iter().enumerate().filter_map(|(k, i)| Some((k, closure_of(proto, i)?))).collect();
+    }
     lifter.index_of = index_of;
     // (retries that multiply with each nested `if` can take minutes on junk the compiler never
     // writes; five times the most the cases and generated programs take is enough)
@@ -532,7 +546,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     if most_locals(&body, proto.num_params as usize) > 200 {
         return Err(too_many);
     }
-    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues }, raw, extra: lifter.extra })
+    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues }, raw, extra: lifter.extra, found: lifter.found })
 }
 
 // From O1 up, Luau folds a local that is never assigned and starts as a constant into every
@@ -4575,6 +4589,34 @@ fn table(fields: Vec<Field>) -> Expr {
 }
 
 // ---- de-inlining (see inline.rs) ----
+
+// the function an instruction makes a closure of
+fn closure_of(proto: &Proto, insn: &Insn) -> Option<usize> {
+    match insn.op {
+        Op::NEWCLOSURE => proto.children.get(insn.d() as usize).copied(),
+        Op::DUPCLOSURE => match proto.constants.get(insn.d() as usize) {
+            Some(Constant::Closure(f)) => Some(*f as usize),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// regions lifted on their own from one place, by where they end, whether as a function
+// body, and whether with the known copies inside made calls
+type Regions = HashMap<(usize, bool, bool), Result<Option<std::rc::Rc<Vec<Sub>>>, Error>>;
+
+// what to do about copies of other functions inside the one being matched
+#[derive(Clone, Copy, PartialEq)]
+enum Inside {
+    // they stay as they are
+    Written,
+    // the ones an earlier lift found are calls
+    Known,
+    // any that can be found are
+    Searched,
+}
+
 impl Lifter<'_> {
     // insns[at..] may be an inlined copy of a function: if it is one exactly, it becomes a
     // call to that function; returns how many instructions that took. A copy can't go on past
@@ -4599,10 +4641,14 @@ impl Lifter<'_> {
         let mut why: Option<&'static str> = None;
         // (a failed attempt leaves nothing behind, not even the closure it named made a local)
         let outer = self.snapshot();
+        let mut plain = Regions::default();
         // the first bodies first, exactly as before
         for &callee in &callees {
+            if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+                continue;
+            }
             self.restore(&outer);
-            if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, None, &mut why)? {
+            if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, None, &mut plain, &mut why)? {
                 return Ok(Some(n));
             }
         }
@@ -4612,9 +4658,13 @@ impl Lifter<'_> {
         let budget = self.nested_budget;
         let mut alt_why: Option<&'static str> = None;
         for &callee in &callees {
-            for alt in 0..ctx.alts[callee].len() {
+            if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+                continue;
+            }
+            // (the latest first: it has the most calls back)
+            for alt in (0..ctx.alts[callee].len()).rev() {
                 self.restore(&outer);
-                if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, Some(alt), &mut alt_why)? {
+                if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, Some(alt), &mut plain, &mut alt_why)? {
                     return Ok(Some(n));
                 }
             }
@@ -4638,6 +4688,7 @@ impl Lifter<'_> {
         run_end: usize,
         callee: usize,
         alt: Option<usize>,
+        plain: &mut Regions,
         why: &mut Option<&'static str>,
     ) -> Result<Option<usize>, Error> {
         if self.trying.contains(&(at, callee)) {
@@ -4664,11 +4715,13 @@ impl Lifter<'_> {
             note(why, "callee has control flow");
         }
         // the callee's closure has to be somewhere the call can name it
+        let mut named = false;
         if let Some(index) = self.pending.iter().position(|p| matches!(&p.value, Value::Expr(Expr::Closure(c)) if c.proto == callee)) {
             if self.pending[index].span != Span::One {
                 return Ok(None);
             }
             self.flush_oldest(index + 1)?;
+            named = true;
         }
         // created here: named by its local, its upvalues are its captures; created in an
         // enclosing function: named by this function's upvalue for that local
@@ -4713,7 +4766,27 @@ impl Lifter<'_> {
         let inner = ctx.calls_of(callee, alt);
         let any = ctx.calls_param_of(callee, alt);
         let others = |end: usize| (at + 1..end).any(|k| here.get(&k).is_some_and(|c| c.iter().any(|&q| q != callee && (any || inner.contains(&q)))));
-        let modes = |e: usize| [(e, false, false), (e, true, false), (e, false, true), (e, true, true)];
+        // (and before looking for those, with the ones found before)
+        let known = &ctx.known[self.proto_id];
+        let deeper = alt.is_some() || !ctx.extras[callee].is_empty();
+        let inside = |end: usize| deeper && known.iter().any(|f| (f.at > at || f.at == at && f.callee != callee) && f.end <= end);
+        // (part of one of those is no use)
+        let cut = |end: usize| known.iter().any(|f| f.at > at && f.at < end && end < f.end);
+        // (a copy makes the closures its function makes: up to the first other one, and with
+        // calls made back inside, from where it has them all)
+        let mut missing = ctx.makes_of(callee, alt).to_vec();
+        let (mut stop, mut full) = (usize::MAX, at);
+        for &(k, proto) in self.closures.iter().filter(|c| c.0 >= at) {
+            match missing.iter().position(|&m| m == proto) {
+                Some(i) => {
+                    missing.swap_remove(i);
+                    full = k + 1;
+                }
+                None => stop = stop.min(k),
+            }
+        }
+        use Inside::*;
+        let modes = |e: usize| [(e, false, Written), (e, true, Written), (e, false, Known), (e, true, Known), (e, false, Searched), (e, true, Searched)];
         // (end, returns) whose plain sandbox lifted: a copy inside another is only looked
         // for where the region lifts at all, or the tries multiply (each nested sandbox
         // tries every copy inside it at every length)
@@ -4724,6 +4797,9 @@ impl Lifter<'_> {
         // still match with the arguments shifted. Those are tried last, after every length.
         let mut weak = Vec::new();
         let mut tries = (at + 1..=longest).rev().flat_map(modes).map(|t| (t, true)).collect::<Vec<_>>();
+        if self.known_only {
+            tries.retain(|((end, returns, _), _)| known.iter().any(|f| f.at == at && f.callee == callee && f.end == *end && f.returns == *returns));
+        }
         let mut k = 0;
         loop {
             if k == tries.len() {
@@ -4732,34 +4808,54 @@ impl Lifter<'_> {
                 }
                 tries.extend(weak.drain(..).map(|t| (t, false)));
             }
-            let ((end, returns, nested), strict) = tries[k];
+            let ((end, returns, mode), strict) = tries[k];
             k += 1;
             if back.is_some_and(|b| end <= b) || !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
                 continue;
             }
-            if nested
+            // (a copy in a copy in a copy is as deep as Luau inlines)
+            // (still lifted where looking for others inside depends on it)
+            if mode == Written && end > stop && (deeper || !others(end)) || mode == Known && (self.nested > 8 || !callee_flow && end < full || !inside(end) || cut(end)) {
+                continue;
+            }
+            if mode == Searched
                 && (self.nested > 0
+                    || deeper
                     || !others(end)
-                    || alt.is_none() && ctx.extras[callee].is_empty() && !lifted.contains(&(end, returns))
+                    || !lifted.contains(&(end, returns))
                     || self.nested_budget == 0)
             {
                 continue;
             }
             // (each nested sandbox tries every copy inside it at every length, so a
             // function only gets so many)
-            if nested {
+            if mode == Searched {
                 self.nested_budget -= 1;
             }
             let start = self.snapshot();
             let off = self.inlining_off;
             let extra_before = self.extra.len();
             self.nested += 1;
-            self.inlining_off = !nested;
+            let only = std::mem::replace(&mut self.known_only, mode == Known);
+            self.inlining_off = mode == Written;
             self.trying.push((at, callee));
-            let sub = self.sandbox(at, end, returns);
+            // (the same for every callee, as long as nothing had to be named first; and with calls
+            // inside, as long as none starts right here, which can't be this callee's own copy)
+            let same = !named && (mode == Written || mode == Known && !known.iter().any(|f| f.at == at));
+            let sub = match plain.get(&(end, returns, mode == Known)).filter(|_| same) {
+                Some(sub) => sub.clone(),
+                None => {
+                    let sub = self.sandbox(at, end, returns).map(|s| s.map(std::rc::Rc::new));
+                    if same {
+                        plain.insert((end, returns, mode == Known), sub.clone());
+                    }
+                    sub
+                }
+            };
             self.trying.pop();
             self.nested -= 1;
             self.inlining_off = off;
+            self.known_only = only;
             self.restore(&start);
             let newest = self.pending.last().map(|p| p.reg);
             let pending_at = |slots: &[Slot], r: u8| matches!(slots[r as usize], Slot::Pending(_));
@@ -4791,17 +4887,16 @@ impl Lifter<'_> {
                 }
                 continue;
             };
-            if !nested {
+            if mode == Written {
                 lifted.push((end, returns));
             }
-            for sub in variants {
+            for sub in variants.iter() {
                 let found = std::cell::RefCell::new(vec![None; self.chunk.protos[callee].num_upvalues as usize]);
                 let upvalues = match &captures {
                     Some(c) => Upvalues::Here { caps: c, extra: &seen_extra },
                     None if orphan => Upvalues::Infer { found: &found, count: self.proto.num_upvalues as usize },
                     None => Upvalues::Outer { callee, caller: self.proto_id, extra: &seen_extra },
                 };
-                let sub = &sub;
                 let mut plan = inline::unify(ctx, callee, alt, self.proto_id, upvalues, sub);
                 let mut func = func.clone();
                 if orphan && plan.is_some() {
@@ -4843,8 +4938,8 @@ impl Lifter<'_> {
                             && assigned.is_some_and(|r| !plan.binds.contains(&Bind::Reg(r)))
                             && newest.is_none_or(|n| !plan.binds.contains(&Bind::Reg(n))))
                 {
-                    if !weak.contains(&(end, returns, nested)) {
-                        weak.push((end, returns, nested));
+                    if !weak.contains(&(end, returns, mode)) {
+                        weak.push((end, returns, mode));
                     }
                     continue;
                 }
@@ -4885,6 +4980,10 @@ impl Lifter<'_> {
                             eprintln!("       de-inlined f{callee} at {at}..{end}");
                         }
                         inline::CALLS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let found = inline::Found { at, end, returns, callee };
+                        if self.nested == 0 && !self.found.contains(&found) {
+                            self.found.push(found);
+                        }
                         return Ok(Some(end - at));
                     }
                     Err(e) => {

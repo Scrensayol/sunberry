@@ -53,6 +53,15 @@ pub struct Alt {
     pub extra: Vec<usize>,
 }
 
+// a copy that an earlier lift of a function made a call again
+#[derive(Clone, Copy, PartialEq)]
+pub struct Found {
+    pub at: usize,
+    pub end: usize,
+    pub returns: bool,
+    pub callee: usize,
+}
+
 // instructions whose lines belong to other functions' bodies, in runs without control flow
 pub struct Run {
     pub start: usize,
@@ -85,7 +94,13 @@ pub struct Ctx {
     pub extras: Vec<Vec<usize>>,
     // other bodies of each function, tried after its first one finds nothing (see `Alt`)
     pub alts: Vec<Vec<Alt>>,
+    // the copies found in each function so far: one that has them inside is matched with those
+    // made calls, and doesn't have to look for them again
+    pub known: Vec<Vec<Found>>,
     // what `calls` and `calls_param` are for each alternate body
+    // the functions each body makes closures of, first bodies and alternate ones
+    makes: Vec<Vec<usize>>,
+    alt_makes: Vec<Vec<Vec<usize>>>,
     alt_calls: Vec<Vec<Vec<usize>>>,
     alt_calls_param: Vec<Vec<bool>>,
     // tables of constants nothing ever changes, by the local each is made in: Luau folds a
@@ -102,6 +117,13 @@ impl Ctx {
         match alt {
             Some(i) => &self.alts[callee][i].raw,
             None => &self.raw[callee],
+        }
+    }
+
+    pub fn makes_of(&self, callee: usize, alt: Option<usize>) -> &[usize] {
+        match alt {
+            Some(i) => &self.alt_makes[callee][i],
+            None => &self.makes[callee],
         }
     }
 
@@ -141,10 +163,11 @@ fn breaks_run(insns: &[crate::bytecode::Insn], i: usize) -> bool {
     r.op == Op::RETURN && (r.b == 0 || !insns[i + 1..].iter().any(|o| o.op == Op::RETURN && o.a == r.a && o.b == r.b))
 }
 
-pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec<Vec<usize>>, alts: Vec<Vec<Alt>>) -> Ctx {
+pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec<Vec<usize>>, alts: Vec<Vec<Alt>>, known: Vec<Vec<Found>>) -> Ctx {
     let n = chunk.protos.len();
+    // (a function that makes closures makes them wherever it's inlined too: those come after it)
     let mut parent = vec![usize::MAX; n];
-    for (i, p) in chunk.protos.iter().enumerate() {
+    for (i, p) in chunk.protos.iter().enumerate().rev() {
         for &c in &p.children {
             parent[c] = i;
         }
@@ -153,6 +176,8 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     // that came from something inlined into it)
     let mut by_line = HashMap::<u32, Vec<usize>>::default();
     let mut span = vec![0u32; n];
+    // where a function that ends in an inlined call still has lines its own code doesn't show
+    let mut hidden = vec![0..0; n];
     for (q, proto) in chunk.protos.iter().enumerate() {
         let Some(lines) = &proto.lines else { continue };
         if proto.is_vararg || proto.code.is_empty() {
@@ -163,6 +188,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         // (its last instruction can carry an inlined function's line: then its own lines end
         // before the next function defined after it that isn't inside it)
         let mut last = lines[insns.last().unwrap().pc];
+        let end = last;
         let inside = |mut x: usize| {
             while x != usize::MAX {
                 if x == q {
@@ -175,6 +201,9 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         let next = (0..n).filter(|&o| !inside(o) && chunk.protos[o].line_defined > first).map(|o| chunk.protos[o].line_defined).min().unwrap_or(u32::MAX);
         if last < first {
             last = insns.iter().map(|i| lines[i.pc]).filter(|&l| l >= first && l < next).max().unwrap_or(first);
+        }
+        if last != end || (0..n).any(|o| o != q && inside(o) && chunk.protos[o].line_defined <= end && chunk.protos[o].line_defined > 0) {
+            hidden[q] = last + 1..next;
         }
         span[q] = last.saturating_sub(first);
         let mut own = insns.iter().map(|i| lines[i.pc]).filter(|&l| l >= first && l <= last).collect::<Vec<_>>();
@@ -215,6 +244,11 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
                     i += 1;
                 }
                 if i > start {
+                    // (`return helper(x) + 1`: the `+ 1` is on a line only the copy has)
+                    let before = &at[&(i - 1)];
+                    while i < insns.len() && !breaks_run(&insns, i) && before.iter().any(|&q| hidden[q].contains(&lines[insns[i].pc])) {
+                        i += 1;
+                    }
                     list.push(Run { start, end: i });
                 } else {
                     i += 1;
@@ -331,7 +365,14 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         alt_calls_param.push(fparam);
     }
     let fields = constant_tables(&raw, &site, &origin);
-    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, alt_calls, alt_calls_param, fields }
+    let made = |body: &[Stmt]| {
+        let mut out = Vec::new();
+        visit_closures(body, &mut |c, _| out.push(c.proto));
+        out
+    };
+    let makes = raw.iter().map(|r| made(&r.body)).collect();
+    let alt_makes = alts.iter().map(|a| a.iter().map(|a| made(&a.raw.body)).collect()).collect();
+    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
 }
 
 // Locals holding a table made with constant fields that is only ever read by field: never
@@ -745,18 +786,23 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         returns: false,
         flags: raw.flags.clone(),
     };
-    let body = normalize(&raw.body);
+    // (a closure called right away is in a local of its own on one side and not on the other)
+    let named = (!ctx.makes_of(callee, alt).is_empty()).then(|| (named(&raw.body, None).0, named(&sub.stmts, Some(&sub.values[..]))));
+    let (raw_body, stmts, values) = match &named {
+        Some((body, (stmts, values))) => (body, stmts, values),
+        None => (&raw.body, &sub.stmts, &sub.values),
+    };
+    let body = normalize(raw_body);
     let n = sub.targets.len();
-    let values = &sub.values;
     let mut m = matcher();
     // both as function bodies, laid out alike: falling off the end returns nothing
     if sub.returns {
-        let mut body = raw.body.clone();
+        let mut body = raw_body.clone();
         if !ends_in_return(&body) {
             body.push(Stmt::Return(Vec::new()));
         }
         m.returns = true;
-        if !m.stmts(&sink(normalize(&body)), &sink(normalize(&sub.stmts))) {
+        if !m.stmts(&sink(normalize(&body)), &sink(normalize(stmts))) {
             if why {
                 eprintln!("   (no match as returns; binds {:?})", m.binds);
             }
@@ -766,7 +812,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
     let matched = sub.returns || match body.split_last() {
         // straight to one `return` at the end: its values are the result registers'
         Some((Stmt::Return(vals), prefix)) => {
-            m.stmts(prefix, &sub.stmts) && {
+            m.stmts(prefix, stmts) && {
                 if n == 0 {
                     vals.iter().all(|v| m.pure(v))
                 } else if sub.many {
@@ -780,10 +826,10 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         // or each branch assigning the results
         Some((last @ Stmt::If { .. }, prefix)) if returns_everywhere(last) => {
             let value = (n == 1 && !sub.many).then(|| value_of(last)).flatten();
-            let as_value = value.is_some_and(|v| m.stmts(prefix, &sub.stmts) && m.expr(&v, &values[0]));
+            let as_value = value.is_some_and(|v| m.stmts(prefix, stmts) && m.expr(&v, &values[0]));
             as_value || {
                 m = matcher();
-                let mut stmts = sub.stmts.clone();
+                let mut stmts = stmts.clone();
                 let mut results = Vec::new();
                 for v in values {
                     let Expr::Local(r) = v else { return None };
@@ -799,7 +845,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
             }
         }
         // no `return` at all: the results are nil
-        _ => m.stmts(&body, &sub.stmts) && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil))),
+        _ => m.stmts(&body, stmts) && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil))),
     };
     if !matched {
         if why {
@@ -828,6 +874,23 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         }
     }
     Some(Plan { binds: m.binds })
+}
+
+// Statements, and the values they end with, where a closure called right away is in a local first
+fn named(stmts: &[Stmt], values: Option<&[Expr]>) -> (Vec<Stmt>, Vec<Expr>) {
+    let mut out = stmts.to_vec();
+    out.extend(values.map(|v| Stmt::Return(v.to_vec())));
+    // (numbers no function has that many locals to reach)
+    let mut next = 1 << 30;
+    crate::name_called_closures(&mut out, &mut || {
+        next += 1;
+        next
+    });
+    let values = match values.and_then(|_| out.pop()) {
+        Some(Stmt::Return(values)) => values,
+        _ => Vec::new(),
+    };
+    (out, values)
 }
 
 // The callee as its inlined copy is laid out: an early `return` jumps to the end, so what
@@ -1236,6 +1299,9 @@ impl Matcher<'_> {
             if !self.expr(&as_expr(x), &as_expr(y)) {
                 return false;
             }
+        }
+        if a.proto == b.proto {
+            return true;
         }
         // inside, upvalue k is the same capture on both sides
         let same = |u: u8, s: &Expr| *s == Expr::Upvalue(u);

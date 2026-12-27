@@ -25,10 +25,6 @@ local function lines(p8, p9)
 		if check(p9) then "b " .. tostring(p9) .. (if check("!") then "!" else "") else ""
 	}
 end
-print(
-	line(v3),
-	"<" .. (if check("") then " " .. tostring("") .. (check() and nil or "") else "") .. ">",
-	"<" .. (if check() then " " .. tostring(nil) .. (check() and nil or "") else "") .. ">"
-)
+print(line(v3), line(""), "<" .. (if check() then " " .. tostring(nil) .. (check() and nil or "") else "") .. ">")
 print(table.concat(lines(v3, 5), "|"))
 print(table.concat(v1, " "))

@@ -397,7 +397,11 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     for (id, function) in functions.iter_mut().enumerate() {
         webs::split(function, rewritten);
         shape::shape(function, script.style.compound, rewritten);
-        name_called_closures(&mut function.body, &mut function.names);
+        let names = &mut function.names;
+        name_called_closures(&mut function.body, &mut || {
+            names.push(None);
+            names.len() as u32 - 1
+        });
         tidy(&mut function.body);
         unroll::reroll(function, unroll::evidence(chunk, id, ranges, optimized));
     }
@@ -496,7 +500,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     let mut ctx;
     let mut round = 0;
     loop {
-        ctx = inline::context(chunk, raw.clone(), &functions, vec![Vec::new(); n], vec![Vec::new(); n]);
+        ctx = inline::context(chunk, raw.clone(), &functions, vec![Vec::new(); n], vec![Vec::new(); n], vec![Vec::new(); n]);
         if let Some(e) = first_error(&|id| !ctx.runs[id].is_empty()) {
             return Err(e);
         }
@@ -553,34 +557,50 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     if alts.iter().all(Vec::is_empty) && primary_extra.iter().all(Vec::is_empty) {
         return Ok(base_out);
     }
-    let targeted = |ctx: &inline::Ctx, fresh: &[bool]| -> Vec<usize> {
+    // (a function is lifted again when one it may have a copy of has a new body, or when it has a
+    // newly found copy that may be inside another one)
+    let mut known = second.iter().map(|l| l.as_ref().map(|l| l.found.clone()).unwrap_or_default()).collect::<Vec<_>>();
+    let mut grown = vec![false; n];
+    let targeted = |ctx: &inline::Ctx, fresh: &[bool], grown: &[bool], later: &dyn Fn(usize) -> bool| -> Vec<usize> {
         (0..n)
-            .filter(|&id| !ctx.runs[id].is_empty() && ctx.callees[id].values().any(|c| c.iter().any(|&q| fresh[q])))
+            .filter(|&id| !ctx.runs[id].is_empty() && ctx.callees[id].values().any(|c| c.iter().any(|&q| fresh[q] || grown[id] && later(q))))
             .collect()
     };
     let mut fresh: Vec<bool> = (0..n).map(|id| !alts[id].is_empty() || !primary_extra[id].is_empty()).collect();
-    if targeted(&ctx, &fresh).is_empty() {
+    if targeted(&ctx, &fresh, &grown, &|_| false).is_empty() {
         return Ok(base_out);
     }
     let mut best = second;
     let mut rounds = 0;
+    // (each round finds copies one level further out. It's only a chain of functions in functions
+    // that takes many, and those are short)
+    let size = |id: usize| chunk.protos[id].code.len();
+    let mut work = 0;
     let mut ctx_final = ctx;
     let mut improved = false;
     loop {
-        if rounds == 4 {
+        if rounds >= 4 && work > 4_000_000 {
             break;
         }
-        let c = inline::context(chunk, raw.clone(), &functions, primary_extra.clone(), alts.clone());
-        let todo = targeted(&c, &fresh);
+        let c = inline::context(chunk, raw.clone(), &functions, primary_extra.clone(), alts.clone(), known.clone());
+        let todo = targeted(&c, &fresh, &grown, &|q| !alts[q].is_empty() || !primary_extra[q].is_empty());
+        work += (0..n).map(size).sum::<usize>() + 50 * todo.iter().map(|&id| size(id)).sum::<usize>();
         if todo.is_empty() {
             ctx_final = c;
             break;
         }
         let lifts = todo.par_iter().map(|&id| lift::lift(chunk, id, Some(&c)).ok()).collect::<Vec<_>>();
         let mut next_fresh = vec![false; n];
+        grown = vec![false; n];
         let mut changed = false;
         for (&id, l) in todo.iter().zip(lifts) {
             let Some(l) = l else { continue };
+            for f in &l.found {
+                if !known[id].contains(f) {
+                    known[id].push(*f);
+                    grown[id] = true;
+                }
+            }
             let r = lift_raw(&l);
             let differs = match &best[id] {
                 Some(b) => !same_raw(&r, &lift_raw(b)) || b.extra != l.extra,
@@ -588,6 +608,8 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
             };
             let mut new_alt = false;
             if !same_raw(&raw[id], &r) && !alts[id].iter().any(|a| same_raw(&a.raw, &r) && a.extra == l.extra) {
+                // (the first later body, and the latest: the ones in between are half done)
+                alts[id].truncate(1);
                 alts[id].push(inline::Alt { raw: r, extra: l.extra.clone() });
                 next_fresh[id] = true;
                 new_alt = true;
@@ -601,7 +623,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
         rounds += 1;
         fresh = next_fresh;
         ctx_final = c;
-        if !changed || !fresh.iter().any(|&f| f) {
+        if !changed && !grown.contains(&true) || !fresh.contains(&true) && !grown.contains(&true) {
             break;
         }
     }
@@ -650,39 +672,38 @@ pub(crate) fn created(chunk: &bytecode::Chunk) -> Vec<bool> {
 // call that changes it, where the call itself read it before. So it's declared as a local
 // just before the statement that calls it (making a closure has no effects of its own).
 // (not out of a loop's condition, which runs again)
-fn name_called_closures(body: &mut Vec<ast::Stmt>, names: &mut Vec<Option<Vec<u8>>>) {
+pub(crate) fn name_called_closures(body: &mut Vec<ast::Stmt>, local: &mut dyn FnMut() -> u32) {
     use ast::{Expr, Field, Stmt};
-    fn take(e: &mut Expr, names: &mut Vec<Option<Vec<u8>>>, found: &mut Vec<(u32, Expr)>) {
+    fn take(e: &mut Expr, new: &mut dyn FnMut() -> u32, found: &mut Vec<(u32, Expr)>) {
         match e {
             Expr::Call { func, args, .. } => {
                 if matches!(**func, Expr::Closure(_)) {
-                    let local = names.len() as u32;
-                    names.push(None);
+                    let local = new();
                     found.push((local, std::mem::replace(&mut **func, Expr::Local(local))));
                 } else {
-                    take(func, names, found);
+                    take(func, new, found);
                 }
-                args.iter_mut().for_each(|a| take(a, names, found));
+                args.iter_mut().for_each(|a| take(a, new, found));
             }
             Expr::MethodCall { object, args, .. } => {
-                take(object, names, found);
-                args.iter_mut().for_each(|a| take(a, names, found));
+                take(object, new, found);
+                args.iter_mut().for_each(|a| take(a, new, found));
             }
             Expr::Index(a, b) | Expr::Binary(_, a, b) => {
-                take(a, names, found);
-                take(b, names, found);
+                take(a, new, found);
+                take(b, new, found);
             }
-            Expr::Unary(_, a) => take(a, names, found),
+            Expr::Unary(_, a) => take(a, new, found),
             Expr::IfElse(a, b, c) => {
-                take(a, names, found);
-                take(b, names, found);
-                take(c, names, found);
+                take(a, new, found);
+                take(b, new, found);
+                take(c, new, found);
             }
             Expr::Table(fields) => fields.iter_mut().for_each(|f| match f {
-                Field::Positional(v) => take(v, names, found),
+                Field::Positional(v) => take(v, new, found),
                 Field::Keyed(k, v) => {
-                    take(k, names, found);
-                    take(v, names, found);
+                    take(k, new, found);
+                    take(v, new, found);
                 }
             }),
             _ => {}
@@ -691,17 +712,17 @@ fn name_called_closures(body: &mut Vec<ast::Stmt>, names: &mut Vec<Option<Vec<u8
     let mut i = 0;
     while i < body.len() {
         for nested in body[i].bodies_mut() {
-            name_called_closures(nested, names);
+            name_called_closures(nested, local);
         }
         let mut found = Vec::new();
         match &mut body[i] {
-            Stmt::Call(e) | Stmt::If { cond: e, .. } => take(e, names, &mut found),
-            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| take(v, names, &mut found)),
-            Stmt::Assign { targets, values } => targets.iter_mut().chain(values.iter_mut()).for_each(|v| take(v, names, &mut found)),
+            Stmt::Call(e) | Stmt::If { cond: e, .. } => take(e, local, &mut found),
+            Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| take(v, local, &mut found)),
+            Stmt::Assign { targets, values } => targets.iter_mut().chain(values.iter_mut()).for_each(|v| take(v, local, &mut found)),
             Stmt::NumericFor { from, to, step, .. } => {
-                take(from, names, &mut found);
-                take(to, names, &mut found);
-                step.iter_mut().for_each(|s| take(s, names, &mut found));
+                take(from, local, &mut found);
+                take(to, local, &mut found);
+                step.iter_mut().for_each(|s| take(s, local, &mut found));
             }
             _ => {}
         }
