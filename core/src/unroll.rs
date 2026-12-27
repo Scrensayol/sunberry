@@ -2,7 +2,7 @@
 // values folded into each. Every copy is the same instructions on the same registers and on the same
 // lines, which nothing else gives but a function inlined twice, whose lines are its own.
 
-use std::collections::HashMap;
+use crate::map::HashMap;
 
 use crate::{
     ast::{BinOp, Capture, Expr, Field, Function, Put, Stmt},
@@ -53,7 +53,7 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
     let own = ranges[id];
     // (lines inside another function belong to a copy of it, unless that one is around this one.
     // One made right here can be all on the line that makes it)
-    let mut foreign = HashMap::new();
+    let mut foreign = HashMap::default();
     let mut inlined = |body: &[&Insn]| {
         let made = body.iter().filter(|i| matches!(i.op, Op::NEWCLOSURE | Op::DUPCLOSURE)).map(|i| line(i)).collect::<Vec<_>>();
         lines.is_some()
@@ -92,7 +92,7 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
             (op, if op == Op::JUMP { 0 } else { i.a }, name, line(i))
         })
         .collect::<Vec<_>>();
-    let mut on_line = HashMap::<u32, Vec<usize>>::new();
+    let mut on_line = HashMap::<u32, Vec<usize>>::default();
     tokens.iter().enumerate().for_each(|(j, t)| on_line.entry(t.3).or_default().push(j));
     let least = if lines.is_some() { 2 } else { 3 };
     let mut out = Vec::new();
@@ -200,7 +200,7 @@ pub fn reroll(function: &mut Function, evidence: Evidence) {
     let mut left = evidence.counts;
     let mut names = function.names.len() as u32;
     // (a local used outside of what would be its loop)
-    let mut uses = HashMap::new();
+    let mut uses = HashMap::default();
     count(&function.body, &mut uses);
     block(&mut function.body, &mut left, evidence.sure, &uses, &mut names);
     while function.names.len() < names as usize {
@@ -310,7 +310,7 @@ fn copy(stmts: &[Stmt], n: usize, copies: usize, sure: bool, uses: &HashMap<u32,
     if stmts.iter().any(Stmt::terminates) {
         return None;
     }
-    let mut holes = Holes { locals: vec![HashMap::new(); copies], ..Holes::default() };
+    let mut holes = Holes { locals: vec![HashMap::default(); copies], ..Holes::default() };
     for c in 1..copies {
         let mut at = (0, 0);
         for (a, b) in first.iter().zip(&stmts[c * n..]) {
@@ -319,7 +319,7 @@ fn copy(stmts: &[Stmt], n: usize, copies: usize, sure: bool, uses: &HashMap<u32,
     }
     // each copy's locals are its own
     for part in stmts.chunks(n) {
-        let mut inside = HashMap::new();
+        let mut inside = HashMap::default();
         count(part, &mut inside);
         let mut declared = Vec::new();
         part.iter().for_each(|s| if let Stmt::Local { locals, .. } = s { declared.extend(locals) } else if let Stmt::LocalFunction { local, .. } = s { declared.push(*local) });
@@ -396,7 +396,7 @@ fn gathered(stmt: &Stmt, copies: usize, names: &mut u32) -> Option<Vec<Stmt>> {
         rest = left;
     }
     parts.reverse();
-    let mut holes = Holes { locals: vec![HashMap::new(); copies], ..Holes::default() };
+    let mut holes = Holes { locals: vec![HashMap::default(); copies], ..Holes::default() };
     for (c, part) in parts.iter().enumerate().skip(1) {
         same(parts[0], part, c, &mut holes, &mut (0, 0))?;
     }

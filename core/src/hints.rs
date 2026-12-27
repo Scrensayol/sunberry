@@ -261,7 +261,7 @@ fn arguments(n: &N, call: &N, p: &Proto) -> Option<Vec<Arg>> {
 // ---- what registers hold ----
 // The type each register is sure to hold where a fast call runs: the letters above, plus B(oolean),
 // 0 for nil, f(unction) and ? for anything. By the fast call's pc
-type Kinds = std::collections::HashMap<usize, [u8; 256]>;
+type Kinds = crate::map::HashMap<usize, [u8; 256]>;
 
 // what a library function returns first, whatever it's given
 fn returns(path: &str) -> u8 {
@@ -315,7 +315,7 @@ fn loaded_kind(ns: &[N], p: &Proto, targeted: &[bool], k: usize, r: u8) -> u8 {
 }
 
 fn kinds(ns: &[N], p: &Proto) -> Kinds {
-    let mut at_fast = Kinds::new();
+    let mut at_fast = Kinds::default();
     // (a register a closure can write to holds whatever it left there)
     let mut shared = [false; 256];
     for n in ns.iter().filter(|n| n.op == Op::CAPTURE && n.a == 1) {
@@ -693,6 +693,59 @@ pub fn settle_shared(p: &mut Proto) -> bool {
     false
 }
 
+// The straight stretches of a function, for looking at one register after another without going
+// through every instruction each time
+struct Blocks {
+    ranges: Vec<std::ops::Range<usize>>,
+    next: Vec<Vec<usize>>,
+    // the ones that can be reached, each after what leads to it where there's no loop
+    order: Vec<usize>,
+    of: Vec<usize>,
+    live: Vec<bool>,
+}
+
+impl Blocks {
+    fn reached(&self, k: usize) -> bool {
+        self.live[self.of[k]]
+    }
+}
+
+fn blocks(next: &[Vec<usize>]) -> Blocks {
+    let n = next.len();
+    let mut starts = vec![false; n + 1];
+    (starts[0], starts[n]) = (true, true);
+    for (k, to) in next.iter().enumerate() {
+        if to[..] != [k + 1] {
+            starts[k + 1] = true;
+            to.iter().for_each(|&t| starts[t] = true);
+        }
+    }
+    let at = (0..=n).filter(|&k| starts[k]).collect::<Vec<_>>();
+    let ranges = at.windows(2).map(|w| w[0]..w[1]).collect::<Vec<_>>();
+    let of = ranges.iter().enumerate().flat_map(|(b, r)| r.clone().map(move |_| b)).collect::<Vec<_>>();
+    let next = ranges.iter().map(|r| next[r.end - 1].iter().map(|&t| of[t]).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut live = vec![false; ranges.len()];
+    let mut order = Vec::new();
+    let mut path = vec![(0, 0)];
+    live[0] = true;
+    while let Some((b, i)) = path.last_mut() {
+        match next[*b].get(*i) {
+            Some(&s) => {
+                *i += 1;
+                if !std::mem::replace(&mut live[s], true) {
+                    path.push((s, 0));
+                }
+            }
+            None => {
+                order.push(*b);
+                path.pop();
+            }
+        }
+    }
+    order.reverse();
+    Blocks { ranges, next, order, of, live }
+}
+
 fn own_registers(ns: &mut Vec<N>, p: &mut Proto) -> bool {
     let n = ns.len();
     let shared = ns.iter().filter(|c| !c.gone && c.op == Op::CAPTURE && c.a == 1 && c.b >= p.num_params).map(|c| c.b).collect::<std::collections::BTreeSet<_>>();
@@ -726,49 +779,77 @@ fn own_registers(ns: &mut Vec<N>, p: &mut Proto) -> bool {
     }
     let again = (0..n).fold(liveness::Regs::default(), |acc, k| acc.union(written[k].intersect(closed[k])));
     let mut moves: Vec<(u8, Vec<usize>, Vec<usize>)> = Vec::new();
+    if !shared.iter().any(|&r| again.has(r)) {
+        return false;
+    }
+    let blocks = blocks(&next);
     for &r in shared.iter().filter(|&&r| again.has(r)) {
-        let writes = written.iter().map(|w| w.has(r)).collect::<Vec<_>>();
-        let reads = ns.iter().zip(&read).map(|(n, w)| w.has(r) || n.op == Op::CAPTURE && n.a <= 1 && n.b == r).collect::<Vec<_>>();
-        let defs = (0..n).filter(|&k| writes[k]).collect::<Vec<_>>();
-        if defs.len() < 2 || defs.len() > 400 {
+        let defs = (0..n).filter(|&k| written[k].has(r)).count();
+        if !(2..=400).contains(&defs) {
             continue;
         }
-        // what may be in the register on the way into each instruction, and whether it's shared
-        let words = defs.len().div_ceil(64);
-        let number = defs.iter().enumerate().map(|(i, &k)| (k, i)).collect::<std::collections::HashMap<_, _>>();
-        let mut into = vec![(vec![0u64; words], false); n];
-        let mut reached = vec![false; n];
-        reached[0] = true;
-        let mut work = vec![0];
-        while let Some(k) = work.pop() {
-            let (mut held, mut open) = into[k].clone();
-            if let Some(i) = number.get(&k) {
+        // the only instructions the register says anything at, in order. Everything below is by
+        // place in this list, and only has the ones that can be reached
+        let reads_it = |k: usize| read[k].has(r) || ns[k].op == Op::CAPTURE && ns[k].a <= 1 && ns[k].b == r;
+        let spots = (0..n).filter(|&k| written[k].has(r) || ns[k].op == Op::CLOSEUPVALS || reads_it(k)).filter(|&k| blocks.reached(k)).collect::<Vec<_>>();
+        let reads = spots.iter().map(|&k| reads_it(k)).collect::<Vec<_>>();
+        let mut defs = 0;
+        let number = spots.iter().map(|&k| written[k].has(r).then(|| (defs, defs += 1).0)).collect::<Vec<Option<usize>>>();
+        // what may be in the register on the way into each block, and whether it's shared
+        let words = defs.div_ceil(64).max(1);
+        let step = |j: usize, held: &mut [u64], open: &mut bool| {
+            if let Some(i) = number[j] {
                 // (someone else can still see the one before)
-                if !open {
+                if !*open {
                     held.fill(0);
                 }
                 held[i / 64] |= 1 << (i % 64);
             }
-            match ns[k].op {
-                Op::CAPTURE if ns[k].a == 1 && ns[k].b == r => open = true,
-                Op::CLOSEUPVALS if ns[k].a <= r => open = false,
+            let n = &ns[spots[j]];
+            match n.op {
+                Op::CAPTURE if n.a == 1 && n.b == r => *open = true,
+                Op::CLOSEUPVALS if n.a <= r => *open = false,
                 _ => {}
             }
-            for &s in &next[k] {
-                let to = &mut into[s];
-                let mut changed = !std::mem::replace(&mut reached[s], true) || open && !to.1;
-                to.1 |= open;
-                for (a, b) in to.0.iter_mut().zip(&held) {
-                    changed |= *b & !*a != 0;
-                    *a |= b;
+        };
+        let within = blocks.ranges.iter().map(|b| spots.partition_point(|&k| k < b.start)..spots.partition_point(|&k| k < b.end)).collect::<Vec<_>>();
+        let mut entry = vec![0u64; words * within.len()];
+        let mut entry_open = vec![false; within.len()];
+        let mut stale = blocks.live.clone();
+        let mut held = vec![0u64; words];
+        while stale.contains(&true) {
+            for &b in &blocks.order {
+                if !std::mem::replace(&mut stale[b], false) {
+                    continue;
                 }
-                if changed {
-                    work.push(s);
+                held.copy_from_slice(&entry[b * words..][..words]);
+                let mut open = entry_open[b];
+                within[b].clone().for_each(|j| step(j, &mut held, &mut open));
+                for &s in &blocks.next[b] {
+                    let mut changed = open && !entry_open[s];
+                    entry_open[s] |= open;
+                    for (a, b) in entry[s * words..][..words].iter_mut().zip(&held) {
+                        changed |= *b & !*a != 0;
+                        *a |= b;
+                    }
+                    stale[s] |= changed;
                 }
             }
         }
+        // and on the way into each of those instructions
+        let mut into = vec![0u64; words * spots.len()];
+        let mut opened = vec![false; spots.len()];
+        for &b in &blocks.order {
+            held.copy_from_slice(&entry[b * words..][..words]);
+            let mut open = entry_open[b];
+            for j in within[b].clone() {
+                into[j * words..][..words].copy_from_slice(&held);
+                opened[j] = open;
+                step(j, &mut held, &mut open);
+            }
+        }
         // values one read (or one closure) can see are one variable
-        let mut same = (0..defs.len()).collect::<Vec<_>>();
+        let mut same = (0..defs).collect::<Vec<_>>();
         fn root(same: &mut [usize], mut i: usize) -> usize {
             while same[i] != i {
                 same[i] = same[same[i]];
@@ -776,45 +857,48 @@ fn own_registers(ns: &mut Vec<N>, p: &mut Proto) -> bool {
             }
             i
         }
-        let (into, count) = (&into, defs.len());
-        let held = move |k: usize| (0..count).filter(|i| into[k].0[i / 64] >> (i % 64) & 1 != 0).collect::<Vec<_>>();
-        for k in (0..n).filter(|&k| reached[k]) {
-            let mut all = if reads[k] || writes[k] && into[k].1 { held(k) } else { Vec::new() };
-            if writes[k] && into[k].1 {
-                all.push(number[&k]);
-            }
-            for w in all.windows(2) {
-                let (a, b) = (root(&mut same, w[0]), root(&mut same, w[1]));
-                same[a] = b;
+        let into = &into;
+        let held = move |j: usize| (0..defs).filter(move |i| into[j * words + i / 64] >> (i % 64) & 1 != 0);
+        for j in 0..spots.len() {
+            let shares = number[j].filter(|_| opened[j]);
+            if reads[j] || shares.is_some() {
+                let mut last = None;
+                for i in held(j).chain(shares) {
+                    if let Some(last) = last.replace(i) {
+                        let (a, b) = (root(&mut same, last), root(&mut same, i));
+                        same[a] = b;
+                    }
+                }
             }
         }
-        let mut of = |k: usize| held(k).first().map(|&i| root(&mut same, i));
-        let captured = (0..n).filter(|&k| reached[k] && ns[k].op == Op::CAPTURE && ns[k].a == 1 && ns[k].b == r).filter_map(&mut of).collect::<std::collections::BTreeSet<_>>();
-        let read_in = (0..n).map(|k| if reached[k] && reads[k] { of(k) } else { None }).collect::<Vec<_>>();
-        let roots = (0..defs.len()).map(|i| root(&mut same, i)).collect::<Vec<_>>();
+        let roots = (0..defs).map(|i| root(&mut same, i)).collect::<Vec<_>>();
+        let of = |j: usize| held(j).next().map(|i| roots[i]);
+        let captured = (0..spots.len()).filter(|&j| ns[spots[j]].op == Op::CAPTURE && ns[spots[j]].a == 1 && ns[spots[j]].b == r).filter_map(of).collect::<std::collections::BTreeSet<_>>();
+        let read_in = (0..spots.len()).map(|j| if reads[j] { of(j) } else { None }).collect::<Vec<_>>();
         for w in captured {
-            if roots.iter().enumerate().all(|(i, &x)| x == w || !reached[defs[i]]) {
+            if roots.iter().all(|&x| x == w) {
                 continue;
             }
             let mut rename = Vec::new();
             let mut copy = Vec::new();
-            let fine = (0..n).filter(|&k| reached[k]).all(|k| {
+            let fine = (0..spots.len()).all(|j| {
+                let k = spots[j];
                 // (a register further up would be closed by this too)
-                if ns[k].op == Op::CLOSEUPVALS && ns[k].a > r && into[k].1 && held(k).iter().any(|&i| roots[i] == w) {
+                if ns[k].op == Op::CLOSEUPVALS && ns[k].a > r && opened[j] && held(j).any(|i| roots[i] == w) {
                     return false;
                 }
-                let (used, set) = (read_in[k] == Some(w), writes[k] && roots[number[&k]] == w);
+                let (used, set) = (read_in[j] == Some(w), number[j].is_some_and(|i| roots[i] == w));
                 if !used && !set {
                     return true;
                 }
                 let list = matches!(reg_run(&ns[k]), Some((s, count)) if s <= r && (count < 0 || (r as i32) < s as i32 + count));
-                if set && !used && !reads[k] && list {
+                if set && !used && !reads[j] && list {
                     copy.push(k);
                     return true;
                 }
                 rename.push(k);
                 // (an instruction that has it both as this variable and as another)
-                !list && (!reads[k] || used) && (!writes[k] || set)
+                !list && (!reads[j] || used) && (number[j].is_none() || set)
             });
             if fine {
                 moves.push((r, rename, copy));

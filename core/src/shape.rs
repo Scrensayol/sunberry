@@ -2,7 +2,7 @@
 // close it is to what someone would have written. It runs after the functions Luau inlined are
 // calls again, so none of it gets in the way of recognizing them.
 
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 use crate::ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Put, Stmt, UnOp};
 
@@ -753,10 +753,10 @@ pub fn unwrap(functions: &mut [Function]) {
         return;
     }
     // what each upvalue is in the function that makes the closure (None: not always the same)
-    let mut origin: HashMap<(usize, usize), Option<(usize, Capture)>> = HashMap::new();
-    let mut made: HashMap<(usize, u32), usize> = HashMap::new();
+    let mut origin: HashMap<(usize, usize), Option<(usize, Capture)>> = HashMap::default();
+    let mut made: HashMap<(usize, u32), usize> = HashMap::default();
     let mut assigned: Vec<(usize, Capture)> = Vec::new();
-    let mut globals: HashSet<Vec<u8>> = HashSet::new();
+    let mut globals: HashSet<Vec<u8>> = HashSet::default();
     let mut returns_one = functions.iter().map(|f| ends(&f.body)).collect::<Vec<_>>();
     let mut spreads = false;
     for (id, function) in functions.iter_mut().enumerate() {

@@ -8,7 +8,7 @@
 // first, oldest first. Either way every value is evaluated in the order the bytecode
 // computed it, which is what keeps the output's side effects in the original order.
 
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 use crate::{
     Error,
@@ -787,7 +787,7 @@ pub(crate) fn most_locals(body: &[Stmt], outer: usize) -> usize {
 // wraps runs of statements whose locals are done with by the run's end in `do ... end`
 fn scope_runs(body: Vec<Stmt>, after: &[u32]) -> Vec<Stmt> {
     // the last statement mentioning each local
-    let mut last = HashMap::new();
+    let mut last = HashMap::default();
     for (i, stmt) in body.iter().enumerate() {
         let mut refs = Vec::new();
         stmt_refs(stmt, &mut refs);
@@ -2710,7 +2710,7 @@ impl Lifter<'_> {
         let mut tests = vec![first];
         // a loop in the middle (an inlined body's) is one piece of a part's code: its own tests
         // aren't the condition's. Keyed by where it starts, its PREP included, to its back edge
-        let mut loops = HashMap::<usize, usize>::new();
+        let mut loops = HashMap::<usize, usize>::default();
         for back in first + 1..end {
             let insn = self.insns[back];
             if let Some(target) = insn.target()
@@ -3731,7 +3731,7 @@ impl Lifter<'_> {
     // closed on the way (and is never closed for another round: that's one per iteration)
     fn open_at_end(&self, from: usize, start: usize, back: usize, reg: u8) -> bool {
         let closes = |k: usize| self.insns[k].op == Op::CLOSEUPVALS && self.insns[k].a <= reg;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut work = vec![from];
         let mut reaches = false;
         while let Some(k) = work.pop() {
@@ -4473,7 +4473,7 @@ fn drop_idle_code(insns: &mut [Insn], index_of: &[usize]) -> bool {
     }
     // and what a forward jump skips that nothing reaches, when all it does is load a constant
     // or copy a register: the arm `if <always true> then a else nil` never takes
-    let targets = insns.iter().filter_map(|i| i.target()).collect::<std::collections::HashSet<_>>();
+    let targets = insns.iter().filter_map(|i| i.target()).collect::<crate::map::HashSet<_>>();
     let mut dead = Vec::new();
     for (j, i) in insns.iter().enumerate() {
         if !matches!(i.op, Op::JUMP | Op::JUMPX) {
@@ -4871,7 +4871,7 @@ impl Lifter<'_> {
         // values made since the last statement (an argument is evaluated just before the body)
         let fresh = self.pending.iter().filter(|p| p.id >= self.emitted_id).map(|p| p.reg).collect::<Vec<_>>();
         self.flush()?;
-        let mut start = HashMap::new();
+        let mut start = HashMap::default();
         for (r, slot) in self.slots.iter().enumerate() {
             if let Slot::Local(l) = *slot {
                 start.entry(l).or_insert((r as u8, l as usize >= before));

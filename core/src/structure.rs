@@ -6,7 +6,7 @@
 // no goto) copies what it goes to where that's short, or sets a flag that the code in between is
 // skipped on. Only a loop with two ways in has no such layout.
 
-use std::collections::HashSet;
+use crate::map::HashSet;
 
 use crate::{
     bytecode::{Insn, Op},
@@ -289,7 +289,7 @@ impl<'a> Layout<'a> {
             out: Vec::new(),
             labels: 0,
             frames: Vec::new(),
-            owned: HashSet::new(),
+            owned: HashSet::default(),
             scopes: Vec::new(),
             flags: Vec::new(),
             raised: Vec::new(),

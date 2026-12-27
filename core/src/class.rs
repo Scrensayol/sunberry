@@ -2,7 +2,7 @@
 // of its class by number, through an upvalue holding the class, so what they're called is only
 // known once every function is lifted and it's clear which class each upvalue is.
 
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 use crate::ast::{Capture, Expr, Function, Member, Place, Stmt};
 

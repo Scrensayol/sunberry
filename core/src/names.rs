@@ -3,7 +3,7 @@
 // event's arguments. Only a suggestion: the printer still makes every name unique and keeps
 // clear of globals the chunk uses.
 
-use std::collections::HashMap;
+use crate::map::HashMap;
 
 use crate::ast::{Closure, Expr, Function, Stmt};
 use crate::print::is_identifier;
@@ -17,9 +17,9 @@ pub fn infer(functions: &mut [Function], protos: &[Name], main: usize, script: O
         name_returned_function(function, protos);
     }
     // parameter names for handlers passed to a Roblox event, keyed by function
-    let mut params = HashMap::<usize, Vec<&'static str>>::new();
+    let mut params = HashMap::<usize, Vec<&'static str>>::default();
     for function in functions.iter() {
-        event_handlers(&function.body, &mut HashMap::new(), &mut params);
+        event_handlers(&function.body, &mut HashMap::default(), &mut params);
         // table.sort(list, function(a, b) ... end)
         visit(&function.body, &mut |e| {
             if let Expr::Call { func, args, .. } = e
@@ -36,7 +36,7 @@ pub fn infer(functions: &mut [Function], protos: &[Name], main: usize, script: O
         let mut hints = vec![None; function.names.len()];
         walk(&function.body, &mut hints, &function.names, protos);
         // (a variable declared empty that's given two things named differently is neither)
-        let mut given = HashMap::new();
+        let mut given = HashMap::default();
         given_names(&function.body, &mut given);
         for (local, name) in given {
             if name.is_none() {
@@ -127,7 +127,7 @@ fn set(hints: &mut [Name], local: u32, name: Name) {
 // what the assignments to each variable declared without a value suggest to call it: nothing
 // where two of them disagree
 fn given_names(body: &[Stmt], out: &mut HashMap<u32, Name>) {
-    fn declared(body: &[Stmt], out: &mut std::collections::HashSet<u32>) {
+    fn declared(body: &[Stmt], out: &mut crate::map::HashSet<u32>) {
         for stmt in body {
             if let Stmt::Local { locals, values } = stmt
                 && values.iter().all(|v| *v == Expr::Nil)
@@ -137,7 +137,7 @@ fn given_names(body: &[Stmt], out: &mut HashMap<u32, Name>) {
             stmt.bodies().iter().for_each(|b| declared(b, out));
         }
     }
-    fn assigned(body: &[Stmt], bare: &std::collections::HashSet<u32>, out: &mut HashMap<u32, Name>) {
+    fn assigned(body: &[Stmt], bare: &crate::map::HashSet<u32>, out: &mut HashMap<u32, Name>) {
         for stmt in body {
             if let Stmt::Assign { targets, values } = stmt
                 && let ([Expr::Local(l)], [value]) = (&targets[..], &values[..])
@@ -152,7 +152,7 @@ fn given_names(body: &[Stmt], out: &mut HashMap<u32, Name>) {
             stmt.bodies().iter().for_each(|b| assigned(b, bare, out));
         }
     }
-    let mut bare = std::collections::HashSet::new();
+    let mut bare = crate::map::HashSet::default();
     declared(body, &mut bare);
     assigned(body, &bare, out);
 }
@@ -548,14 +548,14 @@ fn call_site_names(functions: &[Function], main: usize) -> HashMap<(usize, usize
         up: &[Option<usize>],
         depth: usize,
         out: &mut HashMap<(usize, usize), Name>,
-        seen: &mut std::collections::HashSet<(usize, Vec<Option<usize>>)>,
+        seen: &mut crate::map::HashSet<(usize, Vec<Option<usize>>)>,
     ) {
         if !seen.insert((id, up.to_vec())) {
             return;
         }
         let function = &functions[id];
-        let mut locals = HashMap::new();
-        let mut assigned = HashMap::new();
+        let mut locals = HashMap::default();
+        let mut assigned = HashMap::default();
         local_functions(&function.body, &mut locals, &mut assigned);
         // a local given more than one function could be calling either
         locals.retain(|l, _| assigned.get(l).copied().unwrap_or(0) <= 1);
@@ -595,8 +595,8 @@ fn call_site_names(functions: &[Function], main: usize) -> HashMap<(usize, usize
             walk(functions, c.proto, &child, depth + 1, out, seen);
         }
     }
-    let mut out = HashMap::new();
-    walk(functions, main, &[], 0, &mut out, &mut std::collections::HashSet::new());
+    let mut out = HashMap::default();
+    walk(functions, main, &[], 0, &mut out, &mut crate::map::HashSet::default());
     out
 }
 

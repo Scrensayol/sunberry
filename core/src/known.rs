@@ -2,7 +2,7 @@
 // it, and the dispatcher of flattened code, where every block sets a number and goes back to a
 // loop that picks the next block by it.
 
-use std::collections::HashMap;
+use crate::map::HashMap;
 
 use crate::{
     bytecode::{Constant, Op, Proto},
@@ -211,7 +211,7 @@ fn flow(ns: &[N], known: &Known) -> Option<Vec<Option<State>>> {
 fn fold(ns: &mut [N], p: &Proto, up: &[Option<Val>], sure: bool) -> bool {
     let Some(known) = follow(ns, p, up) else { return false };
     let Some(at) = flow(ns, &known) else { return false };
-    let mut only = HashMap::<u8, Option<Val>>::new();
+    let mut only = HashMap::<u8, Option<Val>>::default();
     if sure {
         for n in ns.iter().filter(|n| !n.gone) {
             let (written, value) = (writes(n), known.load(n));

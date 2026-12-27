@@ -3,13 +3,17 @@
 // local here can stand for several: a number, then a function, then a string. Two values belong to
 // one variable when some read can see either of them. The groups that leaves each get a local.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{collections::BTreeSet, rc::Rc};
+
+use crate::map::{HashMap, HashSet};
 
 use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Put, Stmt, UnOp};
 
 type Set = BTreeSet<u32>;
+// (mostly the same from one statement to the next, so it's only copied where it changes)
+type Held = Rc<Set>;
 // what each candidate may hold here; None where control can't be
-type State = Option<Vec<Set>>;
+type State = Option<Vec<Held>>;
 
 struct Def {
     local: u32,
@@ -49,7 +53,9 @@ fn join(a: State, b: State) -> State {
     match (a, b) {
         (Some(mut a), Some(b)) => {
             for (x, y) in a.iter_mut().zip(b) {
-                x.extend(y);
+                if !Rc::ptr_eq(x, &y) && !y.is_subset(x) {
+                    Rc::make_mut(x).extend(y.iter());
+                }
             }
             Some(a)
         }
@@ -67,7 +73,7 @@ impl Flow {
                     self.read_at.entry(e as *const Expr).or_insert((self.at, place));
                     let set = self.reads.entry(e as *const Expr).or_default();
                     if let Some(s) = s {
-                        set.extend(&s[k]);
+                        set.extend(s[k].iter());
                     }
                 }
             }
@@ -109,7 +115,7 @@ impl Flow {
 
     fn set(&self, s: &mut State, local: u32, def: u32) {
         if let Some(s) = s {
-            s[self.index[&local]] = Set::from([def]);
+            s[self.index[&local]] = Rc::new(Set::from([def]));
         }
     }
 
@@ -320,9 +326,9 @@ pub fn split(function: &mut Function, rewritten: bool) {
 
 // (what the body was, if it changed)
 fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
-    let mut writes = HashMap::<u32, usize>::new();
-    let mut captured = HashSet::new();
-    let mut inside = HashSet::new();
+    let mut writes = HashMap::<u32, usize>::default();
+    let mut captured = HashSet::default();
+    let mut inside = HashSet::default();
     count(&function.body, &mut writes, &mut captured, &mut inside);
     let mut wanted = writes
         .iter()
@@ -336,12 +342,12 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
     let mut flow = Flow {
         index: wanted.iter().enumerate().map(|(k, &l)| (l, k)).collect(),
         defs: Vec::new(),
-        def_at: HashMap::new(),
-        decl_at: HashMap::new(),
-        reads: HashMap::new(),
-        read_at: HashMap::new(),
+        def_at: HashMap::default(),
+        decl_at: HashMap::default(),
+        reads: HashMap::default(),
+        read_at: HashMap::default(),
         at: 0,
-        loops: HashMap::new(),
+        loops: HashMap::default(),
         around: Vec::new(),
         entry: Vec::new(),
         inside: Vec::new(),
@@ -349,7 +355,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
         continues: Vec::new(),
         steps: 0,
     };
-    flow.block(&function.body, Some(vec![Set::new(); wanted.len()]));
+    flow.block(&function.body, Some(vec![Held::default(); wanted.len()]));
     if flow.steps > MOST_STEPS {
         return None;
     }
@@ -362,7 +368,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
         }
         d
     }
-    let mut unset = HashSet::new();
+    let mut unset = HashSet::default();
     for (e, set) in &flow.reads {
         // (a read nothing reaches is in code that never runs, or of a variable never set)
         if set.is_empty() {
@@ -380,7 +386,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
         }
     }
     let read = flow.reads.values().flatten().copied().map(|d| root(&mut same, d)).collect::<HashSet<_>>();
-    let mut groups = HashMap::<u32, Vec<u32>>::new();
+    let mut groups = HashMap::<u32, Vec<u32>>::default();
     for d in 0..flow.defs.len() as u32 {
         let r = root(&mut same, d);
         let group = groups.entry(flow.defs[d as usize].local).or_default();
@@ -391,7 +397,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
     // In code a compiler laid out, a register written again is mostly the same variable with a new
     // value. Only groups of values that can't be are pulled apart: a table and a number, say
     if !rewritten {
-        let mut kinds = HashMap::<u32, Option<Kind>>::new();
+        let mut kinds = HashMap::<u32, Option<Kind>>::default();
         for d in 0..flow.defs.len() as u32 {
             let kind = flow.defs[d as usize].kind;
             kinds.entry(root(&mut same, d)).and_modify(|k| *k = if *k == kind { *k } else { None }).or_insert(kind);
@@ -404,11 +410,11 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
         });
     }
     // what each group is called from now on, and the literal it always is
-    let mut name = HashMap::<u32, u32>::new();
-    let mut literal = HashMap::<u32, Expr>::new();
+    let mut name = HashMap::<u32, u32>::default();
+    let mut literal = HashMap::<u32, Expr>::default();
     let mut fresh = Vec::new();
-    let mut moved = HashSet::new();
-    let mut members = HashMap::<u32, Vec<u32>>::new();
+    let mut moved = HashSet::default();
+    let mut members = HashMap::<u32, Vec<u32>>::default();
     for d in 0..flow.defs.len() as u32 {
         members.entry(root(&mut same, d)).or_default().push(d);
     }
@@ -454,7 +460,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
     // Groups that hold a value from one round of a loop to the next have to live outside it: a
     // read that comes before the write, in the innermost loop around both, and in the loops
     // around that one as long as the value also comes into the one inside
-    let mut carried = HashMap::<u32, HashSet<usize>>::new();
+    let mut carried = HashMap::<u32, HashSet<usize>>::default();
     for (e, set) in &flow.reads {
         let (at, place) = flow.read_at[e];
         for &d in set {
@@ -482,7 +488,7 @@ fn separate(function: &mut Function, rewritten: bool) -> Option<Vec<Stmt>> {
         }
     }
     let before = function.body.clone();
-    let mut rename = Rename { flow: &flow, same: (0..flow.defs.len() as u32).map(|d| root(&mut same, d)).collect(), name: &name, literal: &literal, moved: &moved, kept: HashSet::new() };
+    let mut rename = Rename { flow: &flow, same: (0..flow.defs.len() as u32).map(|d| root(&mut same, d)).collect(), name: &name, literal: &literal, moved: &moved, kept: HashSet::default() };
     rename.block(&mut function.body);
     let kept = rename.kept;
     let wanted = fresh.iter().filter(|(g, _)| !literal.contains_key(g) || kept.contains(g)).map(|&(_, l)| l).collect::<HashSet<_>>();
@@ -734,7 +740,7 @@ impl Rename<'_> {
 // set if that comes first there. (`loops`: how many there are in the code before this block)
 fn declare(body: &mut Vec<Stmt>, wanted: &HashSet<u32>, carried: &HashMap<u32, HashSet<usize>>, mut loops: usize) {
     // the first statement mentioning each, and whether it's the only one
-    let mut first = HashMap::<u32, (usize, bool)>::new();
+    let mut first = HashMap::<u32, (usize, bool)>::default();
     for (i, stmt) in body.iter().enumerate() {
         let mut refs = Vec::new();
         crate::lift::stmt_refs(stmt, &mut refs);
@@ -765,7 +771,7 @@ fn declare(body: &mut Vec<Stmt>, wanted: &HashSet<u32>, carried: &HashMap<u32, H
             .filter(|(l, only)| *only && !own.contains(l) && !(is_loop && carried.get(l).is_some_and(|c| c.contains(&id))))
             .map(|(l, _)| *l)
             .collect::<HashSet<_>>();
-        let mut placed = HashSet::new();
+        let mut placed = HashSet::default();
         if !inner.is_empty() {
             let mentioned = stmt
                 .bodies()
@@ -822,9 +828,9 @@ fn count_loops(stmt: &Stmt) -> usize {
 // Nothing can change a local in between, and a global is only read later than before by as much as
 // it takes to read more of those.
 fn fold_copies(function: &mut Function) {
-    let mut reads = HashMap::<u32, usize>::new();
-    let mut writes = HashMap::new();
-    let (mut captured, mut inside) = (HashSet::new(), HashSet::new());
+    let mut reads = HashMap::<u32, usize>::default();
+    let mut writes = HashMap::default();
+    let (mut captured, mut inside) = (HashSet::default(), HashSet::default());
     count(&function.body, &mut writes, &mut captured, &mut inside);
     let mut refs = Vec::new();
     function.body.iter().for_each(|s| crate::lift::stmt_refs(s, &mut refs));

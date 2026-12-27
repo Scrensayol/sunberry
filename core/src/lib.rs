@@ -12,6 +12,7 @@ pub mod inline;
 mod known;
 mod lift;
 mod liveness;
+mod map;
 mod names;
 mod normalize;
 pub mod print;
@@ -271,17 +272,38 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
             chunk.retry = true;
             let mut variants = vec![chunk.clone()];
             let ways = further.iter().chain([&cleaned]).flat_map(|c| SHAPES.iter().map(move |s| (c, s))).collect::<Vec<_>>();
-            variants.par_extend(ways.into_par_iter().map(|(cleaned, &shape)| {
-                let mut normal = chunk.clone();
-                normal.protos.par_iter_mut().zip(cleaned).for_each(|(p, ns)| {
-                    normalize::lay_out(p, ns.clone(), shape);
-                    if rewritten {
-                        hints::settle_shared(p);
-                        hints::settle_captures(p);
+            let functions = (0..chunk.protos.len())
+                .into_par_iter()
+                .map(|id| {
+                    let laid = ways
+                        .par_iter()
+                        .map(|&(cleaned, &shape)| {
+                            let mut p = chunk.protos[id].clone();
+                            normalize::lay_out(&mut p, cleaned[id].clone(), shape);
+                            p
+                        })
+                        .collect::<Vec<_>>();
+                    if !rewritten {
+                        return laid;
                     }
-                });
-                normal
-            }));
+                    // (many of them come out the same, and then so does what's left to do)
+                    let mut settled = Vec::<bytecode::Proto>::with_capacity(laid.len());
+                    for (i, p) in laid.iter().enumerate() {
+                        let p = laid[..i].iter().position(|q| q == p).map(|j| settled[j].clone()).unwrap_or_else(|| {
+                            let mut p = p.clone();
+                            hints::settle_shared(&mut p);
+                            hints::settle_captures(&mut p);
+                            p
+                        });
+                        settled.push(p);
+                    }
+                    settled
+                })
+                .collect::<Vec<_>>();
+            variants.resize(ways.len() + 1, chunk.clone());
+            for (id, ways) in functions.into_iter().enumerate() {
+                ways.into_iter().enumerate().for_each(|(i, p)| variants[i + 1].protos[id] = p);
+            }
             let trace = std::env::var_os("SUNBERRY_TRACE_NORMALIZE").is_some();
             let found = (0..chunk.protos.len())
                 .into_par_iter()

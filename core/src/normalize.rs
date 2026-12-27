@@ -4,7 +4,7 @@
 // do the same, and registers moved away from where the compiler puts them. The lifter replays
 // the compiler, so it needs those shapes back. Only used when a script doesn't lift as it is.
 
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 use crate::{
     bytecode::{Constant, Insn, Op, Proto},
@@ -754,7 +754,7 @@ fn join_methods(ns: &mut [N]) {
 // Several jumps back to where a loop starts are one that goes round, from its end, and `continue`s
 // to that
 fn join_rounds(ns: &mut [N]) {
-    let mut last = std::collections::HashMap::new();
+    let mut last = crate::map::HashMap::default();
     let back = |ns: &[N], k: usize| (!ns[k].gone && matches!(ns[k].op, Op::JUMP | Op::JUMPX | Op::JUMPBACK)).then(|| ns[k].target.map(|t| live_from(ns, t)).filter(|&t| t <= k)).flatten();
     for k in 0..ns.len() {
         if let Some(t) = back(ns, k) {
@@ -1699,7 +1699,7 @@ fn drop_jumps_to_next(ns: &mut [N]) {
 // Rosetta's settings the compiler never writes GETGLOBAL itself.
 fn restore_imports(ns: &mut [N], p: &mut Proto) {
     let targets = ns.iter().filter(|n| !n.gone).filter_map(|n| n.target).map(|t| live_from(ns, t)).collect::<HashSet<_>>();
-    let mut known = HashMap::new();
+    let mut known = HashMap::default();
     for (i, c) in p.constants.iter().enumerate() {
         if let Constant::Import(path) = c {
             known.entry(path.clone()).or_insert(i);

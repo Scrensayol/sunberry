@@ -8,6 +8,7 @@ use crate::bytecode::{Insn, Op};
 pub struct Regs([u64; 4]);
 
 impl Regs {
+    #[inline]
     pub fn add(&mut self, r: usize) {
         if r < 256 {
             self.0[r / 64] |= 1 << (r % 64);
@@ -20,6 +21,7 @@ impl Regs {
         }
     }
 
+    #[inline]
     pub fn has(&self, r: u8) -> bool {
         self.0[r as usize / 64] & (1 << (r % 64)) != 0
     }
@@ -28,14 +30,17 @@ impl Regs {
         (0..=255u8).filter(|&r| self.has(r))
     }
 
+    #[inline]
     pub fn without(self, other: Regs) -> Regs {
         Regs([0, 1, 2, 3].map(|i| self.0[i] & !other.0[i]))
     }
 
+    #[inline]
     pub fn union(self, other: Regs) -> Regs {
         Regs([0, 1, 2, 3].map(|i| self.0[i] | other.0[i]))
     }
 
+    #[inline]
     pub fn intersect(self, other: Regs) -> Regs {
         Regs([0, 1, 2, 3].map(|i| self.0[i] & other.0[i]))
     }

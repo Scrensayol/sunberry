@@ -137,7 +137,7 @@ pub struct ClassNames {
     pub methods: Vec<u32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LocalVar {
     pub name: Vec<u8>,
     pub start_pc: usize,
@@ -153,7 +153,7 @@ pub struct TypeInfo {
     pub locals: Vec<(u8, u8, usize, usize)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Proto {
     pub max_stack: u8,
     pub num_params: u8,

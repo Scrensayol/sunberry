@@ -10,7 +10,7 @@
 // the same variables, and `f` the never-reassigned local holding the callee. Then the call
 // computes exactly what the region did, whatever the line numbers suggested.
 
-use std::collections::{HashMap, HashSet};
+use crate::map::{HashMap, HashSet};
 
 use crate::{
     ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
@@ -99,7 +99,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
     }
     // a function's own lines: from where it starts to its last instruction (lines outside
     // that came from something inlined into it)
-    let mut by_line = HashMap::<u32, Vec<usize>>::new();
+    let mut by_line = HashMap::<u32, Vec<usize>>::default();
     let mut span = vec![0u32; n];
     for (q, proto) in chunk.protos.iter().enumerate() {
         let Some(lines) = &proto.lines else { continue };
@@ -139,7 +139,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function]) -> Ctx {
     let mut callees = Vec::with_capacity(n);
     for (c, proto) in chunk.protos.iter().enumerate() {
         let mut list = Vec::new();
-        let mut at = HashMap::new();
+        let mut at = HashMap::default();
         if let Some(lines) = &proto.lines {
             let mut ancestors = Vec::new();
             let mut x = parent[c];
@@ -358,7 +358,7 @@ fn constant_tables(raw: &[Raw], site: &[Option<usize>], origin: &[Vec<Option<(us
     }
     // the constant ones, when every key is a different name
     fn constant_fields(fields: &[Field]) -> Option<Vec<(Vec<u8>, Expr)>> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut out = Vec::new();
         for field in fields {
             let Field::Keyed(Expr::String(k), v) = field else { return None };
@@ -371,7 +371,7 @@ fn constant_tables(raw: &[Raw], site: &[Option<usize>], origin: &[Vec<Option<(us
         }
         (!out.is_empty()).then_some(out)
     }
-    let mut walk = Walk { raw, site, origin, at: 0, made: HashMap::new(), other: HashSet::new() };
+    let mut walk = Walk { raw, site, origin, at: 0, made: HashMap::default(), other: HashSet::default() };
     for (at, r) in raw.iter().enumerate() {
         walk.at = at;
         walk.body(&r.body);
@@ -638,8 +638,8 @@ pub fn unify(ctx: &Ctx, callee: usize, caller: usize, upvalues: Upvalues, sub: &
         start: &sub.start,
         upvalue: &upvalue,
         field: &field,
-        map: HashMap::new(),
-        taken: HashSet::new(),
+        map: HashMap::default(),
+        taken: HashSet::default(),
         results: None,
         returns: false,
         flags: raw.flags.clone(),
@@ -1138,7 +1138,7 @@ impl Matcher<'_> {
         }
         // inside, upvalue k is the same capture on both sides
         let same = |u: u8, s: &Expr| *s == Expr::Upvalue(u);
-        let empty = HashMap::new();
+        let empty = HashMap::default();
         let mut inner = Matcher {
             ctx: self.ctx,
             params: Vec::new(),
@@ -1147,8 +1147,8 @@ impl Matcher<'_> {
             start: &empty,
             upvalue: &same,
             field: &|_, _| None,
-            map: HashMap::new(),
-            taken: HashSet::new(),
+            map: HashMap::default(),
+            taken: HashSet::default(),
             results: None,
             returns: false,
             flags: Vec::new(),

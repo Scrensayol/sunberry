@@ -5,7 +5,7 @@
 // and returns sharing one exit. Nothing here knows who wrote the code: each step only does what
 // holds for any function.
 
-use std::collections::HashMap;
+use crate::map::HashMap;
 
 use crate::{
     bytecode::{Insn, Op},
@@ -359,7 +359,7 @@ fn outs(ns: &[N], k: usize) -> [Option<usize>; 3] {
 // Whether two places do the same from there on. Pairs met again are taken as the same: they are
 // unless something else tells them apart
 fn same(ns: &[N], x: usize, y: usize) -> bool {
-    let mut group: HashMap<usize, usize> = HashMap::new();
+    let mut group: HashMap<usize, usize> = HashMap::default();
     fn find(group: &HashMap<usize, usize>, mut x: usize) -> usize {
         while let Some(&up) = group.get(&x) {
             x = up;
@@ -426,7 +426,7 @@ fn merge(ns: &mut Vec<N>) -> bool {
     let mut class = vec![0usize; ns.len()];
     let mut count = 0;
     {
-        let mut ids = HashMap::new();
+        let mut ids = HashMap::default();
         for &k in &nodes {
             let next = ids.len();
             class[k] = *ids.entry(label(&ns[k])).or_insert(next);
@@ -439,7 +439,7 @@ fn merge(ns: &mut Vec<N>) -> bool {
     }
     let mut settled = false;
     for _ in 0..400 {
-        let mut ids = HashMap::new();
+        let mut ids = HashMap::default();
         let new = nodes
             .iter()
             .zip(&out)
@@ -461,7 +461,7 @@ fn merge(ns: &mut Vec<N>) -> bool {
     }
     // (the one the most ways lead to stays; returns are left where they are)
     let into = ways(ns, &seen);
-    let mut keep: HashMap<usize, usize> = HashMap::new();
+    let mut keep: HashMap<usize, usize> = HashMap::default();
     for &k in &nodes {
         let e = keep.entry(class[k]).or_insert(k);
         if into[k].len() > into[*e].len() {
