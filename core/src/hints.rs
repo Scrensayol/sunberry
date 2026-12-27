@@ -1114,6 +1114,7 @@ fn own_captures(ns: &mut Vec<N>, p: &mut Proto) -> bool {
 fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Result<bool, (usize, &'static str)> {
     let mut changed = false;
     let mut kinds_at = None;
+    let (mut scratch, mut spare) = (None, 0..0);
     let mut k = 0;
     while k < ns.len() {
         k += 1;
@@ -1223,13 +1224,13 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Resul
             continue;
         }
         // where it can't be told whether the fast path takes them, the code asks what the VM does
-        let Some((mut new, tests)) = tests(&ns[at], p, &args, &unsure) else { continue };
+        let Some((mut new, tests)) = tests(&ns[at], p, &args, &unsure, &mut scratch) else { continue };
         // (asked for no results, the fast path still leaves its first where the call was)
         let mut lands = ns[call];
         if results == 0 && known.gives > 0 && read_after(p, &ns[call]) {
             lands.c = 2;
         }
-        let Some(made) = plain_call(&ns[at], &lands, p, &args, &path) else { continue };
+        let Some(made) = plain_call(&ns[at], &lands, p, &args, &path, &mut spare) else { continue };
         let shift = new.len();
         new.extend(made.into_iter().map(|mut n| {
             n.target = n.target.map(|t| t + shift);
@@ -1309,18 +1310,22 @@ fn loaded(ns: &[N], p: &Proto, k: usize, call: usize) -> Option<String> {
 }
 
 // The checks a fast path makes, as code: a jump out (to be aimed at the plain code) where one
-// fails. The jumps' places in it come back with it
-fn tests(fast: &N, p: &mut Proto, args: &[Arg], unsure: &[Check]) -> Option<(Vec<N>, Vec<usize>)> {
+// fails. The jumps' places in it come back with it. `scratch`: the first of three registers the
+// checks of a function share, once there are any
+fn tests(fast: &N, p: &mut Proto, args: &[Arg], unsure: &[Check], scratch: &mut Option<u8>) -> Option<(Vec<N>, Vec<usize>)> {
     let blank = |op: Op, a: u8, b: u8| N { op, a, b, c: 0, d: 0, aux: 0, target: None, line: fast.line, old_pc: fast.old_pc, gone: false, paired: None };
     let (mut out, mut jumps) = (Vec::new(), Vec::new());
     if unsure.is_empty() {
         return Some((out, jumps));
     }
-    let top = p.max_stack;
-    if top > 245 {
-        return None;
-    }
-    p.max_stack = top + 3;
+    let top = match *scratch {
+        Some(top) => top,
+        None if p.max_stack > 245 => return None,
+        None => {
+            p.max_stack += 3;
+            *scratch.insert(p.max_stack - 3)
+        }
+    };
     // an argument in a register: its own, or a constant loaded into the one given
     let reg = |out: &mut Vec<N>, i: usize, scratch: u8| -> Option<u8> {
         Some(match args[i] {
@@ -1441,8 +1446,9 @@ fn tests(fast: &N, p: &mut Proto, args: &[Arg], unsure: &[Check]) -> Option<(Vec
 }
 
 // the instructions for `results = builtin(args)` where `call` puts its results, as the compiler
-// lays a fast call out
-fn plain_call(fast: &N, call: &N, p: &mut Proto, args: &[Arg], path: &str) -> Option<Vec<N>> {
+// lays a fast call out. `spare`: registers past the function's own that its calls share, once one
+// needs them
+fn plain_call(fast: &N, call: &N, p: &mut Proto, args: &[Arg], path: &str, spare: &mut std::ops::Range<usize>) -> Option<Vec<N>> {
     let base = call.a;
     let blank = |op: Op, a: u8, b: u8| N { op, a, b, c: 0, d: 0, aux: 0, target: None, line: fast.line, old_pc: fast.old_pc, gone: false, paired: None };
     let place = |i: usize| (base as usize + 1 + i <= 250).then(|| base + 1 + i as u8);
@@ -1452,10 +1458,16 @@ fn plain_call(fast: &N, call: &N, p: &mut Proto, args: &[Arg], path: &str) -> Op
     let clash = args.iter().enumerate().any(|(i, a)| matches!(a, Arg::Reg(r) if (0..i).any(|j| place(j) == Some(*r) && args[j] != Arg::Reg(*r))));
     let mut from = args.to_vec();
     if clash {
-        let top = (p.max_stack as usize).max(base as usize + 1 + args.len());
-        if top + args.len() > 250 {
-            return None;
+        let past = base as usize + 1 + args.len();
+        if spare.start < past || spare.len() < args.len() {
+            let top = (p.max_stack as usize).max(past);
+            if top + args.len() > 250 {
+                return None;
+            }
+            *spare = top..top + args.len();
+            p.max_stack = spare.end as u8;
         }
+        let top = spare.start;
         for (i, a) in from.iter_mut().enumerate() {
             if let Arg::Reg(r) = *a {
                 let t = (top + i) as u8;
@@ -1463,7 +1475,6 @@ fn plain_call(fast: &N, call: &N, p: &mut Proto, args: &[Arg], path: &str) -> Op
                 *a = Arg::Reg(t);
             }
         }
-        p.max_stack = (top + args.len()) as u8;
     }
     p.max_stack = p.max_stack.max((base as usize + 1 + args.len()) as u8);
     let mut open = false;
