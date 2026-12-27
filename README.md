@@ -29,7 +29,7 @@ end
 
 Sunberry's core is written from scratch and works by undoing what Luau's compiler does, step by step.
 
-- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Sunberry's output was then compiled again and compared with the original bytecode, call by call and branch by branch. That way, 91,993 of their 92,200 functions (99.8%) are proven to do the same thing. The rest, in 27 scripts, couldn't be proven either way.
+- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Sunberry's output was then compiled again and compared with the original bytecode, call by call and branch by branch. That way, 91,940 of their 92,200 functions (99.7%) are proven to do the same thing. The rest, in 30 scripts, couldn't be proven either way.
 - **Tested by running it.** [Rosetta](https://github.com/Scrensayol/rosetta) compiles generated programs, decompiles them, and runs both versions to compare what they do. Results for Sunberry and other decompilers are on [rosetta.wtf](https://rosetta.wtf).
 - **It says when it can't.** If the new core can't handle a script, you get the original core's output under a comment saying it may not be exact. Bytecode that Luau itself couldn't run gets an error.
 
