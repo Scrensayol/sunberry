@@ -507,8 +507,12 @@ enum Lie {
 fn lie(ns: &[N], p: &Proto, k: usize, call: usize, known: &Builtin, args: Option<&[Arg]>, doubt: bool) -> Option<Lie> {
     let base = ns[call].a;
     let between = || (k + 1..call).filter(|&j| !ns[j].gone);
+    // (a script that names getfenv or setfenv loads its builtins one name at a time)
+    let global = global_path(ns, p, k, call);
+    let honest = global.as_ref().is_some_and(|g| known.paths.contains(&g.1.as_str()));
+    let loads = |j: usize| loads(ns[j].op) || honest && global.as_ref().is_some_and(|g| g.0.contains(&j));
     // anything but loads and the varargs select passes on: that's code of its own it skips
-    if between().any(|j| !loads(ns[j].op) && !(ns[j].op == Op::GETVARARGS && ns[k].a == SELECT)) {
+    if between().any(|j| !loads(j) && !(ns[j].op == Op::GETVARARGS && ns[k].a == SELECT)) {
         return Some(Lie::Rest);
     }
     // (an argument the call takes where it is has no load)
@@ -542,12 +546,29 @@ fn lie(ns: &[N], p: &Proto, k: usize, call: usize, known: &Builtin, args: Option
             }
         }
     }
+    if honest {
+        return None;
+    }
     let load = between().filter(|&j| ns[j].a == base).last()?;
     if ns[load].op != Op::GETIMPORT {
         return doubt.then_some(Lie::Callee(load));
     }
     let path = import_path(p, &ns[load])?;
     (!known.paths.contains(&path.as_str())).then_some(Lie::Callee(load))
+}
+
+// Where the plain call after a fast one loads its function with GETGLOBAL (and GETTABLEKS, for a
+// library's), the instructions that do and what it's called
+fn global_path(ns: &[N], p: &Proto, k: usize, call: usize) -> Option<(Vec<usize>, String)> {
+    let base = ns[call].a;
+    let own = (k + 1..call).filter(|&j| !ns[j].gone && !matches!(ns[j].op, Op::GETVARARGS) && ns[j].a == base).collect::<Vec<_>>();
+    let name = |j: usize| Some(String::from_utf8_lossy(p.string(ns[j].aux)?).into_owned());
+    let path = match own[..] {
+        [g] if ns[g].op == Op::GETGLOBAL => name(g)?,
+        [g, f] if ns[g].op == Op::GETGLOBAL && ns[f].op == Op::GETTABLEKS && ns[f].b == base => format!("{}.{}", name(g)?, name(f)?),
+        _ => return None,
+    };
+    Some((own, path))
 }
 
 fn import_disagrees(p: &Proto, d: i32, aux: u32) -> bool {
