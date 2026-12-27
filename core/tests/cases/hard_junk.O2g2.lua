@@ -31,8 +31,9 @@ end
 local function scaled(n)
 	return clamp(n * 2, 1, 9)
 end
-if clamp(sum, 0, 5) == 5 and 6 > 4 then
+while clamp(sum, 0, 5) == 5 and 6 > 4 do
 	print("both")
+	break
 end
 while not (counter > 0) do
 	counter -= clamp(counter, 1, 7)

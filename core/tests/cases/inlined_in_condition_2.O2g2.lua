@@ -131,9 +131,5 @@ end
 local v19, v20 = two((if a2 > -2 then f1(8, a2) else f2(7, d)) + f4(b, c))
 a2 = v19
 c = v20
-local v21 = print
-local x8 = f4(c, d)
-local y7 = f1(c, c)
-g += y7 % 5
-v21(if y7 == -1 then -24 else 0, b)
+print(f0(f4(c, d), f1(c, c)), b)
 print(a2, b, c, d, g, T.n, #log, log[1], log[#log])

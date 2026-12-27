@@ -13,8 +13,7 @@ local function nextItem()
 	return items[i]
 end
 while true do
-	i += 1
-	local item = items[i]
+	local item = nextItem()
 	if not item then
 		break
 	end

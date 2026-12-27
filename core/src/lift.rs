@@ -4569,6 +4569,8 @@ impl Lifter<'_> {
         let flow = |b: &[Stmt]| b.iter().any(|s| !s.bodies().is_empty() || matches!(s, Stmt::Return(_)) && !std::ptr::eq(s, b.last().unwrap()));
         // (a failed attempt leaves nothing behind, not even the closure it named made a local)
         let outer = self.snapshot();
+        // (at the top of a loop, a copy shorter than the loop is in its body)
+        let back = self.back_edge(at, limit);
         for callee in callees {
             self.restore(&outer);
             if self.trying.contains(&(at, callee)) {
@@ -4653,7 +4655,7 @@ impl Lifter<'_> {
                 }
                 let ((end, returns, nested), strict) = tries[k];
                 k += 1;
-                if !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
+                if back.is_some_and(|b| end <= b) || !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
                     continue;
                 }
                 if nested && (self.nested > 0 || !others(end) || !lifted.contains(&(end, returns)) || self.nested_budget == 0) {
@@ -4914,8 +4916,15 @@ impl Lifter<'_> {
         }
         let live = self.live_in.get(end).copied().unwrap_or_default();
         let targets = written.intersect(live).iter().collect::<Vec<_>>();
-        if targets.windows(2).any(|w| w[1] != w[0] + 1) {
-            return Ok(None);
+        // (results are next to each other. A variable from before the region that it wrote may be
+        // one of them, or one the callee changes as its upvalue: then it can be anywhere)
+        let together = |t: &[u8]| t.windows(2).all(|w| w[1] == w[0] + 1);
+        let in_a_row = together(&targets);
+        if !in_a_row {
+            let new = targets.iter().copied().filter(|&r| !matches!(self.slots[r as usize], Slot::Local(l) if self.ever_by_ref[l as usize])).collect::<Vec<_>>();
+            if returns || !together(&new) {
+                return Ok(None);
+            }
         }
         let exits = [self.pc_at(end)];
         if returns {
@@ -5031,7 +5040,7 @@ impl Lifter<'_> {
             }
         }
         // as results: each one is an assignment at the very end
-        {
+        if in_a_row {
             let mut stmts = stmts.clone();
             let mut values = values.clone();
             let mut ok = true;
@@ -5056,7 +5065,7 @@ impl Lifter<'_> {
         if !outer.is_empty() && !many {
             let keep = targets.iter().map(|r| !outer.contains(r)).collect::<Vec<_>>();
             let targets2 = targets.iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| *r).collect::<Vec<_>>();
-            if targets2.windows(2).all(|w| w[1] == w[0] + 1) {
+            if together(&targets2) {
                 let values2 = values.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| v.clone()).collect();
                 variants.push(Sub { stmts, values: values2, many, targets: targets2, start, returns: false });
             }

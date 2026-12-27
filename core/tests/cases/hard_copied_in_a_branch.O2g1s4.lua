@@ -14,15 +14,12 @@ local function fn0(p2, p3, p4)
 				p3 %= 1009
 				return p3 + p6
 			end
-			local v7 = note
-			local v8 = p3
-			p3 %= 1009
-			v7(p3 + v8, p3)
+			note(f27(p3), p3)
 		end
 	else
-		local v9 = p4
+		local v7 = p4
 		p4 = p3
-		p3 = v9
+		p3 = v7
 	end
 	return p2, p3, p4
 end

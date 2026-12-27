@@ -29,11 +29,4 @@ end
 local k = "n"
 t.n //= 3
 t.n %= 7
-local v1 = print
-local v2 = s
-local n = t.n
-local v3 = t.list[3]
-local v4 = count
-bump()
-local v5 = g
-v1(v2, n, v3, v4, v5, bump())
+print(s, t.n, t.list[3], count, bump(), bump())

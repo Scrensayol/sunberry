@@ -15,15 +15,12 @@ local function fn0(a, b, c)
 				b %= 1009
 				return b + x2
 			end
-			local v1 = note
-			local x3 = b
-			b %= 1009
-			v1(b + x3, b)
+			note(f27(b), b)
 		end
 	else
-		local v2 = c
+		local v1 = c
 		c = b
-		b = v2
+		b = v1
 	end
 	return a, b, c
 end
