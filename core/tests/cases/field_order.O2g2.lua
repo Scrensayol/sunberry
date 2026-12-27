@@ -32,11 +32,11 @@ local function build(kind)
 		}
 	return make("done", out)
 end
-for kind2 = 1, 3 do
-	for name2, t2 in build(kind2) do
-		if type(t2) == "table" then
-			for key2 in t2 do
-				table.insert(order, name2 .. "." .. key2)
+for kind = 1, 3 do
+	for name, t in build(kind) do
+		if type(t) == "table" then
+			for key in t do
+				table.insert(order, name .. "." .. key)
 			end
 		end
 	end

@@ -56,8 +56,8 @@ local v10 = {
 for _, child in v10:GetChildren() do
 	table.insert(v9, child)
 end
-for i, child2 in ipairs(v10:GetChildren()) do
-	table.insert(v9, i .. child2)
+for i, child in ipairs(v10:GetChildren()) do
+	table.insert(v9, i .. child)
 end
 local v11 = v1.new(2)
 local v12 = v4.new(5)

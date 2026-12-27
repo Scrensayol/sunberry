@@ -11,8 +11,8 @@ local function clamp(x, lo, hi)
 	end
 	return x
 end
-local function guard(value2)
-	if not value2 then
+local function guard(value)
+	if not value then
 		return
 	end
 end

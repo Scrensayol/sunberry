@@ -11,9 +11,9 @@ local function pick(tips)
 	local index
 	for i, tip in tips do
 		if tip.show then
-			local id2 = tip.id
-			local e2 = ({[2] = {seen = true}})[id2]
-			if not (if e2 == nil then false else e2.seen ~= nil) then
+			local id = tip.id
+			local e = ({[2] = {seen = true}})[id]
+			if not (if e == nil then false else e.seen ~= nil) then
 				index = i
 				break
 			end
@@ -34,49 +34,49 @@ print(pick({
 	{show = true, id = 4}
 }))
 print(pick({{show = true, id = 2}}))
-local function nextShown(tips2, from)
-	local index2
-	for i2 = from + 1, #tips2 do
-		if tips2[i2].toShow then
-			index2 = i2
+local function nextShown(tips, from)
+	local index
+	for i = from + 1, #tips do
+		if tips[i].toShow then
+			index = i
 			break
 		end
 	end
-	if index2 ~= nil then
-		return "show " .. index2 .. " " .. tips2[index2].id
+	if index ~= nil then
+		return "show " .. index .. " " .. tips[index].id
 	end
 	return "none"
 end
-local tips3 = {{toShow = true, id = "a"}, {toShow = false, id = "b"}, {toShow = true, id = "c"}}
+local tips = {{toShow = true, id = "a"}, {toShow = false, id = "b"}, {toShow = true, id = "c"}}
 local v1 = print
+local index
+for i = 1, #tips do
+	if tips[i].toShow then
+		index = i
+		break
+	end
+end
+local v2 = if index == nil then "none" else "show " .. index .. " " .. tips[index].id
+local index2
+for i = 2, #tips do
+	if tips[i].toShow then
+		index2 = i
+		break
+	end
+end
+local v3 = if index2 == nil then "none" else "show " .. index2 .. " " .. tips[index2].id
 local index3
-for i3 = 1, #tips3 do
-	if tips3[i3].toShow then
-		index3 = i3
+for i = 4, #tips do
+	if tips[i].toShow then
+		index3 = i
 		break
 	end
 end
-local v2 = if index3 == nil then "none" else "show " .. index3 .. " " .. tips3[index3].id
-local index4
-for i4 = 2, #tips3 do
-	if tips3[i4].toShow then
-		index4 = i4
-		break
-	end
-end
-local v3 = if index4 == nil then "none" else "show " .. index4 .. " " .. tips3[index4].id
-local index5
-for i5 = 4, #tips3 do
-	if tips3[i5].toShow then
-		index5 = i5
-		break
-	end
-end
-v1(v2, v3, if index5 == nil then "none" else "show " .. index5 .. " " .. tips3[index5].id)
+v1(v2, v3, if index3 == nil then "none" else "show " .. index3 .. " " .. tips[index3].id)
 local function findKey(t, want)
 	local key
-	for k, v4 in t do
-		if v4 == want then
+	for k, v in t do
+		if v == want then
 			key = k
 			break
 		end
@@ -89,43 +89,43 @@ end
 print(findKey({"x", "y", "z"}, "y"), findKey({"x"}, "q"))
 local function conv(list)
 	local out = {}
-	for _, v5 in list do
-		if typeof(v5) ~= "number" then
-			v5 = tonumber(v5) or -1
+	for _, v in list do
+		if typeof(v) ~= "number" then
+			v = tonumber(v) or -1
 		end
-		table.insert(out, v5 * 2)
+		table.insert(out, v * 2)
 	end
 	return table.concat(out, ",")
 end
 local function conv2(n)
-	local out2 = {}
-	for i6 = 1, n do
-		local i7 = i6
-		if i7 % 2 == 0 then
-			i7 *= 100
+	local out = {}
+	for i = 1, n do
+		local i2 = i
+		if i2 % 2 == 0 then
+			i2 *= 100
 		end
-		table.insert(out2, i7)
+		table.insert(out, i2)
 	end
-	return table.concat(out2, ",")
+	return table.concat(out, ",")
 end
 print(conv({1, "2", "x", 4}), conv2(4))
 local function m(items, opts)
 	local res = {}
 	for _, it in items do
 		if it.name then
-			local n2 = it.name
-			if opts and opts.skip and opts.skip[n2 .. "*"] then
-				res[n2] = "skip*"
-			elseif opts and opts.skip and opts.skip[n2] then
-				res[n2] = "skip"
+			local n = it.name
+			if opts and opts.skip and opts.skip[n .. "*"] then
+				res[n] = "skip*"
+			elseif opts and opts.skip and opts.skip[n] then
+				res[n] = "skip"
 			else
-				local k2 = it.kind
-				if k2 == 1 then
-					res[n2] = "one"
-				elseif k2 == 2 then
-					res[n2] = "two"
-				elseif k2 == 3 then
-					res[n2] = "three"
+				local k = it.kind
+				if k == 1 then
+					res[n] = "one"
+				elseif k == 2 then
+					res[n] = "two"
+				elseif k == 3 then
+					res[n] = "three"
 				end
 			end
 		elseif it.kind == 9 then
@@ -133,13 +133,13 @@ local function m(items, opts)
 		end
 	end
 	local keys = {}
-	for k3, v6 in res do
-		table.insert(keys, k3 .. "=" .. v6)
+	for k, v in res do
+		table.insert(keys, k .. "=" .. v)
 	end
 	table.sort(keys)
 	return table.concat(keys, ",")
 end
-local items2 = {
+local items = {
 	{name = "a", kind = 1},
 	{name = "b", kind = 2},
 	{name = "c", kind = 3},
@@ -148,6 +148,6 @@ local items2 = {
 	{name = "e", kind = 1},
 	{name = "f", kind = 1}
 }
-print(m(items2, nil))
-print(m(items2, {skip = {["a*"] = true, b = true}}))
-print(m(items2, {}))
+print(m(items, nil))
+print(m(items, {skip = {["a*"] = true, b = true}}))
+print(m(items, {}))

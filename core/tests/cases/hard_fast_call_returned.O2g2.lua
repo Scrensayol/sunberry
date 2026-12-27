@@ -4,7 +4,7 @@ local function note(...)
 	log[#log + 1] = table.concat({...})
 	return ...
 end
-local function fn3(_, _, c)
+local function fn3(a, b, c)
 	local v59
 	v59 = v59 or 6
 	return 1, math.min(8, c)

@@ -64,12 +64,12 @@ end
 local function v26(p25)
 	return p25 * 3
 end
-for i2 = 1, 3 do
+for i = 1, 3 do
 	local v27
 	local v28
 	local v29
 	local v30
-	local v31 = i2 < 3
+	local v31 = i < 3
 	if v31 then
 		v27 = v26
 		v31 = v27
@@ -102,7 +102,7 @@ for i2 = 1, 3 do
 	end
 	local v37 = v30
 	local v38 = v35
-	print(v37(i2), pcall(v38, "x" .. i2))
+	print(v37(i), pcall(v38, "x" .. i))
 end
 local v39 = print
 local v40 = v22(true, 129)

@@ -3,7 +3,7 @@ local open class Shape
 	function __init(self, id)
 		self.id = id
 	end
-	function area(_)
+	function area(self)
 		return 0
 	end
 	function describe(self)
@@ -30,8 +30,8 @@ local class Square extends shapes.Shape
 	function same(self, other)
 		return self._field1 == other._field1
 	end
-	function __eq(self, other2)
-		return self:same(other2)
+	function __eq(self, other)
+		return self:same(other)
 	end
 end
 local open class Mid extends Shape
@@ -42,7 +42,7 @@ local open class Mid extends Shape
 	end
 end
 local class Leaf extends Mid
-	function area(_)
+	function area(self)
 		return 7
 	end
 	function __init(self)

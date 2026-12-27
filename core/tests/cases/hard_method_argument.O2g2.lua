@@ -8,18 +8,18 @@ function T:m(x)
 	self.n = 1
 	return x - self.n
 end
-local function f0(x2, y)
-	if x2 > 0 then
+local function f0(x, y)
+	if x > 0 then
 		local v1 = y
 		local v2 = y + 1
 		return v1
 	end
-	return x2
+	return x
 end
-local function f4(x3, _)
-	return T:m(math.abs(x3))
+local function f4(x, y)
+	return T:m(math.abs(x))
 end
-local a2 = 1
+local a = 1
 local b = 2
 local c = 3
 local d = tonumber1

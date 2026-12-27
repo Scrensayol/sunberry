@@ -17,11 +17,11 @@ local function finish()
 	report()
 	report()
 end
-local amount2 = state.amount
-local where2 = state.where
+local amount = state.amount
+local where = state.where
 table.insert(log, "report")
-total += amount2
-table.insert(log, where2)
+total += amount
+table.insert(log, where)
 report(state.amount, state.where)
 report(state.amount, state.where)
 print(total, table.concat(log, ","))

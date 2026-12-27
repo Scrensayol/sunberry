@@ -393,15 +393,18 @@ struct Printer<'a> {
     facts: about::Facts,
     // what each function's locals are annotated with
     types: &'a [Vec<Option<String>>],
+    // which locals the bytecode has the name of
+    known: &'a [Vec<bool>],
     functions: &'a [Function],
     main: usize,
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
     reserved: HashSet<Vec<u8>>,
+    // the names in sight, and in the order they came: with the name each is a numbered copy of
     taken: HashSet<String>,
-    // for each name, the number its next numbered copy starts looking from: names are never
-    // given back, so the smallest free one only goes up (without this, n locals wanting one name
-    // take n² tries)
+    visible: Vec<(String, Option<(String, usize)>)>,
+    // for each name, the number its next numbered copy starts looking from: the smallest that may be
+    // free (without this, n locals wanting one name take n² tries)
     next_number: std::collections::HashMap<String, usize>,
     counter: usize,
     scopes: Vec<Scope>,
@@ -428,8 +431,8 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
-    let print_with = |renames| print_with(functions, main, roblox, anonymous, about, types, style, renames);
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
+    let print_with = |renames| print_with(functions, main, roblox, anonymous, about, types, known, style, renames);
     let (text, given, reserved) = print_with(HashMap::new());
     let text = match renames.map(|r| settle_names(r, &given, &reserved)) {
         Some(renames) if !renames.is_empty() => print_with(renames).0,
@@ -456,7 +459,7 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     let mut taken = given.iter().filter(|n| wanted(n).is_none()).cloned().collect::<HashSet<_>>();
     let mut out = HashMap::new();
     for name in given {
-        let Some(want) = wanted(name) else { continue };
+        let Some(want) = wanted(name).filter(|_| !out.contains_key(name)) else { continue };
         let free = |n: &str| !taken.contains(n) && !reserved.contains(n.as_bytes()) && !TAKEN.contains(&n);
         let new = std::iter::once(want.clone()).chain((2..).map(|i| format!("{want}{i}"))).find(|n| free(n)).unwrap();
         taken.insert(new.clone());
@@ -465,7 +468,7 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     out
 }
 
-fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
     let mut reserved = HashSet::new();
     let mut methods = HashSet::new();
     for function in functions {
@@ -493,7 +496,7 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
         })
         .collect();
     let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
-    let mut printer = Printer { style, about, facts, types, functions, main, anonymous, reserved, taken: HashSet::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashSet::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -718,12 +721,14 @@ impl Printer<'_> {
         }
         let wanted = wanted.filter(|n| n != b"self");
         let free = |p: &Self, n: &str| !p.taken.contains(n) && !p.reserved.contains(n.as_bytes()) && n != "self";
+        let mut copy = None;
         let name = match wanted.map(|n| String::from_utf8(n).unwrap()) {
             // a name of its own, numbered from 2 when it's taken
             Some(base) => {
                 let from = self.next_number.get(&base).copied().unwrap_or(1);
                 let (i, name) = (from..).map(|i| (i, if i == 1 { base.clone() } else { format!("{base}{i}") })).find(|(_, c)| free(self, c)).unwrap();
-                self.next_number.insert(base, i);
+                self.next_number.insert(base.clone(), i);
+                copy = Some((base, i));
                 name
             }
             None => loop {
@@ -735,17 +740,33 @@ impl Printer<'_> {
             },
         };
         self.taken.insert(name.clone());
+        self.visible.push((name.clone(), copy));
         self.given.push(name.clone());
         let name = self.renames.get(&name).cloned().unwrap_or(name);
         self.scopes.last_mut().unwrap().locals[local as usize] = Some(name.clone());
         name
     }
 
+    // the variables declared since there were `count` in sight are out of it: others can have their
+    // names
+    fn out_of_sight(&mut self, count: usize) {
+        for (name, copy) in self.visible.split_off(count) {
+            self.taken.remove(&name);
+            if let Some((base, i)) = copy {
+                self.next_number.entry(base).and_modify(|n| *n = i.min(*n));
+            }
+            let printed = self.renames.get(&name).unwrap_or(&name);
+            self.class_tables.retain(|t| t != printed && !t.strip_prefix(printed.as_str()).is_some_and(|rest| rest.starts_with('.')));
+        }
+    }
+
     // a loop variable or parameter nothing uses is `_`, unless `_` already names something
     // that could be in scope or is a global the chunk reads
     fn declare_maybe_unused(&mut self, local: u32, prefix: &str) -> String {
         let proto = self.scopes.last().unwrap().proto;
-        if self.style.underscore_unused && !self.used[proto].contains(&local) && !self.taken.contains("_") && !self.reserved.contains(&b"_"[..]) {
+        // (one the bytecode has a name for was called that, used or not)
+        let known = self.known[proto].get(local as usize) == Some(&true);
+        if self.style.underscore_unused && !known && !self.used[proto].contains(&local) && !self.taken.contains("_") && !self.reserved.contains(&b"_"[..]) {
             self.scopes.last_mut().unwrap().locals[local as usize] = Some("_".into());
             return "_".into();
         }
@@ -960,7 +981,7 @@ impl Printer<'_> {
         let pad = "\t".repeat(indent);
         let cond = self.condition(cond, indent);
         out.push_str(&if cond.starts_with('\n') { format!("if{cond}then\n") } else { format!("if {cond} then\n") });
-        self.block(then_body, indent + 1, out);
+        self.branch(then_body, indent + 1, out);
         match else_body {
             [] => {}
             [Stmt::If { cond, then_body, else_body, .. }] => {
@@ -971,7 +992,7 @@ impl Printer<'_> {
             body => {
                 out.push_str(&pad);
                 out.push_str("else\n");
-                self.block(body, indent + 1, out);
+                self.branch(body, indent + 1, out);
             }
         }
         out.push_str(&pad);
@@ -984,7 +1005,12 @@ impl Printer<'_> {
         let mut previous_end = None;
         let mut previous_function = false;
         for stmt in body {
+            let visible = self.visible.len();
             let text = self.stmt(stmt, indent);
+            // (what a statement with a body declares ends with it)
+            if !stmt.bodies().is_empty() {
+                self.out_of_sight(visible);
+            }
             if self.style.blank_lines {
                 let function = text.starts_with("local function ") || text.starts_with("function ");
                 if previous_end.is_some() && (function || previous_function) {
@@ -1003,6 +1029,13 @@ impl Printer<'_> {
             previous_end = Some(out.len());
             out.push('\n');
         }
+    }
+
+    // one of several blocks of a statement: the others don't see its variables
+    fn branch(&mut self, body: &[Stmt], indent: usize, out: &mut String) {
+        let visible = self.visible.len();
+        self.block(body, indent, out);
+        self.out_of_sight(visible);
     }
 
     // values assigned to `targets` names: a single-valued call in last place needs no
@@ -1345,6 +1378,7 @@ impl Printer<'_> {
 
     // a method's first parameter is `self`, left out of the list
     fn closure_as(&mut self, closure: &Closure, indent: usize, method: bool) -> String {
+        let visible = self.visible.len();
         let parent = self.scopes.last().unwrap();
         let upvalues = closure
             .captures
@@ -1382,6 +1416,7 @@ impl Printer<'_> {
         }
         self.body(&function.body, indent + 1, &mut body);
         self.scopes.pop();
+        self.out_of_sight(visible);
         format!("function({})\n{body}{}end", params.join(", "), "\t".repeat(indent))
     }
 

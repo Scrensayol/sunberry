@@ -12,8 +12,8 @@ local open class Animal
 end
 local class Dog extends Animal
 	public tricks
-	function __init(self, name2)
-		self.name = name2
+	function __init(self, name)
+		self.name = name
 		self.tricks = 0
 	end
 	function speak(self)

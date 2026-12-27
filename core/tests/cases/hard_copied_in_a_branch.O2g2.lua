@@ -11,9 +11,9 @@ local function fn0(a, b, c)
 				return b + x
 			end
 		elseif b == 1 then
-			local function f27(x2)
+			local function f27(x)
 				b %= 1009
-				return b + x2
+				return b + x
 			end
 			note(f27(b), b)
 		end

@@ -32,8 +32,8 @@ local function lex(text)
 	local mode = "start"
 	local word = ""
 	local tokens = {}
-	for i2 = 1, #text do
-		local c = text:sub(i2, i2)
+	for i = 1, #text do
+		local c = text:sub(i, i)
 		if mode == "start" then
 			if c ~= " " then
 				word = c

@@ -21,9 +21,9 @@ while w252 < 3 and false do
 end
 local b29 = not not (select("#", ...) < select("#", ...))
 out("L5", w252)
-local function f39(_, _, _)
-	local p31 = true
+local function f39(p31, p32, p33)
 	local p312 = true
+	local p313 = true
 	return false
 end
 out("L6", w252)
@@ -56,7 +56,7 @@ out("L17", -5)
 local n70 = tonumber("1e3") + 4294967296
 out("L18", n70, math.clamp(n70, -4, 4) == (1 / 0), "10", n70)
 n70 = tonumber("-3.5")
-for _, _ in {} do
+for k76, e77 in {} do
 	local s80 = ("\000nul"):sub(2, -1)
 end
 local w127 = 0

@@ -11,7 +11,7 @@ for i = 1, 3 do
 	end
 	made[i] = Item
 end
-for _, cls in made do
+for i, cls in made do
 	print(cls(2):get())
 end
 if #made > 2 then

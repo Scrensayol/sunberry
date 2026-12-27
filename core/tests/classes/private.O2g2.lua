@@ -11,17 +11,17 @@ local class Account
 		self:_note("deposit", n)
 		self._field1 += n
 	end
-	function withdraw(self, n2: number)
-		if self._field1 < n2 then
-			self:_note("refused", n2)
+	function withdraw(self, n: number)
+		if self._field1 < n then
+			self:_note("refused", n)
 			return false
 		end
-		self._field1 -= n2
-		self:_note("withdraw", n2)
+		self._field1 -= n
+		self:_note("withdraw", n)
 		return true
 	end
-	private function _note(self, what: string, n3: number)
-		table.insert(self._field2, `{what} {n3}`)
+	private function _note(self, what: string, n: number)
+		table.insert(self._field2, `{what} {n}`)
 	end
 	function report(self)
 		for i, line in self._field2 do

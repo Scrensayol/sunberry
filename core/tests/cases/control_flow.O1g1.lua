@@ -44,9 +44,9 @@ for _, v in ipairs({
 		v8[v] = (v8[v] or 0) + 1
 	end
 end
-for k, v2 in pairs(v8) do
-	print(k, v2, classify(v2))
+for k, v in pairs(v8) do
+	print(k, v, classify(v))
 end
-for i2 = 10, 1, -3 do
-	print(i2, sumUntil(i2), firstPrimeAfter(i2))
+for i = 10, 1, -3 do
+	print(i, sumUntil(i), firstPrimeAfter(i))
 end

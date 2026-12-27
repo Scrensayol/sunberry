@@ -10,16 +10,16 @@ local class Pool
 	private function _make(kind)
 		return {kind = kind}
 	end
-	function get(self, kind2)
+	function get(self, kind)
 		local v2 = table.remove(self._field1)
 		if v2 then
-			v2.kind = kind2
+			v2.kind = kind
 			return v2
 		end
 		if #self.items >= 3 then
 			return nil
 		end
-		local v3 = Pool._make(kind2)
+		local v3 = Pool._make(kind)
 		self.items[#self.items + 1] = v3
 		return v3
 	end

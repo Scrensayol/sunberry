@@ -10,10 +10,10 @@ local class Node
 		return Node.new(p3, p2)
 	end
 	function walk(p4, callback)
-		local next2 = p4
-		while next2 do
-			callback(next2.value)
-			next2 = next2.next
+		local next = p4
+		while next do
+			callback(next.value)
+			next = next.next
 		end
 	end
 	function __concat(self, p5)

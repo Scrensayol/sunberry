@@ -12,14 +12,14 @@ local function f0(x, y)
 	end
 	return y
 end
-local function f2(x2, y2)
-	return x2 + y2
+local function f2(x, y)
+	return x + y
 end
-local function f3(_, _)
+local function f3(x, y)
 end
-local function f4(x3, y3)
-	x3 = y3
-	return math.max(y3, y3)
+local function f4(x, y)
+	x = y
+	return math.max(y, y)
 end
 local a = 1
 local b = 2
@@ -27,6 +27,6 @@ local c = 3
 local d = tonumber("4")
 print(-3, f0(f0(-2, 1), d))
 b = d % 997
-local x4 = d * 3
+local x = d * 3
 b = (nil + math.abs(f2(b, 7))) % 997
 print(f2(f01, (f1(2))), 10)

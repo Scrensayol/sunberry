@@ -7,17 +7,17 @@ local function makeCounter(start, step)
 		value = start
 	end
 end
-local value2 = 10
+local value = 10
 local v1
 v1 = 5
 local v2 = function()
-	value2 += v1
-	return value2
+	value += v1
+	return value
 end
 local v3
 v3 = 10
 local reset = function()
-	value2 = v3
+	value = v3
 end
 print(v2(), v2())
 reset()
@@ -34,11 +34,11 @@ local function memoize(fn)
 	end
 end
 local fib
-fib = memoize(function(n2)
-	if n2 < 2 then
-		return n2
+fib = memoize(function(n)
+	if n < 2 then
+		return n
 	end
-	return fib(n2 - 1) + fib(n2 - 2)
+	return fib(n - 1) + fib(n - 2)
 end)
 print(fib(40))
 local handlers = {}

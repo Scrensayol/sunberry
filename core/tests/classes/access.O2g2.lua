@@ -38,17 +38,17 @@ local class Box
 		end
 		return v1, "room"
 	end
-	function raw(_, t)
+	function raw(self, t)
 		return t["_items"], t["_other"]
 	end
 	function drain(self)
 		while self._field2 > 0 do
-			local v2 = table.remove(self._field1)
+			local v = table.remove(self._field1)
 			self._field2 -= 1
-			if v2 == "stop" then
+			if v == "stop" then
 				break
 			end
-			print(v2)
+			print(v)
 		end
 		repeat
 			self._field2 = 0

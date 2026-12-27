@@ -17,8 +17,8 @@ local function changed(up)
 	end
 	return CHANGED.low
 end
-local function passed(up2)
-	if up2 then
+local function passed(up)
+	if up then
 		return PASSED.high
 	end
 	return PASSED.low
@@ -26,19 +26,19 @@ end
 local function touch(t)
 	t.high += 10
 end
-local function show(n2, unit2, flag)
-	local a = days(n2, unit2)
+local function show(n, unit, flag)
+	local a = days(n, unit)
 	local b = mode(flag)
 	print(a, b, changed(flag), passed(flag))
 end
-local a2 = days(2, "week")
-local b2 = MODE.closed
-print(a2, b2, CHANGED.high, PASSED.high)
+local a = days(2, "week")
+local b = MODE.closed
+print(a, b, CHANGED.high, PASSED.high)
 CHANGED.high = 5
 touch(PASSED)
+local a2 = days(3, "year")
+local b2 = MODE.open
+print(a2, b2, CHANGED.low, PASSED.low)
 local a3 = days(3, "year")
-local b3 = MODE.open
-print(a3, b3, CHANGED.low, PASSED.low)
-local a4 = days(3, "year")
-local b4 = MODE.closed
-print(a4, b4, CHANGED.high, PASSED.high)
+local b3 = MODE.closed
+print(a3, b3, CHANGED.high, PASSED.high)

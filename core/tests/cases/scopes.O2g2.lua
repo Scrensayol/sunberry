@@ -26,10 +26,10 @@ local function scan(s)
 end
 print(scan("x(x)x"), scan("(()"), scan("())x"), scan(""))
 local fs = {}
-local i2 = 0
+local i = 0
 repeat
-	i2 += 1
-	local x = i2 * 3
+	i += 1
+	local x = i * 3
 	table.insert(fs, function()
 		return x
 	end)

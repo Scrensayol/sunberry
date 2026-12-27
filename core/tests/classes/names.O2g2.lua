@@ -6,8 +6,8 @@ local class Node
 		count += 1
 		return Node({value = value, next = next})
 	end
-	function chain(self, value2)
-		return Node.new(value2, self)
+	function chain(self, value)
+		return Node.new(value, self)
 	end
 	function walk(self, f)
 		local at = self

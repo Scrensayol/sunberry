@@ -76,11 +76,11 @@ local function segmentFor(node, known)
 	end
 	return escape(node.name)
 end
-local function pathOf(node2, known2)
+local function pathOf(node, known)
 	local parts = {}
-	while node2 do
-		table.insert(parts, 1, segmentFor(node2, known2))
-		node2 = node2.parent
+	while node do
+		table.insert(parts, 1, segmentFor(node, known))
+		node = node.parent
 	end
 	return table.concat(parts, "/")
 end
@@ -100,10 +100,10 @@ local function pick(x)
 		misses += 1
 	end
 end
-local function onInput(kind, x2, blocked)
+local function onInput(kind, x, blocked)
 	if kind == "click" then
 		if not blocked then
-			pick(x2)
+			pick(x)
 		end
 		return
 	end
@@ -111,9 +111,9 @@ local function onInput(kind, x2, blocked)
 		misses += 100
 	end
 end
-local hit2 = 50
+local hit = 50
 table.insert(picks, 50)
-local hit3
+local hit2
 misses += 1
 misses += 100
 print(table.concat(picks, ","), misses)

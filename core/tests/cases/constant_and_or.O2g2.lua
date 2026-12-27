@@ -3,7 +3,7 @@ local function show(...)
 	return ...
 end
 for _, a in {false, nil, 1, "x"} do
-	for _, b in {false, nil, 2} do
+	for _2, b in {false, nil, 2} do
 		if show(b, "b") and show(a, "a") then
 			print("then", a, b)
 		elseif b == 2 then

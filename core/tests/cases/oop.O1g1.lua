@@ -14,12 +14,12 @@ function v1:deposit(amount)
 	self.balance += amount
 	table.insert(self.history, {kind = "deposit", amount = amount})
 end
-function v1:withdraw(amount2)
-	if self.balance < amount2 then
+function v1:withdraw(amount)
+	if self.balance < amount then
 		return false, "insufficient funds"
 	end
-	self.balance -= amount2
-	table.insert(self.history, {kind = "withdraw", amount = amount2})
+	self.balance -= amount
+	table.insert(self.history, {kind = "withdraw", amount = amount})
 	return true
 end
 function v1:statement()

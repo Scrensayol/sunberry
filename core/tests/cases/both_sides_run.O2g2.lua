@@ -12,24 +12,24 @@ local function shown(first)
 	local user = name("user")
 	return display or user
 end
-local function known(first2)
-	local a = name(first2)
+local function known(first)
+	local a = name(first)
 	local b = name("last")
 	return a and b
 end
 local v1 = print
-local display2 = name("display")
+local display = name("display")
+local user = name("user")
+local v2 = display or user
+local display2 = name("none")
 local user2 = name("user")
-local v2 = display2 or user2
-local display3 = name("none")
-local user3 = name("user")
-local v3 = display3 or user3
-local a2 = name("x")
+local v3 = display2 or user2
+local a = name("x")
+local b = name("last")
+local v4 = a and b
+local a2 = name("none")
 local b2 = name("last")
-local v4 = a2 and b2
-local a3 = name("none")
-local b3 = name("last")
-v1(v2, v3, v4, a3 and b3)
+v1(v2, v3, v4, a2 and b2)
 local function height(size, divider, extra)
 	local total = name("base") and 10
 	if size then

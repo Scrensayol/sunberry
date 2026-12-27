@@ -15,11 +15,11 @@ local v6 = function()
 		end
 		return escape(parent.name)
 	end
-	local function pathOf(parent2, p2)
+	local function pathOf(parent, p2)
 		local v3 = {}
-		while parent2 do
-			table.insert(v3, 1, segmentFor(parent2, p2))
-			parent2 = parent2.parent
+		while parent do
+			table.insert(v3, 1, segmentFor(parent, p2))
+			parent = parent.parent
 		end
 		return table.concat(v3, "/")
 	end

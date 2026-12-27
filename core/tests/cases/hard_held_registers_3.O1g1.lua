@@ -36,12 +36,12 @@ local function counters(p8, p9)
 	return v10
 end
 local function find(p13, p14)
-	for i2, v in ipairs(p13) do
+	for i, v in ipairs(p13) do
 		if v == p14 then
-			if not (i2 > 1) then
+			if not (i > 1) then
 				break
 			end
-			return "late", i2
+			return "late", i
 		end
 		print("skip", v)
 	end
@@ -51,9 +51,9 @@ end
 local v16 = function(p15)
 	return p15 * 3
 end
-for i3 = 1, 3 do
-	local v17, v18 = advance(i3 < 3 and v16 or nil, tostring, error)
-	print(v17(i3), pcall(v18, "x" .. i3))
+for i = 1, 3 do
+	local v17, v18 = advance(i < 3 and v16 or nil, tostring, error)
+	print(v17(i), pcall(v18, "x" .. i))
 end
 print(counters(true, 129), counters(false, 130))
 print(find({1, 2, 3, 4}, 4), find({5, 6}, 5), find({}, 1))

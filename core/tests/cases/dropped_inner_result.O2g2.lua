@@ -3,7 +3,7 @@ zero = 0
 local function bump()
 	local v1
 	v1 = 0
-	local function inner(_)
+	local function inner(t)
 		if skip then
 			return
 		end
@@ -12,7 +12,7 @@ local function bump()
 	inner()
 end
 local v2 = print
-local function inner2(_)
+local function inner(t)
 	if skip then
 		return
 	end
@@ -26,7 +26,7 @@ if skip then
 end
 local v3 = print
 local v4 = "loop"
-local function inner3(_)
+local function inner2(t)
 	if skip then
 		return
 	end

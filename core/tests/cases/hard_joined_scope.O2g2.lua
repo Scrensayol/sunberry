@@ -43,9 +43,9 @@ local x2 = "inner"
 print("then", "inner")
 print("after", "outer")
 local function classify(s)
-	local n2 = tonumber(s)
-	if n2 then
-		return "number " .. n2 * 2
+	local n = tonumber(s)
+	if n then
+		return "number " .. n * 2
 	end
 	local first = string.match(s, "^%a+")
 	if first then
@@ -62,9 +62,9 @@ if __rosetta then
 	return
 end
 local function lookup(t2, k)
-	local v2 = t2[k]
-	if v2 then
-		return v2 .. "!"
+	local v = t2[k]
+	if v then
+		return v .. "!"
 	end
 	return "missing"
 end
@@ -73,10 +73,10 @@ print(lookup(map, "a"), lookup(map, "z"))
 local limit = 3
 local count = 0
 while true do
-	local v3 = count < limit and count
-	if not v3 then
+	local v = count < limit and count
+	if not v then
 		break
 	end
-	count = v3 + 1
+	count = v + 1
 end
 print("count", count)

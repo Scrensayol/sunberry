@@ -6,38 +6,38 @@ local function chain(kind, a, b)
 		out *= 2
 		print(out)
 	elseif kind == "text" then
-		local out2 = tostring(a)
-		print("text", out2)
-		out2 ..= "!"
-		print(out2)
+		local out = tostring(a)
+		print("text", out)
+		out ..= "!"
+		print(out)
 	elseif kind == "none" then
 		print("none")
 	else
 		print("else", kind)
 	end
 end
-local function guards(kind2)
-	if kind2 == "a" then
+local function guards(kind)
+	if kind == "a" then
 		print("a")
 		return
 	end
-	if kind2 == "b" then
+	if kind == "b" then
 		print("b")
 		return
 	end
 	print("neither")
 end
 local function pick(n)
-	local out3
+	local out
 	if n > 2 then
-		out3 = "big"
-		return out3
+		out = "big"
+		return out
 	elseif n < 0 then
-		out3 = "negative"
-		return out3
+		out = "negative"
+		return out
 	end
-	out3 = "small"
-	return out3
+	out = "small"
+	return out
 end
 local function clean(text)
 	text = text or "  nothing "
@@ -48,17 +48,17 @@ local function clean(text)
 		return state.count
 	end
 end
-local function half(n2)
-	return n2 / 2
+local function half(n)
+	return n / 2
 end
-local out4 = 3
-print("sum", out4)
-out4 *= 2
-print(out4)
-local out5 = tostring(1)
-print("text", out5)
-out5 ..= "!"
-print(out5)
+local out = 3
+print("sum", out)
+out *= 2
+print(out)
+local out2 = tostring(1)
+print("text", out2)
+out2 ..= "!"
+print(out2)
 print("none")
 print("else", "other")
 print("a")

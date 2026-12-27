@@ -36,7 +36,7 @@ else
 	if not v4 then
 		local v5 = not v3.fromEdge
 		if not v5 then
-			local delivery2 = urls.delivery
+			local delivery = urls.delivery
 			v5 = false
 		end
 		v4 = v5
@@ -46,19 +46,19 @@ v2(urls.plain)
 flags.edge = false
 local v6 = print
 if flags.force then
-	local delivery3 = urls.delivery
+	local delivery = urls.delivery
 else
 	local v7
-	local edge2 = flags.edge
-	if edge2 then
+	local edge = flags.edge
+	if edge then
 		v7 = layers:get("edge")
-		edge2 = v7
+		edge = v7
 	end
-	local v8 = not edge2
+	local v8 = not edge
 	if not v8 then
 		local v9 = not v7.fromEdge
 		if not v9 then
-			local delivery4 = urls.delivery
+			local delivery = urls.delivery
 			v9 = false
 		end
 		v8 = v9
@@ -71,8 +71,8 @@ local function pick()
 			return urls.delivery
 		end
 		if flags.edge then
-			local data2 = layers:get("edge")
-			if data2 and data2.fromEdge then
+			local data = layers:get("edge")
+			if data and data.fromEdge then
 				return urls.delivery
 			end
 		end
@@ -87,12 +87,12 @@ if flags.force then
 	v12 = urls.delivery
 else
 	local v13
-	local edge3 = flags.edge
-	if edge3 then
+	local edge = flags.edge
+	if edge then
 		v13 = layers:get("edge")
-		edge3 = v13
+		edge = v13
 	end
-	local v14 = not edge3
+	local v14 = not edge
 	if not v14 then
 		local v15 = not v13.fromEdge
 		if not v15 then
@@ -113,12 +113,12 @@ if flags.force then
 	v17 = urls.delivery
 else
 	local v18
-	local edge4 = flags.edge
-	if edge4 then
+	local edge = flags.edge
+	if edge then
 		v18 = layers:get("edge")
-		edge4 = v18
+		edge = v18
 	end
-	local v19 = not edge4
+	local v19 = not edge
 	if not v19 then
 		local v20 = not v18.fromEdge
 		if not v20 then
@@ -139,12 +139,12 @@ if flags.force then
 	v22 = urls.delivery
 else
 	local v23
-	local edge5 = flags.edge
-	if edge5 then
+	local edge = flags.edge
+	if edge then
 		v23 = layers:get("edge")
-		edge5 = v23
+		edge = v23
 	end
-	local v24 = not edge5
+	local v24 = not edge
 	if not v24 then
 		local v25 = not v23.fromEdge
 		if not v25 then

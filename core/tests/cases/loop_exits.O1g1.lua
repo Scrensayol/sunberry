@@ -47,9 +47,9 @@ local v8 = {{toShow = true, id = "a"}, {toShow = false, id = "b"}, {toShow = tru
 print(nextShown(v8, 0), nextShown(v8, 1), nextShown(v8, 3))
 local function findKey(p9, p10)
 	local v11
-	for k2, v3 in p9 do
-		if v3 == p10 then
-			v11 = k2
+	for k, v in p9 do
+		if v == p10 then
+			v11 = k
 			break
 		end
 	end
@@ -61,18 +61,18 @@ end
 print(findKey({"x", "y", "z"}, "y"), findKey({"x"}, "q"))
 local function conv(p12)
 	local v13 = {}
-	for _, v5 in p12 do
-		if typeof(v5) ~= "number" then
-			v5 = tonumber(v5) or -1
+	for _, v in p12 do
+		if typeof(v) ~= "number" then
+			v = tonumber(v) or -1
 		end
-		table.insert(v13, v5 * 2)
+		table.insert(v13, v * 2)
 	end
 	return table.concat(v13, ",")
 end
 local function conv2(p14)
 	local v15 = {}
-	for i2 = 1, p14 do
-		local v16 = i2
+	for i = 1, p14 do
+		local v16 = i
 		if v16 % 2 == 0 then
 			v16 *= 100
 		end
@@ -83,15 +83,15 @@ end
 print(conv({1, "2", "x", 4}), conv2(4))
 local function m(p17, p18)
 	local v19 = {}
-	for _, v6 in p17 do
-		if v6.name then
-			local name = v6.name
+	for _, v in p17 do
+		if v.name then
+			local name = v.name
 			if p18 and p18.skip and p18.skip[name .. "*"] then
 				v19[name] = "skip*"
 			elseif p18 and p18.skip and p18.skip[name] then
 				v19[name] = "skip"
 			else
-				local kind = v6.kind
+				local kind = v.kind
 				if kind == 1 then
 					v19[name] = "one"
 				elseif kind == 2 then
@@ -100,13 +100,13 @@ local function m(p17, p18)
 					v19[name] = "three"
 				end
 			end
-		elseif v6.kind == 9 then
+		elseif v.kind == 9 then
 			v19.schema = "s"
 		end
 	end
 	local v20 = {}
-	for k3, v9 in v19 do
-		table.insert(v20, k3 .. "=" .. v9)
+	for k, v in v19 do
+		table.insert(v20, k .. "=" .. v)
 	end
 	table.sort(v20)
 	return table.concat(v20, ",")

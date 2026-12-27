@@ -58,27 +58,27 @@ end
 print(enabled(true, true), enabled(true, false))
 v10 = true
 print(enabled(true, true))
-local function escape(name2)
-	if name2 == "" then
+local function escape(name)
+	if name == "" then
 		return "%00"
 	end
-	return (name2:gsub("%.", "%%2E"))
+	return (name:gsub("%.", "%%2E"))
 end
 local function segmentFor(parent, p13)
 	if parent.parent ~= nil then
-		for _, v2 in p13 do
-			if v2.node == parent then
-				return v2.segment
+		for _, v in p13 do
+			if v.node == parent then
+				return v.segment
 			end
 		end
 	end
 	return escape(parent.name)
 end
-local function pathOf(parent2, p14)
+local function pathOf(parent, p14)
 	local v15 = {}
-	while parent2 do
-		table.insert(v15, 1, segmentFor(parent2, p14))
-		parent2 = parent2.parent
+	while parent do
+		table.insert(v15, 1, segmentFor(parent, p14))
+		parent = parent.parent
 	end
 	return table.concat(v15, "/")
 end

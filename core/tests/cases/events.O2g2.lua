@@ -37,14 +37,14 @@ local elapsed = 0
 RunService.Heartbeat:Connect(function(deltaTime)
 	elapsed += deltaTime
 end)
-for _, child2 in ipairs(workspace:GetChildren()) do
-	print(child2.Name)
+for _, child in ipairs(workspace:GetChildren()) do
+	print(child.Name)
 end
 for _, descendant in workspace:GetDescendants() do
 	if descendant:IsA("Light") then
 		descendant.Enabled = false
 	end
 end
-for _, player2 in pairs(Players:GetPlayers()) do
-	print(player2.DisplayName, elapsed)
+for _, player in pairs(Players:GetPlayers()) do
+	print(player.DisplayName, elapsed)
 end

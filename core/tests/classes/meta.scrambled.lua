@@ -11,7 +11,7 @@ local class Vec
 	function __eq(self, p2)
 		return self.x == p2.x and self.y == p2.y
 	end
-	function __len(_)
+	function __len(self)
 		return 2
 	end
 	function __call(self, p3)

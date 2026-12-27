@@ -17,41 +17,41 @@ local function f(k, a)
 	end
 end
 f(4, 6)
-local function g(k2, a2, b)
+local function g(k, a, b)
 	local out = 0
-	if k2 > 1 then
-		local x2 = a2 * 2
-		out += x2
+	if k > 1 then
+		local x = a * 2
+		out += x
 	else
-		local y2 = b * 3
-		out -= y2
+		local y = b * 3
+		out -= y
 	end
-	if k2 > 2 then
-		local x3 = a2 * 4
-		x3 += out
-		out = x3
+	if k > 2 then
+		local x = a * 4
+		x += out
+		out = x
 	else
-		local y3 = b * 5
-		y3 -= out
-		out = y3
+		local y = b * 5
+		y -= out
+		out = y
 	end
-	if k2 > 3 then
-		local x4 = tostring(a2)
-		out += #x4
+	if k > 3 then
+		local x = tostring(a)
+		out += #x
 	else
-		local y4 = {b}
-		out += #y4
+		local y = {b}
+		out += #y
 	end
 	return out
 end
 local v1 = print
-local out2 = 0 - 9
-out2 = 15 - out2
+local out = 0 - 9
+out = 15 - out
+out += #{3}
+local out2 = 0 + 4
+out2 = 8 + out2
 out2 += #{3}
 local out3 = 0 + 4
 out3 = 8 + out3
-out3 += #{3}
-local out4 = 0 + 4
-out4 = 8 + out4
-out4 += #tostring(2)
-v1(out2, out3, out4)
+out3 += #tostring(2)
+v1(out, out2, out3)

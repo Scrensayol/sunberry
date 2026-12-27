@@ -36,12 +36,12 @@ local function counters(on, start)
 	return total
 end
 local function find(list, wanted)
-	for i2, v in ipairs(list) do
+	for i, v in ipairs(list) do
 		if v == wanted then
-			if not (i2 > 1) then
+			if not (i > 1) then
 				break
 			end
-			return "late", i2
+			return "late", i
 		end
 		print("skip", v)
 	end
@@ -52,8 +52,8 @@ local double = function(x)
 	return x * 2
 end
 for round = 1, 3 do
-	local good2, bad2 = advance(round < 3 and double or nil, tostring, error)
-	print(good2(round), pcall(bad2, "x" .. round))
+	local good, bad = advance(round < 3 and double or nil, tostring, error)
+	print(good(round), pcall(bad, "x" .. round))
 end
 print(counters(true, 132), counters(nil, 133))
 print(find({1, 2, 3, 4}, 4), find({5, 6}, 5), find({}, 1))

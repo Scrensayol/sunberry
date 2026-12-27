@@ -10,21 +10,21 @@ local class Pool
 	private function _make(kind)
 		return {kind = kind}
 	end
-	function get(self, kind2)
+	function get(self, kind)
 		local found = table.remove(self._field1)
 		if found then
-			found.kind = kind2
+			found.kind = kind
 			return found
 		end
 		if #self.items >= 3 then
 			return nil
 		end
-		local item = Pool._make(kind2)
+		local item = Pool._make(kind)
 		self.items[#self.items + 1] = item
 		return item
 	end
-	function put(self, item2)
-		table.insert(self._field1, item2)
+	function put(self, item)
+		table.insert(self._field1, item)
 	end
 end
 local p = Pool()

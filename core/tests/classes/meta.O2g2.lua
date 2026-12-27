@@ -8,10 +8,10 @@ local class Vec
 	function __add(self, other)
 		return Vec(self.x + other.x, self.y + other.y)
 	end
-	function __eq(self, other2)
-		return self.x == other2.x and self.y == other2.y
+	function __eq(self, other)
+		return self.x == other.x and self.y == other.y
 	end
-	function __len(_)
+	function __len(self)
 		return 2
 	end
 	function __call(self, k)
@@ -22,8 +22,8 @@ local class Vec
 		end
 		return nil
 	end
-	function __lt(self, other3)
-		return self.x < other3.x
+	function __lt(self, other)
+		return self.x < other.x
 	end
 	function __unm(self)
 		return Vec(-self.x, -self.y)

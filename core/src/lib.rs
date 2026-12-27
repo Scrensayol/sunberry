@@ -445,7 +445,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         f.types.iter().enumerate().map(name).collect::<Vec<_>>()
     };
     let types = functions.iter().enumerate().map(named).collect::<Vec<_>>();
-    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, script.style, script.renames))
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, &known, script.style, script.renames))
 }
 
 // Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode

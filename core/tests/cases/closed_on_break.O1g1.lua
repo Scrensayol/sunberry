@@ -13,6 +13,6 @@ for _, v in v1 do
 		v3 += 100
 	end
 end
-for k, v4 in v2 do
-	print(k, v4(1), v4(10))
+for k, v in v2 do
+	print(k, v(1), v(10))
 end

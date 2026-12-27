@@ -57,12 +57,12 @@ end
 local v16 = function(p15)
 	return p15 * 2
 end
-for i2 = 1, 3 do
-	local v17 = i2 < 3 and v16 or nil
+for i = 1, 3 do
+	local v17 = i < 3 and v16 or nil
 	local v18 = tostring
 	local v19 = error
 	local v20 = v18
-	local typeof2
+	local typeof
 	local v21
 	if v17 then
 		v20 = function(...)
@@ -70,16 +70,16 @@ for i2 = 1, 3 do
 			return v18(v17(...))
 		end
 	end
-	typeof2 = v19
+	typeof = v19
 	v21 = #v1
 	if v21 > 7 then
-		function typeof2(p22)
+		function typeof(p22)
 			return "handled " .. tostring(p22)
 		end
 	end
 	local v23 = v20
-	local v24 = typeof2
-	print(v23(i2), pcall(v24, "x" .. i2))
+	local v24 = typeof
+	print(v23(i), pcall(v24, "x" .. i))
 end
 local v25 = print
 local v26 = pairs(true, 132)

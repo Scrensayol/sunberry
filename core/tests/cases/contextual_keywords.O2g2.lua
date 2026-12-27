@@ -1,10 +1,10 @@
 local out = {}
 while continue do
-	for _ = 1, 9000000000 do
+	for i = 1, 9000000000 do
 	end
 end
 while continue do
-	for _ = 1, 9000000000 do
+	for i = 1, 9000000000 do
 		break
 	end
 	break
@@ -17,7 +17,7 @@ while continue > 0 do
 end
 continue = true
 while continue do
-	for _ = 1, 9000000000 do
+	for i = 1, 9000000000 do
 		table.insert(out, "in")
 		break
 	end
@@ -28,7 +28,7 @@ local function type(continue2)
 end
 local t = {continue = 1}
 t.continue += 1
-local continue3 = "go!"
-table.insert(out, continue3)
+local continue2 = "go!"
+table.insert(out, continue2)
 table.insert(out, t.continue)
 print(table.concat(out, " "))

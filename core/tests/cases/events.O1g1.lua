@@ -35,14 +35,14 @@ local v2 = 0
 RunService.Heartbeat:Connect(function(deltaTime)
 	v2 += deltaTime
 end)
-for _, child2 in ipairs(workspace:GetChildren()) do
-	print(child2.Name)
+for _, child in ipairs(workspace:GetChildren()) do
+	print(child.Name)
 end
 for _, descendant in workspace:GetDescendants() do
 	if descendant:IsA("Light") then
 		descendant.Enabled = false
 	end
 end
-for _, player2 in pairs(Players:GetPlayers()) do
-	print(player2.DisplayName, v2)
+for _, player in pairs(Players:GetPlayers()) do
+	print(player.DisplayName, v2)
 end

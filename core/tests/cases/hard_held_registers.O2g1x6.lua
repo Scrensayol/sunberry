@@ -58,8 +58,8 @@ end
 local v20 = function(p19)
 	return p19 * 4
 end
-for i2 = 1, 3 do
-	local v21 = i2 < 3 and v20 or nil
+for i = 1, 3 do
+	local v21 = i < 3 and v20 or nil
 	local v22 = tostring
 	local v23 = error
 	local v24 = v22
@@ -78,7 +78,7 @@ for i2 = 1, 3 do
 	end
 	v26 = v24
 	local v28 = v25
-	print(v26(i2), pcall(v28, "x" .. i2))
+	print(v26(i), pcall(v28, "x" .. i))
 end
 local v29 = print
 local v30 = v15(true, 74)

@@ -4,13 +4,13 @@ local function scaled(n, by)
 	end
 	return n * by
 end
-local function clampTo(n2, most)
-	if most < n2 then
-		n2 = most
-	elseif n2 < 0 then
-		n2 = 0
+local function clampTo(n, most)
+	if most < n then
+		n = most
+	elseif n < 0 then
+		n = 0
 	end
-	return n2
+	return n
 end
 local function report(name, value)
 	local text = name .. "=" .. value

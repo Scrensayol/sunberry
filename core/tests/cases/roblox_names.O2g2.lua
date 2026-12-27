@@ -21,10 +21,10 @@ function Class:spawner()
 end
 local Sub = setmetatable({}, {__index = Class})
 Sub.__index = Sub
-function Sub.new(x2)
-	local obj2 = setmetatable(Class.new(x2), Sub)
-	obj2.sub = true
-	return obj2
+function Sub.new(x)
+	local obj = setmetatable(Class.new(x), Sub)
+	obj.sub = true
+	return obj
 end
 local function signal()
 	local handlers = {}
@@ -33,8 +33,8 @@ local function signal()
 			table.insert(handlers, f)
 		end,
 		Fire = function(_, ...)
-			for _, f2 in handlers do
-				f2(...)
+			for _2, f in handlers do
+				f(...)
 			end
 		end
 	}
@@ -57,8 +57,8 @@ end
 for _, item in folder:GetChildren() do
 	table.insert(log, item)
 end
-for index, item2 in ipairs(folder:GetChildren()) do
-	table.insert(log, index .. item2)
+for index, item in ipairs(folder:GetChildren()) do
+	table.insert(log, index .. item)
 end
 local a = Class.new(2)
 local b = Sub.new(5)

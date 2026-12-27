@@ -1,4 +1,4 @@
-local function hasName(names, _)
+local function hasName(names, name)
 	local function inner()
 		if type(names) == "table" then
 			return

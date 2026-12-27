@@ -17,8 +17,8 @@ local function sumUntil(limit)
 	end
 	return total, i
 end
-local function firstPrimeAfter(n2)
-	local candidate = n2
+local function firstPrimeAfter(n)
+	local candidate = n
 	repeat
 		candidate += 1
 		local prime = candidate > 1
@@ -47,6 +47,6 @@ end
 for key, value in pairs(counts) do
 	print(key, value, classify(value))
 end
-for i2 = 10, 1, -3 do
-	print(i2, sumUntil(i2), firstPrimeAfter(i2))
+for i = 10, 1, -3 do
+	print(i, sumUntil(i), firstPrimeAfter(i))
 end

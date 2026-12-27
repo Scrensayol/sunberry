@@ -5,9 +5,9 @@ local function box(name, n)
 			table.insert(order, name .. "+")
 			return (type(a) == "table" and a.n or a) + (type(b) == "table" and b.n or b)
 		end,
-		__le = function(a2, b2)
+		__le = function(a, b)
 			table.insert(order, name .. "<=")
-			return (type(a2) == "table" and a2.n or a2) <= (type(b2) == "table" and b2.n or b2)
+			return (type(a) == "table" and a.n or a) <= (type(b) == "table" and b.n or b)
 		end
 	})
 end

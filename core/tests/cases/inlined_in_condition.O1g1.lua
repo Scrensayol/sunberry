@@ -60,10 +60,10 @@ v19 = 3
 local v20 = tonumber("4")
 if (if v20 % 2 == 0 then 1 else v17) * f3(v20, v20) < f2(v18, v17) - v20 then
 	local v21 = f2(v1, 5)
-	for i2 = 1, 1, -1 do
+	for i = 1, 1, -1 do
 		local v22 = (if v17 % 2 == 0 then -1 * f0(v19, v18) else v18) % 997
 		local v23 = f2(if v17 < v20 and v17 ~= v19 then -3 else v19, v20)
-		v17 = (v18 + i2) % 97
+		v17 = (v18 + i) % 97
 	end
 else
 	local v24 = if v17 % 2 == 0 then 1 else 2 - (if v20 < v20 then v17 else v20)

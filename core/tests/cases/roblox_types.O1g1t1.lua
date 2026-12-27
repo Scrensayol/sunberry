@@ -10,8 +10,8 @@ local function onPlayer(player: Player)
 	end)
 end
 Players.PlayerAdded:Connect(onPlayer)
-UserInputService.InputBegan:Connect(function(input2: InputObject, gameProcessed: boolean)
-	print(describe(input2), gameProcessed)
+UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+	print(describe(input), gameProcessed)
 end)
 CollectionService:GetInstanceAddedSignal("Lamp"):Connect(function(p2: Instance)
 	p2.Enabled = true
@@ -29,8 +29,8 @@ end
 local function find(p5)
 	return p5.Head, p5.Character, p5.Humanoid
 end
-local function either(player2)
-	print(player2.Name)
+local function either(player)
+	print(player.Name)
 end
 Players.PlayerRemoving:Connect(either)
 UserInputService.InputEnded:Connect(either)

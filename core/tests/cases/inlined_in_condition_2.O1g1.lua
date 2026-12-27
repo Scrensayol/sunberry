@@ -72,7 +72,7 @@ local function f4(p29, p30)
 		v2.n = (v2.n + p29) % 11
 		p29 = (p30 + k) % 97
 	end
-	for k2, _ in v2.list do
+	for k, _ in v2.list do
 		for i = 3, 1, -1 do
 			if math.max(-1, if p30 == p29 then 3 else p29) ~= f0(p30, p29) then
 				if (if p30 < 1 then (if p29 < p30 then p29 else p30) else f2(4, p30)) == f1(p29, f2(p30, p29)) then
@@ -86,7 +86,7 @@ local function f4(p29, p30)
 		local v31, v32 = two(if (if p30 == p30 then 6 else p29) < p30 + p30 then p30 or p29 else f1(p30 + p29, f3(-1, p30)))
 		p29 = v31
 		p30 = v32
-		p30 = (p30 + k2) % 97
+		p30 = (p30 + k) % 97
 	end
 	return if p29 == p30 and p29 == -3 then 14 else (if p30 < p30 then p29 else p30) or 14
 end
@@ -112,11 +112,11 @@ print(f3(f3(v44, v36), v43), f5(v36, f1(v43, v44)))
 local v45 = f5(f3(5, f4(5, 0)), 4 + (v35 + v43)) % 997
 v1 += v35 % 5
 print(if v44 < 7 then v43 else v2:m(v43), v43)
-for k3, _ in v2.list do
+for k, _ in v2.list do
 	local v46, v47 = two(v35)
 	v43 = v46
 	v43 = v47
-	v44 = (v45 + k3) % 97
+	v44 = (v45 + k) % 97
 end
 local v48, v49 = two((if v35 > -2 then f1(8, v35) else f2(7, v43)) + f4(v45, v44))
 local v50 = v48

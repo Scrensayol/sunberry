@@ -10,22 +10,22 @@ end)
 print(ok)
 local ok2 = pcall(function()
 	local v = show("first")
-	local t2 = {a = 1, [k] = 2, b = show("second"), c = v}
-	print("made", t2)
+	local t = {a = 1, [k] = 2, b = show("second"), c = v}
+	print("made", t)
 end)
 print(ok2)
 local ok3 = pcall(function()
-	local t3 = {a = 1, [nil] = 2}
+	local t = {a = 1, [nil] = 2}
 	show("third")
-	t3.b = 2
-	print(t3)
+	t.b = 2
+	print(t)
 end)
 print(ok3)
 local ok4 = pcall(function()
 	local a
-	local t4 = {[1] = true, [(0 / 0)] = 5}
+	local t = {[1] = true, [(0 / 0)] = 5}
 	print("after", nil)
-	t4[1] = 2
-	print(t4)
+	t[1] = 2
+	print(t)
 end)
 print(ok4)

@@ -14,9 +14,9 @@ end
 local seen = {}
 for _ = 1, 3 do
 	local v1 = {from = at}
-	local from2 = at
+	local from = at
 	advance()
-	v1.to = from2
+	v1.to = from
 	table.insert(seen, v1)
 end
 print(#seen, seen[3].from, seen[3].to, at)

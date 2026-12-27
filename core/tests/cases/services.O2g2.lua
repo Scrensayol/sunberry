@@ -13,7 +13,7 @@ marker.CanCollide = false
 marker.Size = Vector3.new(1, 1, 1)
 marker.Parent = workspace
 local started = tick()
-RunService.Heartbeat:Connect(function(_)
+RunService.Heartbeat:Connect(function(dt)
 	if humanoid and humanoid.Health > 0 then
 		marker.Position = character:GetPivot().Position + Vector3.new(0, config.MarkerHeight, 0)
 	end

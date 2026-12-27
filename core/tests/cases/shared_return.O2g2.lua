@@ -11,19 +11,19 @@ local function kinds(kind, list)
 	end
 	return list
 end
-local function early(kind2, list2)
-	if kind2 == "a" then
-		table.insert(list2, 1)
-		return list2
+local function early(kind, list)
+	if kind == "a" then
+		table.insert(list, 1)
+		return list
 	end
 	print("rest")
-	table.insert(list2, 2)
-	return list2
+	table.insert(list, 2)
+	return list
 end
-for _, kind3 in {"a", "b", "c", "d"} do
+for _, kind in {"a", "b", "c", "d"} do
 	local v1 = print
-	local v2 = #kinds(kind3, {0})
-	local list3 = {0}
-	early(kind3, list3)
-	v1(v2, #list3)
+	local v2 = #kinds(kind, {0})
+	local list = {0}
+	early(kind, list)
+	v1(v2, #list)
 end

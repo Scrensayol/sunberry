@@ -14,11 +14,11 @@ local function segmentFor(node, known)
 	end
 	return escape(node.name)
 end
-local function pathOf(node2, known2)
+local function pathOf(node, known)
 	local parts = {}
-	while node2 do
-		table.insert(parts, 1, segmentFor(node2, known2))
-		node2 = node2.parent
+	while node do
+		table.insert(parts, 1, segmentFor(node, known))
+		node = node.parent
 	end
 	return table.concat(parts, "/")
 end

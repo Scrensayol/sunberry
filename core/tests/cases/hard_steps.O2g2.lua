@@ -8,9 +8,9 @@ local function counter(start)
 		return n
 	end
 end
-local add2, get = counter(2)
+local add, get = counter(2)
 for i = 1, 3 do
-	add2(i)
+	add(i)
 end
 local seen = {}
 for word in string.gmatch("one two three", "%a+") do

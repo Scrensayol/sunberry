@@ -26,8 +26,8 @@ for i, v in ipairs(v6) do
 end
 local v7 = {a = 1}
 local v8 = {}
-for k, v2 in pairs(v7) do
-	table.insert(v8, k .. "=" .. v2)
+for k, v in pairs(v7) do
+	table.insert(v8, k .. "=" .. v)
 end
 print(table.concat(v8))
 local v9 = v6[3] and v6[3].kind or "none"

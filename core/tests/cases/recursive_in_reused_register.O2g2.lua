@@ -19,14 +19,14 @@ local function depth(t)
 end
 local v1 = print
 local v2 = out[2]
-local t2 = {1, {2, {3}}}
+local t = {1, {2, {3}}}
 local v3
-if type(t2) == "table" then
-	local most2 = 0
-	for _, v4 in t2 do
-		most2 = math.max(most2, depth(v4))
+if type(t) == "table" then
+	local most = 0
+	for _, v in t do
+		most = math.max(most, depth(v))
 	end
-	v3 = most2 + 1
+	v3 = most + 1
 else
 	v3 = 0
 end

@@ -3,7 +3,7 @@ local t = {}
 local n
 n = 2
 local a = "a"
-local function g(_, _)
+local function g(p, q)
 end
 local function f(c)
 	local v1 = t
@@ -24,7 +24,7 @@ local v4 = print
 local v5
 if rawequal(nil, nil) then
 	local q = math.max(n, r.h)
-	local p2
+	local p
 	local q2 = r.y ^ 0.25
 	local v6 = nil ~= 2
 	v5 = tostring
@@ -38,9 +38,9 @@ v4(t[4])
 local v7 = print
 local v8
 if rawequal(1, nil) then
-	local q3 = math.max(n, r.h)
-	local p3
-	local q4 = r.y ^ 0.25
+	local q = math.max(n, r.h)
+	local p
+	local q2 = r.y ^ 0.25
 	local v9 = nil ~= 2
 	v8 = tostring
 	v8 = v8(v9)

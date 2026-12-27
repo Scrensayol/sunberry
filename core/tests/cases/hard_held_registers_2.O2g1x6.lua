@@ -54,11 +54,11 @@ local function b(p15, p16)
 	print("not late")
 	return nil
 end
-local function v15(p17)
+local function v12(p17)
 	return p17 * 2
 end
-for i2 = 1, 3 do
-	local v18 = i2 < 3 and v15 or nil
+for i = 1, 3 do
+	local v18 = i < 3 and v12 or nil
 	local v19 = tostring
 	local v20 = error
 	local v21 = v19
@@ -77,7 +77,7 @@ for i2 = 1, 3 do
 	end
 	local v24 = v21
 	local v25 = v22
-	print(v24(i2), pcall(v25, "x" .. i2))
+	print(v24(i), pcall(v25, "x" .. i))
 end
 local v26 = print
 local v27 = v14(true, 20)

@@ -10,8 +10,8 @@ local function onPlayer(player: Player)
 	end)
 end
 Players.PlayerAdded:Connect(onPlayer)
-UserInputService.InputBegan:Connect(function(input2: InputObject, processed: boolean)
-	print(input2.UserInputType, processed)
+UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
+	print(input.UserInputType, processed)
 end)
 CollectionService:GetInstanceAddedSignal("Lamp"):Connect(function(lamp: Instance)
 	lamp.Enabled = true
@@ -29,8 +29,8 @@ end
 local function find(rig)
 	return rig.Head, rig.Character, rig.Humanoid
 end
-local function either(thing2)
-	print(thing2.Name)
+local function either(thing)
+	print(thing.Name)
 end
 Players.PlayerRemoving:Connect(either)
 UserInputService.InputEnded:Connect(either)

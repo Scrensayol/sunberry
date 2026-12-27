@@ -41,21 +41,21 @@ local v19 = 31
 local v20 = tonumber(v18)
 local v21
 v21 = v19 % 997
-local sign2 = v19 * 3
+local sign = v19 * 3
 local v22
-local abs2 = f2(v21, 7)
-if type(abs2) == "number" then
-	local v23 = abs2
-	abs2 = math.abs
-	abs2 = abs2(v23)
+local abs = f2(v21, 7)
+if type(abs) == "number" then
+	local v23 = abs
+	abs = math.abs
+	abs = abs(v23)
 else
-	sign2 = math.sign
-	sign2 = sign2(abs2)
-	v20 = v22 + sign2
+	sign = math.sign
+	sign = sign(abs)
+	v20 = v22 + sign
 	local v24 = v20 % 997
 	v20 = warn
-	sign2 = f01
-	abs2 = f1
-	abs2 = abs2(2)
+	sign = f01
+	abs = f1
+	abs = abs(2)
 end
-v20(f2(sign2, abs2), 10)
+v20(f2(sign, abs), 10)
