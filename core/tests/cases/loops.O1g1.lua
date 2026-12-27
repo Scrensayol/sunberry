@@ -105,7 +105,7 @@ for _, v in v17 do
 	table.insert(v19, v())
 end
 print(table.concat(v19, ","))
-local function f2(p20, p21)
+local function f(p20, p21)
 	local v22 = 0
 	for _, v in p20 do
 		v22 += 1
@@ -120,7 +120,7 @@ local function f2(p20, p21)
 	end
 	return 0
 end
-local function g2(p23)
+local function g(p23)
 	for _, v in p23 do
 		if v == 1 then
 			print("one")
@@ -133,6 +133,6 @@ local function g2(p23)
 	end
 	print("end")
 end
-print(f2({1, 2, 30, 40}, true), f2({1, 50}, false), f2({1}, true))
-g2({5, 2, 1})
-g2({5, 6})
+print(f({1, 2, 30, 40}, true), f({1, 50}, false), f({1}, true))
+g({5, 2, 1})
+g({5, 6})

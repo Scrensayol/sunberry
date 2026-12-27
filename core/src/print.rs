@@ -400,8 +400,9 @@ struct Printer<'a> {
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
     reserved: HashSet<Vec<u8>>,
-    // the names in sight, and in the order they came: with the name each is a numbered copy of
-    taken: HashSet<String>,
+    // the names in sight, with how many variables have each, and in the order they came: with the
+    // name each is a numbered copy of
+    taken: HashMap<String, usize>,
     visible: Vec<(String, Option<(String, usize)>)>,
     // for each name, the number its next numbered copy starts looking from: the smallest that may be
     // free (without this, n locals wanting one name take n² tries)
@@ -423,6 +424,10 @@ struct Printer<'a> {
     // what to call a local instead of the name it gets here (see `Naming`), and every name given
     renames: HashMap<String, String>,
     given: Vec<String>,
+    // the functions about to be declared, by function and local, that can hide the variable of their
+    // name (see `can_hide`), and how many times that was asked
+    hides: HashSet<(usize, u32)>,
+    asked: usize,
 }
 
 // Globals whose fields Roblox's compiler never imports (its mutable globals), and Enum, whose
@@ -496,11 +501,33 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
         })
         .collect();
     let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
-    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashSet::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashMap::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), hides: HashSet::new(), asked: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
     (out, printer.given, printer.reserved)
+}
+
+// whether any of the variables is used in there, or by a function made there
+fn mentions(body: &[Stmt], variables: &dyn Fn(Capture) -> bool) -> bool {
+    body.iter().any(|stmt| {
+        let mut found = false;
+        crate::lift::stmt_exprs(stmt, &mut |e| found = found || mentions_in(e, variables));
+        found || stmt.bodies().iter().any(|b| mentions(b, variables))
+    })
+}
+
+fn mentions_in(e: &Expr, variables: &dyn Fn(Capture) -> bool) -> bool {
+    let mut found = false;
+    visit_expr(e, &mut |e| {
+        found |= match e {
+            Expr::Local(l) => variables(Capture::Local(*l)),
+            Expr::Upvalue(u) => variables(Capture::Upvalue(*u)),
+            Expr::Closure(c) => c.captures.iter().any(|&c| variables(c)),
+            _ => false,
+        };
+    });
+    found
 }
 
 fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
@@ -720,9 +747,10 @@ impl Printer<'_> {
             }
         }
         let wanted = wanted.filter(|n| n != b"self");
-        let free = |p: &Self, n: &str| !p.taken.contains(n) && !p.reserved.contains(n.as_bytes()) && n != "self";
+        let free = |p: &Self, n: &str| !p.taken.contains_key(n) && !p.reserved.contains(n.as_bytes()) && n != "self";
         let mut copy = None;
         let name = match wanted.map(|n| String::from_utf8(n).unwrap()) {
+            Some(base) if self.hides.remove(&(proto, local)) => base,
             // a name of its own, numbered from 2 when it's taken
             Some(base) => {
                 let from = self.next_number.get(&base).copied().unwrap_or(1);
@@ -739,7 +767,7 @@ impl Printer<'_> {
                 }
             },
         };
-        self.taken.insert(name.clone());
+        *self.taken.entry(name.clone()).or_default() += 1;
         self.visible.push((name.clone(), copy));
         self.given.push(name.clone());
         let name = self.renames.get(&name).cloned().unwrap_or(name);
@@ -751,6 +779,11 @@ impl Printer<'_> {
     // names
     fn out_of_sight(&mut self, count: usize) {
         for (name, copy) in self.visible.split_off(count) {
+            // (it hid another of its name)
+            if self.taken[&name] > 1 {
+                *self.taken.get_mut(&name).unwrap() -= 1;
+                continue;
+            }
             self.taken.remove(&name);
             if let Some((base, i)) = copy {
                 self.next_number.entry(base).and_modify(|n| *n = i.min(*n));
@@ -766,7 +799,7 @@ impl Printer<'_> {
         let proto = self.scopes.last().unwrap().proto;
         // (one the bytecode has a name for was called that, used or not)
         let known = self.known[proto].get(local as usize) == Some(&true);
-        if self.style.underscore_unused && !known && !self.used[proto].contains(&local) && !self.taken.contains("_") && !self.reserved.contains(&b"_"[..]) {
+        if self.style.underscore_unused && !known && !self.used[proto].contains(&local) && !self.taken.contains_key("_") && !self.reserved.contains(&b"_"[..]) {
             self.scopes.last_mut().unwrap().locals[local as usize] = Some("_".into());
             return "_".into();
         }
@@ -906,7 +939,7 @@ impl Printer<'_> {
             }
             Stmt::Repeat { body, cond } => {
                 let mut out = "repeat\n".to_string();
-                self.block(body, indent + 1, &mut out);
+                self.block_until(body, Some(cond), indent + 1, &mut out);
                 // the condition sees the body's locals, so it is printed after them
                 let cond = if is_chain(cond) { self.chain(cond, "until ".len(), indent) } else { self.expr(cond, indent) };
                 out.push_str(&"\t".repeat(indent));
@@ -1000,12 +1033,45 @@ impl Printer<'_> {
     }
 
     // a nested block: unlike a function body, a trailing bare `return` is kept
+    // Notes whether the function `body` starts with can hide the variable that has its name now: when
+    // nothing after its name uses that one, up to where the block ends (`until` is a `repeat`'s
+    // condition). Its name isn't just for reading, as `debug.info` and error messages have it.
+    fn can_hide(&mut self, body: &[Stmt], until: Option<&Expr>) {
+        let (local, function) = match &body[0] {
+            Stmt::LocalFunction { local, closure } => (*local, closure.proto),
+            Stmt::Local { locals, values } if let ([l], [Expr::Closure(c)]) = (&locals[..], &values[..]) => (*l, c.proto),
+            _ => return,
+        };
+        let scope = self.scopes.last().unwrap();
+        let name = self.functions[scope.proto].names.get(local as usize).and_then(Option::as_deref);
+        let Some(name) = name.filter(|&n| self.about[function].name.as_deref().is_some_and(|a| a.as_bytes() == n)) else { return };
+        let Ok(name) = std::str::from_utf8(name) else { return };
+        // (each looks through the rest of the block)
+        if !self.taken.contains_key(name) || self.reserved.contains(name.as_bytes()) || name == "self" || self.asked >= 500 {
+            return;
+        }
+        self.asked += 1;
+        let printed = self.renames.get(name).map_or(name, String::as_str);
+        let same = |c: Capture| match c {
+            Capture::Local(l) => scope.locals[l as usize].as_deref() == Some(printed),
+            Capture::Upvalue(u) => scope.upvalues.get(u as usize).is_some_and(|n| n == printed),
+        };
+        if !mentions(body, &same) && !until.is_some_and(|e| mentions_in(e, &same)) {
+            self.hides.insert((scope.proto, local));
+        }
+    }
+
     fn block(&mut self, body: &[Stmt], indent: usize, out: &mut String) {
+        self.block_until(body, None, indent, out);
+    }
+
+    fn block_until(&mut self, body: &[Stmt], until: Option<&Expr>, indent: usize, out: &mut String) {
         let pad = "\t".repeat(indent);
         let mut previous_end = None;
         let mut previous_function = false;
-        for stmt in body {
+        for (i, stmt) in body.iter().enumerate() {
             let visible = self.visible.len();
+            self.can_hide(&body[i..], until);
             let text = self.stmt(stmt, indent);
             // (what a statement with a body declares ends with it)
             if !stmt.bodies().is_empty() {

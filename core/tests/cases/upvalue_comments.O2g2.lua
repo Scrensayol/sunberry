@@ -28,10 +28,10 @@ end
 print(full())
 limit = 5
 local mode = 0
-local function full2()
+local function full()
 	mode = 1
 end
-print(full2)
+print(full)
 return {
 	setup = setup,
 	reset = function()

@@ -26,7 +26,7 @@ if skip then
 end
 local v3 = print
 local v4 = "loop"
-local function inner2(t)
+local function inner(t)
 	if skip then
 		return
 	end

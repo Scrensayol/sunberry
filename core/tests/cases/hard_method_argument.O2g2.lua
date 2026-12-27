@@ -1,7 +1,7 @@
 local g = 0
 local two = {}
 local T = {n = 3, list = {4, 1, 7}}
-local function two2(a)
+local function two(a)
 	return a, a + 1
 end
 function T:m(x)

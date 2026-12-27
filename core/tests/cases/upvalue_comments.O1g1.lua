@@ -28,10 +28,10 @@ end
 print(full())
 v6 = 5
 local v7 = 0
-local function full2()
+local function full()
 	v7 = 1
 end
-print(full2)
+print(full)
 return {
 	setup = setup,
 	reset = function()

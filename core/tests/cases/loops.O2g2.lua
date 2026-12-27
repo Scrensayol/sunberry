@@ -109,7 +109,7 @@ for _, f2 in fs do
 	table.insert(r, f2())
 end
 print(table.concat(r, ","))
-local function f2(list, flag)
+local function f(list, flag)
 	local n = 0
 	for _, v in list do
 		n += 1
@@ -124,7 +124,7 @@ local function f2(list, flag)
 	end
 	return 0
 end
-local function g2(list)
+local function g(list)
 	for _, v in list do
 		if v == 1 then
 			print("one")
@@ -154,7 +154,7 @@ end
 if not v6 then
 	v7 = 0
 end
-local v8 = f2({1, 50})
+local v8 = f({1, 50})
 local list2 = {1}
 local n2 = 0
 local v9 = false
@@ -172,5 +172,5 @@ if not v9 then
 	v10 = 0
 end
 v5(v7, v8, v10)
-g2({5, 2, 1})
-g2({5, 6})
+g({5, 2, 1})
+g({5, 6})
