@@ -3990,7 +3990,8 @@ impl Lifter<'_> {
 
     // `while` and `repeat` are both one range closed by a JUMPBACK. Lifted as `while true`,
     // a leading `if c then break end` makes it `while not c`, and a trailing one (with no
-    // `continue`, which would skip it) `repeat ... until c`.
+    // `continue`, which would skip it) `repeat ... until c`; trailing continue tests before it
+    // are the earlier parts of that condition.
     fn jumpback_loop(&mut self, head: usize, back: usize, end: usize, exits: &[usize]) -> Result<usize, Error> {
         let start = self.snapshot();
         match self.jumpback_loop_with(head, back, end, exits, None) {
@@ -4047,6 +4048,8 @@ impl Lifter<'_> {
         } else if !continued && breaks_if(body.last()) {
             let Some(Stmt::If { cond, .. }) = body.pop() else { unreachable!() };
             Stmt::Repeat { body, cond }
+        } else if let Some(cond) = trailing_until(&mut body) {
+            Stmt::Repeat { body, cond }
         } else {
             Stmt::While { cond: Expr::Bool(true), body }
         };
@@ -4060,6 +4063,39 @@ pub(crate) fn negate(e: Expr) -> Expr {
         Expr::Unary(UnOp::Not, inner) => *inner,
         e => Expr::Unary(UnOp::Not, Box::new(e)),
     }
+}
+
+// `while true do ... if c then continue end if d then break end end` asks c and d at the end of
+// every round, as `repeat ... until not c and d` does. Another `continue` would skip them there
+fn trailing_until(body: &mut Vec<Stmt>) -> Option<Expr> {
+    fn only(s: &Stmt, wanted: &Stmt) -> bool {
+        matches!(s, Stmt::If { then_body, else_body, .. } if else_body.is_empty() && matches!((&then_body[..], wanted), ([Stmt::Break], Stmt::Break) | ([Stmt::Continue], Stmt::Continue)))
+    }
+    fn has_continue(body: &[Stmt]) -> bool {
+        body.iter().any(|s| match s {
+            Stmt::Continue => true,
+            Stmt::If { then_body, else_body, .. } => has_continue(then_body) || has_continue(else_body),
+            Stmt::Do(body) => has_continue(body),
+            _ => false,
+        })
+    }
+    let (last, rest) = body.split_last()?;
+    let tests = rest.iter().rev().take_while(|s| only(s, &Stmt::Continue)).count();
+    let at = rest.len() - tests;
+    if !only(last, &Stmt::Break) || tests == 0 || has_continue(&body[..at]) {
+        return None;
+    }
+    let mut conds = body.split_off(at).into_iter().map(|s| match s {
+        Stmt::If { cond, .. } => cond,
+        _ => unreachable!(),
+    });
+    let first = conds.next()?;
+    let mut until = tidy_condition(negate(first));
+    for (k, cond) in conds.enumerate() {
+        let cond = if k + 1 == tests { cond } else { tidy_condition(negate(cond)) };
+        until = Expr::Binary(BinOp::And, Box::new(until), Box::new(cond));
+    }
+    Some(tidy_condition(until))
 }
 
 fn count_nots(e: &Expr) -> usize {

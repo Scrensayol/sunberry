@@ -1171,8 +1171,10 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
         }
     }
     let mut loops: Vec<Vec<bool>> = Vec::new();
-    // (each loop's closing block and what follows it)
+    // (each loop's closing block and what follows it; and the closing blocks of loops that test
+    // before the body, as `while` does and `repeat` doesn't)
     let mut closers: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut top_test = vec![false; nb];
     for b in 0..nb {
         for h in edges(b) {
             if !dominates(h, b) {
@@ -1201,6 +1203,9 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
                     [s] if test != b && inside[s] && matches!(last(test).op, Op::JUMP | Op::JUMPX) => test = s,
                     _ => break,
                 }
+            }
+            if for_loop || edges(test).iter().any(|&s| !inside[s]) {
+                top_test[b] = true;
             }
             let mut follow = if for_loop { Vec::new() } else { exits_of(&inside, test) };
             follow.extend(exits_of(&inside, b));
@@ -1268,17 +1273,20 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
             return dead.into_iter().chain(glued[b]).collect::<Vec<_>>();
         }
         // (rank: a loop's exit first, so it's placed after the loop; then the block that closes
-        // the loop, so it's placed after the rest of it; then later lines first; the glued one
-        // last, so it ends up right after)
+        // the loop, so it's placed after the rest of it, or for a repeat after the other blocks,
+        // so it's placed after its condition and before the exit; then later lines first; the
+        // glued one last, so it ends up right after)
         let rank = |s: usize, kind: u8| -> (u8, std::cmp::Reverse<u32>, u8) {
             if glued[b] == Some(s) {
-                (3, std::cmp::Reverse(0), 0)
+                (4, std::cmp::Reverse(0), 0)
             } else if leaves(b, s) {
                 (0, std::cmp::Reverse(line(s)), kind)
-            } else if latch[s] {
+            } else if latch[s] && top_test[s] {
                 (1, std::cmp::Reverse(line(s)), kind)
-            } else {
+            } else if !latch[s] {
                 (2, std::cmp::Reverse(line(s)), kind)
+            } else {
+                (3, std::cmp::Reverse(line(s)), kind)
             }
         };
         let mut v = Vec::new();
