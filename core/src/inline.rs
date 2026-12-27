@@ -10,11 +10,13 @@
 // the same variables, and `f` the never-reassigned local holding the callee. Then the call
 // computes exactly what the region did, whatever the line numbers suggested.
 
+use std::sync::OnceLock;
+
 use crate::map::{HashMap, HashSet};
 
 use crate::{
     ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
-    bytecode::{Chunk, Op},
+    bytecode::{Chunk, Constant, Op},
 };
 
 // diagnostics: runs tried at their start, and calls made back
@@ -62,6 +64,38 @@ pub struct Found {
     pub callee: usize,
 }
 
+// How much a function does of what a copy of it can't do more of: calls, methods called, tables,
+// fields written, lists, strings joined, loops, globals written, varargs
+pub const KINDS: usize = 9;
+
+pub fn kind(op: Op) -> Option<usize> {
+    use Op::*;
+    Some(match op {
+        CALL | CALLFB => 0,
+        NAMECALL | NAMECALLUDATA => 1,
+        NEWTABLE | DUPTABLE => 2,
+        SETTABLE | SETTABLEKS | SETTABLEN | SETUDATAKS => 3,
+        SETLIST => 4,
+        CONCAT => 5,
+        FORNPREP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => 6,
+        SETGLOBAL => 7,
+        GETVARARGS => 8,
+        _ => return None,
+    })
+}
+
+// A function's body as its copies are compared to it
+struct Ready {
+    // which of its parameters it assigns
+    mutated: Vec<bool>,
+    // a closure called right away is in a local first, and an early `return` puts the rest in
+    // the `else` (see `normalize`)
+    body: Vec<Stmt>,
+    // the same where the copy returns too: with the `return` it ends in, and that one moved into
+    // the branches before it
+    returns: OnceLock<(Vec<Stmt>, Vec<Stmt>)>,
+}
+
 // instructions whose lines belong to other functions' bodies, in runs without control flow
 pub struct Run {
     pub start: usize,
@@ -70,6 +104,11 @@ pub struct Run {
 
 pub struct Ctx {
     pub raw: Vec<Raw>,
+    // each body as `unify` compares it, first bodies and alternate ones, once one is
+    ready: Vec<OnceLock<Ready>>,
+    alt_ready: Vec<Vec<OnceLock<Ready>>>,
+    // SUNBERRY_TRACE_INLINE: say what's tried
+    pub trace: bool,
     // where each function is created, when that is exactly one place: an inlined copy of a
     // function creates the same nested functions again, with other captures
     pub site: Vec<Option<usize>>,
@@ -88,6 +127,8 @@ pub struct Ctx {
     // for each function, the functions it calls by the local they're kept in (which an
     // inlined copy of it may have had inlined into it too)
     pub calls: Vec<Vec<usize>>,
+    // how many of each kind its code has, and whether it never jumps
+    pub kinds: Vec<([usize; KINDS], bool)>,
     // whether it calls one of its parameters (a function passed in can be inlined with it)
     pub calls_param: Vec<bool>,
     // functions the first body calls through upvalues it got when it lifted again
@@ -118,6 +159,19 @@ impl Ctx {
             Some(i) => &self.alts[callee][i].raw,
             None => &self.raw[callee],
         }
+    }
+
+    fn ready(&self, callee: usize, alt: Option<usize>) -> &Ready {
+        let ready = match alt {
+            Some(i) => &self.alt_ready[callee][i],
+            None => &self.ready[callee],
+        };
+        ready.get_or_init(|| {
+            let raw = self.raw_of(callee, alt);
+            let mutated = raw.params.iter().map(|&p| assigned(&self.raw, &raw.body, &Expr::Local(p))).collect();
+            let body = if self.makes_of(callee, alt).is_empty() { normalize(&raw.body) } else { normalize(&named(&raw.body, None).0) };
+            Ready { mutated, body, returns: OnceLock::new() }
+        })
     }
 
     pub fn makes_of(&self, callee: usize, alt: Option<usize>) -> &[usize] {
@@ -375,7 +429,28 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     };
     let makes = raw.iter().map(|r| made(&r.body)).collect();
     let alt_makes = alts.iter().map(|a| a.iter().map(|a| made(&a.raw.body)).collect()).collect();
-    Ctx { raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
+    let kinds = chunk.protos.iter().map(|p| {
+        let insns = p.insns();
+        let mut count = [0; KINDS];
+        insns.iter().filter_map(|i| kind(i.op)).for_each(|k| count[k] += 1);
+        // (Luau can put a table's constant fields in with it, and which ones are constant is up to
+        // what a copy is given)
+        for i in insns.iter().filter(|i| i.op == Op::DUPTABLE) {
+            if let Some(Constant::Table(fields)) = p.constants.get(i.d() as usize) {
+                count[3] += fields.len();
+            }
+        }
+        // (and it can write out the rounds of a loop when a copy says how many there are)
+        if count[6] > 0 {
+            count = count.map(|c| if c > 0 { usize::MAX } else { 0 });
+        }
+        (count, insns.iter().all(|i| i.target().is_none() || matches!(i.op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL)))
+    });
+    let kinds = kinds.collect();
+    let ready = raw.iter().map(|_| OnceLock::new()).collect();
+    let alt_ready = alts.iter().map(|a| a.iter().map(|_| OnceLock::new()).collect()).collect();
+    let trace = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
+    Ctx { trace, ready, alt_ready, kinds, raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
 }
 
 // Locals holding a table made with constant fields that is only ever read by field: never
@@ -719,7 +794,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
     if raw.is_vararg || !raw.ok {
         return None;
     }
-    let mutated = raw.params.iter().map(|&p| assigned(&ctx.raw, &raw.body, &Expr::Local(p))).collect::<Vec<_>>();
+    let Ready { mutated, body, returns } = ctx.ready(callee, alt);
     let upvalue = |u: u8, s: &Expr| -> bool {
         match &upvalues {
             Upvalues::Here { caps, extra } => match caps.get(u as usize) {
@@ -774,7 +849,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         };
         ctx.fields.get(&var)?.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     };
-    let why = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
+    let why = ctx.trace;
     let matcher = || Matcher {
         ctx,
         params: raw.params.clone(),
@@ -790,23 +865,26 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         flags: raw.flags.clone(),
     };
     // (a closure called right away is in a local of its own on one side and not on the other)
-    let named = (!ctx.makes_of(callee, alt).is_empty()).then(|| (named(&raw.body, None).0, named(&sub.stmts, Some(&sub.values[..]))));
-    let (raw_body, stmts, values) = match &named {
-        Some((body, (stmts, values))) => (body, stmts, values),
-        None => (&raw.body, &sub.stmts, &sub.values),
+    let named = (!ctx.makes_of(callee, alt).is_empty()).then(|| named(&sub.stmts, Some(&sub.values[..])));
+    let (stmts, values) = match &named {
+        Some((stmts, values)) => (stmts, values),
+        None => (&sub.stmts, &sub.values),
     };
-    let body = normalize(raw_body);
     let n = sub.targets.len();
     let mut m = matcher();
     // both as function bodies, laid out alike: falling off the end returns nothing
     if sub.returns {
-        let mut body = raw_body.clone();
-        if !ends_in_return(&body) {
-            body.push(Stmt::Return(Vec::new()));
-        }
+        let (body, sunk) = returns.get_or_init(|| {
+            let mut body = if ctx.makes_of(callee, alt).is_empty() { raw.body.clone() } else { self::named(&raw.body, None).0 };
+            if !ends_in_return(&body) {
+                body.push(Stmt::Return(Vec::new()));
+            }
+            let body = normalize(&body);
+            (body.clone(), sink(body))
+        });
         m.returns = true;
-        let (body, stmts) = (normalize(&body), normalize(stmts));
-        let mut matched = m.stmts(&sink(body.clone()), &sink(stmts.clone()));
+        let stmts = normalize(stmts);
+        let mut matched = m.stmts(sunk, &sink(stmts.clone()));
         // (`if c then return false end return true` can be `return not c` in the copy)
         if !matched
             && let Some((last @ Stmt::If { .. }, prefix)) = body.split_last()
@@ -858,11 +936,11 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
                     results.push(v.clone());
                 }
                 m.results = Some(results);
-                !sub.many && m.stmts(&body, &stmts)
+                !sub.many && m.stmts(body, &stmts)
             }
         }
         // no `return` at all: the results are nil
-        _ => m.stmts(&body, stmts) && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil))),
+        _ => m.stmts(body, stmts) && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil))),
     };
     if !matched {
         if why {

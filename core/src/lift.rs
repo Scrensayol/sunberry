@@ -9,6 +9,7 @@
 // computed it, which is what keeps the output's side effects in the original order.
 
 use crate::map::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::{
     Error,
@@ -156,6 +157,10 @@ struct Lifter<'a> {
     unrolled: Vec<(usize, usize)>,
     // every jump's target and index, by target
     jumps: Vec<(usize, usize)>,
+    // where the code jumps, where it jumps back, and where it returns
+    jumps_from: Vec<usize>,
+    jumps_back: Vec<usize>,
+    returns: Vec<usize>,
     // the debug info's locals: where each register's start and end, and the starts and ends by pc
     locals_of: Vec<Vec<(usize, usize)>>,
     starts_at: Vec<(usize, u8)>,
@@ -472,6 +477,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         // (without line info it could as well be what it says)
         unrolled: if proto.lines.is_some() { unroll::runs(chunk, proto_id, chunk.ranges.get_or_init(|| unroll::ranges(chunk))).iter().map(|r| (r.from, r.to)).collect() } else { Vec::new() },
         jumps: Vec::new(),
+        jumps_from: Vec::new(),
+        jumps_back: Vec::new(),
+        returns: Vec::new(),
         locals_of,
         starts_at,
         ends_at,
@@ -530,6 +538,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.jumps_back_to = jumps_back_to;
     lifter.jumps = insns.iter().enumerate().filter_map(|(k, i)| i.target().map(|t| (t, k))).collect();
     lifter.jumps.sort_unstable();
+    lifter.jumps_from = (0..insns.len()).filter(|&k| insns[k].target().is_some()).collect();
+    lifter.jumps_back = lifter.jumps_from.iter().copied().filter(|&k| insns[k].target().is_some_and(|t| t <= insns[k].pc)).collect();
+    lifter.returns = (0..insns.len()).filter(|&k| insns[k].op == Op::RETURN).collect();
     lifter.insns = insns;
     if inline.is_some() {
         lifter.closures = lifter.insns.iter().enumerate().filter_map(|(k, i)| Some((k, closure_of(proto, i)?))).collect();
@@ -983,6 +994,12 @@ pub(crate) fn foldable(expr: &Expr) -> bool {
         Expr::Call { func, args, .. } => foldable(func) && args.iter().all(foldable),
         _ => false,
     }
+}
+
+// the ones of a sorted list from one on, up to another
+fn between(sorted: &[usize], from: usize, to: usize) -> &[usize] {
+    let start = sorted.partition_point(|&k| k < from);
+    &sorted[start..start.max(sorted.partition_point(|&k| k < to))]
 }
 
 impl Lifter<'_> {
@@ -2371,7 +2388,7 @@ impl Lifter<'_> {
             && let Some(&i) = self.index_of.get(target)
             && let Some(insn) = self.insns.get(i)
             && insn.op == Op::RETURN
-            && let Some(copy) = (first + 1..end).rev().find(|&j| self.insns[j].op == Op::RETURN && self.insns[j].a == insn.a && self.insns[j].b == insn.b)
+            && let Some(copy) = between(&self.returns, first + 1, end).iter().rev().copied().find(|&j| self.insns[j].a == insn.a && self.insns[j].b == insn.b)
         {
             return self.insns[copy].pc;
         }
@@ -2773,10 +2790,8 @@ impl Lifter<'_> {
         // a loop in the middle (an inlined body's) is one piece of a part's code: its own tests
         // aren't the condition's. Keyed by where it starts, its PREP included, to its back edge
         let mut loops = HashMap::<usize, usize>::default();
-        for back in first + 1..end {
-            let insn = self.insns[back];
-            if let Some(target) = insn.target()
-                && target <= insn.pc
+        for &back in between(&self.jumps_back, first + 1, end) {
+            if let Some(target) = self.insns[back].target()
                 && let Some(&head) = self.index_of.get(target).filter(|&&h| h != usize::MAX && h > first + 1)
             {
                 let prep = matches!(self.insns[head - 1].op, Op::FORNPREP | Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT);
@@ -2847,14 +2862,21 @@ impl Lifter<'_> {
                 lists.push(outside);
             }
         }
-        for (list, statements, n) in lists.iter().flat_map(|list| [false, true].into_iter().flat_map(move |s| (1..=list.len()).rev().map(move |n| (list, s, n)))) {
+        let single = lists.iter().map(|list| self.single_else(list, end_pc, &normalize)).collect::<Vec<_>>();
+        let order = |list: usize, len: usize| [false, true].into_iter().flat_map(move |s| (1..=len).rev().map(move |n| (list, s, n)));
+        for (which, statements, n) in lists.iter().enumerate().flat_map(|(k, list)| order(k, list.len())) {
+            let list = &lists[which];
             if !statements && list[n - 1] > first_statement {
                 continue;
             }
-            // (sorting out a candidate's tests costs as much as lifting each of them)
+            // (long runs of tests are what makes hopeless code slow, so each candidate counts as
+            // much as it has tests)
             self.work += n;
             if self.work > self.work_limit {
                 return Err(self.unsupported("too much work"));
+            }
+            if !single[which][n - 1] {
+                continue;
             }
             let then_index = list[n - 1] + 1;
             let then_pc = self.pc_at(then_index);
@@ -2898,6 +2920,51 @@ impl Lifter<'_> {
             }
         }
         Err(last.unwrap_or_else(|| self.unsupported("a condition that isn't an expression")))
+    }
+
+    // For each candidate condition (the first test, the first two, and so on), whether the tests
+    // that are its own (see `condition_nodes`) go to its then branch and one other place, `end_pc`
+    // at the latest. In a long run of tests few do, and this finds them in one pass.
+    fn single_else(&self, tests: &[usize], end_pc: usize, normalize: &dyn Fn(usize) -> usize) -> Vec<bool> {
+        let first_pc = self.insns[tests[0]].pc;
+        // where the part after each test starts
+        let starts = tests.iter().map(|&t| self.pc_at(t + 1)).collect::<Vec<_>>();
+        // A test that goes into the middle of a part is an expression's, and stays one in every
+        // longer candidate. Then its own next part is the middle of one too, so what goes there
+        // follows it
+        let mut dropped = vec![false; tests.len()];
+        let mut into = vec![Vec::new(); tests.len()];
+        // the tests that go past the then branch, by where
+        let mut ahead = BTreeMap::<usize, Vec<usize>>::new();
+        let mut single = Vec::with_capacity(tests.len());
+        for (n, &t) in tests.iter().enumerate() {
+            let then_pc = starts[n];
+            let target = normalize(self.insns[t].target().unwrap());
+            let mut drop = Vec::new();
+            if target >= then_pc {
+                ahead.entry(target).or_default().push(n);
+            } else if target > first_pc {
+                match starts[..n].binary_search(&target) {
+                    Ok(part) if !dropped[part] => into[part].push(n),
+                    _ => drop.push(n),
+                }
+            }
+            while let Some(next) = ahead.first_entry().filter(|e| *e.key() <= then_pc) {
+                if *next.key() == then_pc && !dropped[n] && !drop.contains(&n) {
+                    into[n].extend(next.remove());
+                } else {
+                    drop.extend(next.remove());
+                }
+            }
+            while let Some(k) = drop.pop() {
+                if !std::mem::replace(&mut dropped[k], true) {
+                    drop.append(&mut into[k]);
+                }
+            }
+            let to = ahead.first_key_value().map(|(&to, _)| to).filter(|&to| ahead.len() == 1 && (to <= end_pc || to >= FAR));
+            single.push(!dropped[0] && !dropped[n] && to.is_some());
+        }
+        single
     }
 
     // Which tests are the condition's own and which belong to a value inside one of its parts
@@ -4626,9 +4693,18 @@ fn closure_of(proto: &Proto, insn: &Insn) -> Option<usize> {
     }
 }
 
-// regions lifted on their own from one place, by where they end, whether as a function
-// body, and whether with the known copies inside made calls
-type Regions = HashMap<(usize, bool, bool), Result<Option<std::rc::Rc<Vec<Sub>>>, Error>>;
+// What the regions from one place are like, for every function a copy there could be of
+#[derive(Default)]
+struct Regions {
+    // lifted on their own, by where they end, whether as a function body, and whether with the
+    // known copies inside made calls
+    lifted: HashMap<(usize, bool, bool), Result<Option<std::rc::Rc<Vec<Sub>>>, Error>>,
+    // the registers written up to each instruction, and how far a FASTCALL and a jump reach
+    upto: Vec<(Regs, usize, usize)>,
+    // whether one that ends there can be a copy, and one that returns before its end (see
+    // `Lifter::whole_region`)
+    whole: Vec<[Option<bool>; 2]>,
+}
 
 // what to do about copies of other functions inside the one being matched
 #[derive(Clone, Copy, PartialEq)]
@@ -4658,7 +4734,7 @@ impl Lifter<'_> {
             inline::RUNS_TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let callees = ctx.callees[self.proto_id].get(&at).cloned().unwrap_or_default();
-        if std::env::var_os("SUNBERRY_TRACE_TRY").is_some() {
+        if ctx.trace {
             eprintln!("   try f{} at {at} (pc {}) nested {} callees {:?} run {}..{}", self.proto_id, self.insns[at].pc, self.nested, callees, run.start, run.end);
         }
         // diagnostics: the first callee's reason when nothing matches
@@ -4695,7 +4771,7 @@ impl Lifter<'_> {
         }
         self.restore(&outer);
         self.nested_budget = budget;
-        if std::env::var_os("SUNBERRY_TRACE_TRY").is_some() {
+        if ctx.trace {
             eprintln!("   try f{} at {at}: {}", self.proto_id, why.unwrap_or("nothing matched"));
         }
         if at == run.start {
@@ -4789,7 +4865,9 @@ impl Lifter<'_> {
         let here = &ctx.callees[self.proto_id];
         let inner = ctx.calls_of(callee, alt);
         let any = ctx.calls_param_of(callee, alt);
-        let others = |end: usize| (at + 1..end).any(|k| here.get(&k).is_some_and(|c| c.iter().any(|&q| q != callee && (any || inner.contains(&q)))));
+        // (the first place inside where a copy of another could be)
+        let other = std::cell::OnceCell::new();
+        let others = |end: usize| other.get_or_init(|| (at + 1..longest).find(|k| here.get(k).is_some_and(|c| c.iter().any(|&q| q != callee && (any || inner.contains(&q)))))).is_some_and(|k| k < end);
         // (and before looking for those, with the ones found before)
         let known = &ctx.known[self.proto_id];
         let deeper = alt.is_some() || !ctx.extras[callee].is_empty();
@@ -4800,7 +4878,8 @@ impl Lifter<'_> {
         // calls made back inside, from where it has them all)
         let mut missing = ctx.makes_of(callee, alt).to_vec();
         let (mut stop, mut full) = (usize::MAX, at);
-        for &(k, proto) in self.closures.iter().filter(|c| c.0 >= at) {
+        let first = self.closures.partition_point(|c| c.0 < at);
+        for &(k, proto) in &self.closures[first..] {
             match missing.iter().position(|&m| m == proto) {
                 Some(i) => {
                     missing.swap_remove(i);
@@ -4809,6 +4888,33 @@ impl Lifter<'_> {
                 None => stop = stop.min(k),
             }
         }
+        // (nor does it call more, write more fields and so on. One that never jumps makes all the
+        // tables and method calls its function makes)
+        let (most, straight) = &ctx.kinds[callee];
+        let mut left = *most;
+        let mut needed = if *straight { most[1] + most[2] } else { 0 };
+        let mut enough = at;
+        for k in at..longest {
+            let Some(kind) = inline::kind(self.insns[k].op) else { continue };
+            if left[kind] == 0 {
+                // (an alternate body calls what was pasted into its function)
+                if kind != 0 || alt.is_none() {
+                    stop = stop.min(k);
+                    break;
+                }
+                continue;
+            }
+            left[kind] -= 1;
+            if matches!(kind, 1 | 2) && needed > 0 {
+                needed -= 1;
+                enough = k + 1;
+            }
+        }
+        if needed > 0 {
+            enough = longest + 1;
+        }
+        let searches = !deeper && self.nested == 0 && self.nested_budget > 0;
+        let longest = if searches || deeper && !known.is_empty() { longest } else { longest.min(stop) };
         use Inside::*;
         let modes = |e: usize| [(e, false, Written), (e, true, Written), (e, false, Known), (e, true, Known), (e, false, Searched), (e, true, Searched)];
         // (end, returns) whose plain sandbox lifted: a copy inside another is only looked
@@ -4820,9 +4926,14 @@ impl Lifter<'_> {
         // 0.746+ elides moves, so a longer region can take in the caller's next move and
         // still match with the arguments shifted. Those are tried last, after every length.
         let mut weak = Vec::new();
-        let mut tries = (at + 1..=longest).rev().flat_map(modes).map(|t| (t, true)).collect::<Vec<_>>();
-        if self.known_only {
-            tries.retain(|((end, returns, _), _)| known.iter().any(|f| f.at == at && f.callee == callee && f.end == *end && f.returns == *returns));
+        let mut tries = Vec::new();
+        for end in (at + 1..=longest).rev().filter(|&end| back.is_none_or(|b| end > b)) {
+            let fits = [false, true].map(|returns| {
+                (!returns || callee_flow)
+                    && (!self.known_only || known.iter().any(|f| f.at == at && f.callee == callee && f.end == end && f.returns == returns))
+                    && self.whole_region(at, end, returns, plain)
+            });
+            tries.extend(modes(end).into_iter().filter(|t| fits[t.1 as usize]).map(|t| (t, true)));
         }
         let mut k = 0;
         loop {
@@ -4834,12 +4945,12 @@ impl Lifter<'_> {
             }
             let ((end, returns, mode), strict) = tries[k];
             k += 1;
-            if back.is_some_and(|b| end <= b) || !self.closed_region(at, end, returns) || returns && !(callee_flow && self.returns_early(at, end)) {
+            if mode == Written && end < enough {
                 continue;
             }
             // (a copy in a copy in a copy is as deep as Luau inlines)
             // (still lifted where looking for others inside depends on it)
-            if mode == Written && end > stop && (deeper || !others(end)) || mode == Known && (self.nested > 8 || !callee_flow && end < full || !inside(end) || cut(end)) {
+            if mode == Written && end > stop && (!searches || !others(end)) || mode == Known && (self.nested > 8 || !callee_flow && end < full || !inside(end) || cut(end)) {
                 continue;
             }
             if mode == Searched
@@ -4866,14 +4977,14 @@ impl Lifter<'_> {
             // (the same for every callee, as long as nothing had to be named first; and with calls
             // inside, as long as none starts right here, which can't be this callee's own copy)
             let same = !named && (mode == Written || mode == Known && !known.iter().any(|f| f.at == at));
-            let sub = match plain.get(&(end, returns, mode == Known)).filter(|_| same) {
+            let sub = match plain.lifted.get(&(end, returns, mode == Known)).filter(|_| same) {
                 Some(sub) => sub.clone(),
                 None => {
                     let from = self.sandbox_from;
                     let sub = self.sandbox(at, end, returns).map(|s| s.map(std::rc::Rc::new));
                     self.sandbox_from = from;
                     if same {
-                        plain.insert((end, returns, mode == Known), sub.clone());
+                        plain.lifted.insert((end, returns, mode == Known), sub.clone());
                     }
                     sub
                 }
@@ -4900,7 +5011,7 @@ impl Lifter<'_> {
             // (the subject still names them, so matching sees them)
             let seen_extra = self.extra.clone();
             self.extra.truncate(extra_before);
-            if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
+            if self.inline.is_some_and(|c| c.trace) {
                 match &sub {
                     Err(e) => eprintln!("   sandbox f{} {at}..{end}: {e}", self.proto_id),
                     Ok(None) => eprintln!("   sandbox f{} {at}..{end}: no shape", self.proto_id),
@@ -4939,11 +5050,14 @@ impl Lifter<'_> {
                     if end == run_end {
                         note(why, "no match");
                     }
-                    if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
+                    if self.inline.is_some_and(|c| c.trace) {
                         eprintln!("== f{} {at}..{end} vs f{callee}: targets {:?} values {:?}\n   subject {:?}\n   callee {:?}", self.proto_id, sub.targets, sub.values, sub.stmts, raw.body);
                     }
                     continue;
                 };
+                if ctx.trace {
+                    eprintln!("== f{} {at}..{end} is f{callee} (body {alt:?}): binds {:?} targets {:?} values {:?}\n   subject {:?}\n   callee {:?}", self.proto_id, plan.binds, sub.targets, sub.values, sub.stmts, raw.body);
+                }
                 // a register the copy writes that is read after it has to be one the call
                 // writes: a parameter the callee assigns and then returns is one register in
                 // the copy, and a call leaves the argument as it was
@@ -5028,7 +5142,7 @@ impl Lifter<'_> {
     // the pcs of every RETURN like the one at insns[end] (none if that isn't a RETURN)
     fn return_copies(&self, end: usize) -> Vec<usize> {
         let Some(r) = self.insns.get(end).filter(|i| i.op == Op::RETURN && i.b != 0) else { return Vec::new() };
-        self.insns.iter().filter(|i| i.op == Op::RETURN && i.a == r.a && i.b == r.b).map(|i| i.pc).collect()
+        self.returns.iter().map(|&k| &self.insns[k]).filter(|i| i.a == r.a && i.b == r.b).map(|i| i.pc).collect()
     }
 
     // whether insns[at..end) jumps to its end from before its last instruction (or has a
@@ -5044,11 +5158,8 @@ impl Lifter<'_> {
             ends.push(self.pc_at(tail));
         }
         let ret = self.insns.get(end).filter(|i| i.op == Op::RETURN && i.b != 0);
-        (at..end - 1).any(|k| {
-            let i = &self.insns[k];
-            matches!(i.op, Op::JUMP | Op::JUMPX) && i.target().is_some_and(|t| ends.contains(&t))
-                || ret.is_some_and(|r| i.op == Op::RETURN && i.a == r.a && i.b == r.b)
-        }) || ret.is_some_and(|r| self.insns[end - 1].op == Op::RETURN && self.insns[end - 1].a == r.a && self.insns[end - 1].b == r.b)
+        between(&self.jumps_from, at, end - 1).iter().map(|&k| &self.insns[k]).any(|i| matches!(i.op, Op::JUMP | Op::JUMPX) && i.target().is_some_and(|t| ends.contains(&t)))
+            || ret.is_some_and(|r| between(&self.returns, at, end).iter().map(|&k| &self.insns[k]).any(|i| i.a == r.a && i.b == r.b))
     }
 
     // An inlined body that returns no values ends by setting its results to nil, and an early
@@ -5118,16 +5229,8 @@ impl Lifter<'_> {
         }
         let live = self.live_in.get(end).copied().unwrap_or_default();
         let targets = written.intersect(live).iter().collect::<Vec<_>>();
-        // (results are next to each other. A variable from before the region that it wrote may be
-        // one of them, or one the callee changes as its upvalue: then it can be anywhere)
         let together = |t: &[u8]| t.windows(2).all(|w| w[1] == w[0] + 1);
         let in_a_row = together(&targets);
-        if !in_a_row {
-            let new = targets.iter().copied().filter(|&r| !matches!(self.slots[r as usize], Slot::Local(l) if self.ever_by_ref[l as usize])).collect::<Vec<_>>();
-            if returns || !together(&new) {
-                return Ok(None);
-            }
-        }
         let exits = [self.pc_at(end)];
         if returns {
             let at_end = self.insns.get(end).filter(|i| i.op == Op::RETURN && i.b != 0).copied();
@@ -5166,7 +5269,7 @@ impl Lifter<'_> {
                 let stmts = match stmts {
                     Ok(s) => s,
                     Err(e) => {
-                        if std::env::var_os("SUNBERRY_TRACE_INLINE").is_some() {
+                        if self.inline.is_some_and(|c| c.trace) {
                             eprintln!("   sandbox f{} {at}..{end} as returns: {e}", self.proto_id);
                         }
                         continue;
@@ -5369,25 +5472,60 @@ impl Lifter<'_> {
     // (or where Luau threaded that), and nothing outside jumps into its middle
     // As a function body (`returns`), a jump to a RETURN like the one at its end is one to
     // its end: Luau threads jumps to a RETURN to wherever there's a copy of it.
-    fn closed_region(&self, at: usize, end: usize, returns: bool) -> bool {
+    fn closed_region(&self, at: usize, end: usize, returns: bool, (call, reach): (usize, usize)) -> bool {
         let (lo, hi) = (self.pc_at(at), self.pc_at(end));
+        // a FASTCALL belongs with the CALL it guards
+        if call >= end {
+            return false;
+        }
         let mut exits = self.exits_from(end);
         if returns {
             exits.extend(self.return_copies(end));
         }
-        // a FASTCALL belongs with the CALL it guards
-        let split_call = (at..end).any(|k| {
+        let leaves = |t: usize| (t < lo || t >= hi) && !exits.contains(&t);
+        !leaves(reach.max(lo))
+            && between(&self.jumps_from, at, end).iter().all(|&k| self.insns[k].target().is_none_or(|t| if t == lo { k > at || exits.contains(&t) } else { !leaves(t) }))
+            && !self.jumped_into(at, end, lo + 1, hi)
+    }
+
+    // Whether insns[at..end) is code of its own (or a function body's, returning before its end)
+    // that leaves its results next to each other, as an inlined copy does
+    fn whole_region(&self, at: usize, end: usize, returns: bool, regions: &mut Regions) -> bool {
+        let n = end - at;
+        for k in at + regions.upto.len()..end {
             let i = self.insns[k];
-            matches!(i.op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL)
-                && self.idx(i.pc + 1 + i.c as usize).map_or(true, |call| call >= end)
-        });
-        if split_call {
-            return false;
+            let (written, call, reach) = regions.upto.last().copied().unwrap_or_default();
+            let guarded = match i.op {
+                Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL => self.idx(i.pc + 1 + i.c as usize).unwrap_or(usize::MAX),
+                _ => 0,
+            };
+            regions.upto.push((written.union(liveness::writes(&i)), call.max(guarded), reach.max(i.target().unwrap_or(0))));
         }
-        let inside = (at..end).all(|k| match self.insns[k].target() {
-            Some(t) => (t > lo && t < hi) || exits.contains(&t) || (t == lo && k > at),
-            None => true,
-        });
-        inside && !self.jumped_into(at, end, lo + 1, hi)
+        if regions.whole.len() < n {
+            regions.whole.resize(n, [None; 2]);
+        }
+        if let Some(whole) = regions.whole[n - 1][returns as usize] {
+            return whole;
+        }
+        let (written, call, reach) = regions.upto[n - 1];
+        let targets = written.intersect(self.live_in.get(end).copied().unwrap_or_default());
+        let whole = self.in_a_row(targets, returns) && self.closed_region(at, end, returns, (call, reach)) && (!returns || self.returns_early(at, end));
+        regions.whole[n - 1][returns as usize] = Some(whole);
+        whole
+    }
+
+    // (results are next to each other. A variable from before the region that it wrote may be
+    // one of them, or one the callee changes as its upvalue: then it can be anywhere)
+    fn in_a_row(&self, targets: Regs, returns: bool) -> bool {
+        let together = |t: Regs| {
+            let mut last = None;
+            t.iter().all(|r| last.replace(r).is_none_or(|l| l + 1 == r))
+        };
+        together(targets) || !returns && {
+            let mut new = Regs::default();
+            let theirs = |r: u8| matches!(self.slots[r as usize], Slot::Local(l) if self.ever_by_ref[l as usize]);
+            targets.iter().filter(|&r| !theirs(r)).for_each(|r| new.add(r as usize));
+            together(new)
+        }
     }
 }

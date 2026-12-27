@@ -27,7 +27,14 @@ impl Regs {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..=255u8).filter(|&r| self.has(r))
+        self.0.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut left = bits;
+            std::iter::from_fn(move || {
+                let bit = (left != 0).then(|| left.trailing_zeros())?;
+                left &= left - 1;
+                Some((word * 64) as u8 + bit as u8)
+            })
+        })
     }
 
     #[inline]

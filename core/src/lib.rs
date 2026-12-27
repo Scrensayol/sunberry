@@ -513,10 +513,12 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
         if let Some(e) = first_error(&|id| !ctx.runs[id].is_empty()) {
             return Err(e);
         }
-        second = (0..n)
-            .into_par_iter()
-            .map(|id| if ctx.runs[id].is_empty() { None } else { lift::lift(chunk, id, Some(&ctx)).ok() })
-            .collect();
+        // (the ones that failed first: when they still do, the others don't matter)
+        second = (0..n).map(|_| None).collect();
+        let again = first_failed.par_iter().map(|&id| if ctx.runs[id].is_empty() { None } else { lift::lift(chunk, id, Some(&ctx)).ok() }).collect::<Vec<_>>();
+        for (&id, l) in first_failed.iter().zip(again) {
+            second[id] = l;
+        }
         round += 1;
         let fixed = first_failed.iter().copied().filter(|&id| !raw[id].ok && second[id].is_some()).collect::<Vec<_>>();
         if fixed.is_empty() || round == 4 {
@@ -532,6 +534,11 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     if let Some(e) = first_error(&|id| second[id].is_some()) {
         return Err(e);
     }
+    second.par_iter_mut().enumerate().for_each(|(id, l)| {
+        if !ctx.runs[id].is_empty() && !first_failed.contains(&id) {
+            *l = lift::lift(chunk, id, Some(&ctx)).ok();
+        }
+    });
     let extra = second.iter().map(|l| l.as_ref().map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
     let mut out = second
         .iter()
