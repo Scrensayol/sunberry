@@ -144,6 +144,8 @@ struct Lifter<'a> {
     closures: Vec<(usize, usize)>,
     // the copies made calls so far (some may be from an attempt that was dropped)
     found: Vec<inline::Found>,
+    // the first local made inside the inlined copy being tried (see sandbox)
+    sandbox_from: usize,
     // output past Luau's limits is being lifted again (see `lift`)
     rescue: Option<Rescue>,
     // only look for inlined calls that end within their block
@@ -454,6 +456,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         known_only: false,
         closures: Vec::new(),
         found: Vec::new(),
+        sandbox_from: 0,
         trying: Vec::new(),
         ret: None,
         made: Vec::new(),
@@ -1106,7 +1109,7 @@ impl Lifter<'_> {
     // local it holds where that can be assigned, else a new one. When the register is read
     // before it's written again, the new one starts as what it holds (only rewritten code gets
     // there: the compiler never reuses a captured local's register while it's still read)
-    fn join_variable(&mut self, r: u8, live: bool) -> Result<(), Error> {
+    fn join_variable(&mut self, r: u8, live: bool, old_live: bool) -> Result<(), Error> {
         // (a value list, or one older that flushing would take along, can't become a local)
         if live
             && let Slot::Pending(id) = self.slots[r as usize]
@@ -1115,8 +1118,22 @@ impl Lifter<'_> {
             let index = self.index_of(id);
             self.flush_oldest(index + 1)?;
         }
-        if matches!(self.slots[r as usize], Slot::Local(l) if !self.by_value[l as usize]) {
-            return Ok(());
+        // (a copy being matched is lifted on its own: a dead local from before it doesn't take
+        // the writes inside it, so a new variable is declared as the callee's body declares one)
+        if let Slot::Local(l) = self.slots[r as usize] {
+            let keep = if self.nested == 0 {
+                !self.by_value[l as usize]
+            } else {
+                self.by_ref[l as usize]
+                    || (!self.by_value[l as usize]
+                        && (l as usize >= self.sandbox_from
+                            || l < self.proto.num_params as u32
+                            || self.named_at(r, self.pc)
+                            || old_live))
+            };
+            if keep {
+                return Ok(());
+            }
         }
         let current = match self.slots[r as usize] {
             Slot::Local(l) if live => Some(Expr::Local(l)),
@@ -2955,7 +2972,8 @@ impl Lifter<'_> {
                 }
                 for &r in &out {
                     let live = self.live_in.get(tests[n - 1] + 1).is_some_and(|l| l.has(r));
-                    self.join_variable(r, live)?;
+                    let old_live = self.live_in.get(tests[0]).is_some_and(|l| l.has(r)) || live;
+                    self.join_variable(r, live, old_live)?;
                 }
                 self.joins.push(Join { regs: out, from: tests[n - 1] + 1, to: k + 1 });
                 // a part that ends in a plain JUMP only runs on the way to where that jump goes
@@ -3124,7 +3142,8 @@ impl Lifter<'_> {
         let joined = written.intersect(live).iter().collect::<Vec<_>>();
         for &r in &joined {
             let live = self.live_in.get(then_index).is_some_and(|l| l.has(r)) || else_range.is_some_and(|(s, _)| self.live_in.get(s).is_some_and(|l| l.has(r)));
-            self.join_variable(r, live)?;
+            // (without an else, what it held before is still read when the test fails)
+            self.join_variable(r, live, live || else_range.is_none())?;
         }
         let to = else_range.map_or(then_end, |(_, e)| e);
         self.joins.push(Join { regs: joined, from: then_index, to });
@@ -3734,7 +3753,11 @@ impl Lifter<'_> {
         }
         for &r in &joined {
             let live = self.live_in.get(start).is_some_and(|l| l.has(r));
-            self.join_variable(r, live)?;
+            let mut old_live = self.live_in.get(start).is_some_and(|l| l.has(r)) || self.live_in.get(exit).is_some_and(|l| l.has(r));
+            if let Some((_, landing, _)) = far {
+                old_live |= self.live_in.get(*landing).is_some_and(|l| l.has(r));
+            }
+            self.join_variable(r, live, old_live)?;
         }
         self.joins.push(Join { regs: joined, from: start, to: exit });
        let captures = (start..back).filter(|&k| self.insns[k].op == Op::CAPTURE && self.insns[k].a <= 1).map(|k| self.insns[k].b).collect();
@@ -3868,7 +3891,8 @@ impl Lifter<'_> {
             let joined = written.intersect(live).iter().collect::<Vec<_>>();
             for &r in &joined {
                 let live = self.live_in.get(exit).is_some_and(|l| l.has(r));
-                self.join_variable(r, live)?;
+                let old_live = live || self.live_in.get(landing).is_some_and(|l| l.has(r));
+                self.join_variable(r, live, old_live)?;
             }
             self.joins.push(Join { regs: joined, from: exit, to: landing });
             let before = self.slots.clone();
@@ -4845,7 +4869,9 @@ impl Lifter<'_> {
             let sub = match plain.get(&(end, returns, mode == Known)).filter(|_| same) {
                 Some(sub) => sub.clone(),
                 None => {
+                    let from = self.sandbox_from;
                     let sub = self.sandbox(at, end, returns).map(|s| s.map(std::rc::Rc::new));
+                    self.sandbox_from = from;
                     if same {
                         plain.insert((end, returns, mode == Known), sub.clone());
                     }
@@ -5079,6 +5105,7 @@ impl Lifter<'_> {
         // values made since the last statement (an argument is evaluated just before the body)
         let fresh = self.pending.iter().filter(|p| p.id >= self.emitted_id).map(|p| p.reg).collect::<Vec<_>>();
         self.flush()?;
+        self.sandbox_from = self.names.len();
         let mut start = HashMap::default();
         for (r, slot) in self.slots.iter().enumerate() {
             if let Slot::Local(l) = *slot {

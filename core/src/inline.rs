@@ -185,7 +185,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         }
         let insns = proto.insns();
         let first = proto.line_defined;
-        // (its last instruction can carry an inlined function's line: then its own lines end
+        // (its instructions can carry an inlined function's lines: then its own lines end
         // before the next function defined after it that isn't inside it)
         let mut last = lines[insns.last().unwrap().pc];
         let end = last;
@@ -199,10 +199,13 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
             false
         };
         let next = (0..n).filter(|&o| !inside(o) && chunk.protos[o].line_defined > first).map(|o| chunk.protos[o].line_defined).min().unwrap_or(u32::MAX);
-        if last < first {
+        // (with no inlined function's lines in it, its own lines go as far as its instructions
+        // say, whatever order the compiler put them in: an early return can come last)
+        let own_only = insns.iter().all(|i| lines[i.pc] >= first && lines[i.pc] < next);
+        if last < first || last < next && own_only {
             last = insns.iter().map(|i| lines[i.pc]).filter(|&l| l >= first && l < next).max().unwrap_or(first);
         }
-        if last != end || (0..n).any(|o| o != q && inside(o) && chunk.protos[o].line_defined <= end && chunk.protos[o].line_defined > 0) {
+        if end < first || (0..n).any(|o| o != q && inside(o) && chunk.protos[o].line_defined <= end && chunk.protos[o].line_defined > 0) {
             hidden[q] = last + 1..next;
         }
         span[q] = last.saturating_sub(first);
@@ -802,7 +805,21 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
             body.push(Stmt::Return(Vec::new()));
         }
         m.returns = true;
-        if !m.stmts(&sink(normalize(&body)), &sink(normalize(stmts))) {
+        let (body, stmts) = (normalize(&body), normalize(stmts));
+        let mut matched = m.stmts(&sink(body.clone()), &sink(stmts.clone()));
+        // (`if c then return false end return true` can be `return not c` in the copy)
+        if !matched
+            && let Some((last @ Stmt::If { .. }, prefix)) = body.split_last()
+            && let Some((Stmt::Return(vals), before)) = stmts.split_last()
+            && let [value] = &vals[..]
+            && returns_everywhere(last)
+            && let Some(v) = value_of(last)
+        {
+            m = matcher();
+            m.returns = true;
+            matched = m.stmts(prefix, before) && m.expr(&v, value);
+        }
+        if !matched {
             if why {
                 eprintln!("   (no match as returns; binds {:?})", m.binds);
             }
