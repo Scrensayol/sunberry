@@ -176,6 +176,7 @@ const UNPACK: u8 = 254;
 const ASSERT: u8 = 1;
 const SELECT: u8 = 57;
 const EXTRACTK: u8 = 59;
+const CROSS: u8 = 80;
 
 fn is_fast(op: Op) -> bool {
     matches!(op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3)
@@ -541,35 +542,50 @@ fn lie(ns: &[N], p: &Proto, k: usize, call: usize, known: &Builtin, args: Option
     (!known.paths.contains(&path.as_str())).then_some(Lie::Callee(load))
 }
 
-// Whether an import says two different things: its constant, which the VM takes, and the path in its
-// AUX word. Where one does, a local a builtin was put in can't be taken at its word either
+fn import_disagrees(p: &Proto, d: i32, aux: u32) -> bool {
+    let Some(Constant::Import(path)) = p.constants.get(d as u16 as usize) else { return false };
+    let count = (aux >> 30) as usize;
+    count != path.len() || (0..count).any(|k| p.string((aux >> (20 - 10 * k)) & 1023) != p.string(path[k]))
+}
+
+// Whether an import says two different things: its constant, which the VM takes in a safe
+// environment, and the path in its AUX word, which it takes once the environment isn't safe.
+// Where one does, a local a builtin was put in can't be taken at its word either
 pub fn imports_disagree(p: &Proto) -> bool {
-    p.insns().iter().filter(|i| i.op == Op::GETIMPORT).any(|i| {
-        let Some(Constant::Import(path)) = p.constants.get(i.d() as u16 as usize) else { return false };
-        let aux = (0..(i.aux >> 30) as usize).map(|k| (i.aux >> (20 - 10 * k)) & 1023).collect::<Vec<_>>();
-        aux.len() != path.len() || aux.iter().zip(path).any(|(&x, &y)| p.string(x) != p.string(y))
-    })
+    p.insns().iter().filter(|i| i.op == Op::GETIMPORT).any(|i| import_disagrees(p, i.d(), i.aux))
+}
+
+// Whether any function names getfenv or setfenv. Calling setfenv makes the VM's environment
+// unsafe from then on: fast paths aren't taken and imports go by their AUX word, so hints that
+// disagree with the plain code can no longer be settled into source that behaves the same both
+// ways. Whether or when the call runs can't be known from the bytecode.
+pub fn touches_environment(protos: &[Proto]) -> bool {
+    protos.iter().any(|p| p.constants.iter().any(|c| matches!(c, Constant::String(s) if s == b"getfenv" || s == b"setfenv")))
 }
 
 // Makes a function's plain code say what its hints make the VM do. False when nothing disagreed,
-// and the function is untouched then. `doubt`: some import in the script lies (see above)
-pub fn settle(p: &mut Proto, doubt: bool) -> bool {
+// and the function is untouched then. `doubt`: some import in the script lies (see above).
+// `env`: the script touches environments, so where the environment is unsafe the plain code
+// decides; a lie can't be settled then. An error is the pc of a call and why no source is the same
+pub fn settle(p: &mut Proto, doubt: bool, env: bool) -> Result<bool, (usize, &'static str)> {
     let insns = p.insns();
+    if env
+        && let Some(i) = insns.iter().find(|i| i.op == Op::GETIMPORT && import_disagrees(p, i.d(), i.aux))
+    {
+        return Err((i.pc, "an import whose names differ, in code that can change its environment"));
+    }
     if !insns.iter().any(|i| is_fast(i.op) || matches!(i.op, Op::FORGPREP_NEXT | Op::FORGPREP_INEXT)) {
-        return false;
+        return Ok(false);
     }
     let before = p.clone();
     let mut ns = decode(p);
-    let changed = settle_loops(&mut ns, p) | settle_calls(&mut ns, p, doubt);
-    if !changed {
+    let loops = settle_loops(&mut ns, p, env)?;
+    let calls = settle_calls(&mut ns, p, doubt, env)?;
+    if !(loops | calls) || encode(&ns, p).is_none() {
         *p = before;
-        return false;
+        return Ok(false);
     }
-    if encode(&ns, p).is_none() {
-        *p = before;
-        return false;
-    }
-    true
+    Ok(true)
 }
 
 fn targets(ns: &[N]) -> Vec<bool> {
@@ -1066,7 +1082,7 @@ fn own_captures(ns: &mut Vec<N>, p: &mut Proto) -> bool {
     !copies.is_empty() && give_copies(ns, p, copies)
 }
 
-fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
+fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool, env: bool) -> Result<bool, (usize, &'static str)> {
     let mut changed = false;
     let mut kinds_at = None;
     let mut k = 0;
@@ -1133,6 +1149,11 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
             changed = true;
             continue;
         }
+        // (with an unsafe environment the VM never takes the fast path: the plain code always
+        // runs, so rewriting the hint to source that takes it when the arguments fit is a guess)
+        if env {
+            return Err((ns[at].old_pc, "a fast call whose builtin differs from its fallback, in code that can change its environment"));
+        }
         // (an assert's fast path does nothing at all when what it's given is true, and then
         // neither does another function without effects)
         if id == ASSERT && matches!(lie, Lie::Callee(_)) {
@@ -1153,6 +1174,12 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
             n.target = Some(call + 1);
             changed = true;
             continue;
+        }
+        // (the VM writes a cross product where the call was, part by part, while it still reads both
+        // vectors: into one of them, the later parts come from the earlier ones. Every other builtin
+        // is done reading a part before it writes it)
+        if id == CROSS && args.contains(&Arg::Reg(ns[call].a)) {
+            return Err((ns[at].old_pc, "a cross product written over a vector it still reads"));
         }
         let path = loaded(ns, p, at, call).filter(|l| known.paths.contains(&l.as_str())).unwrap_or_else(|| known.paths[0].to_string());
         // (two ways there can only leave one result, not however many)
@@ -1184,7 +1211,7 @@ fn settle_calls(ns: &mut Vec<N>, p: &mut Proto, doubt: bool) -> bool {
     if changed {
         drop_unread(ns, p);
     }
-    changed
+    Ok(changed)
 }
 
 // whether anything reads the register a call was in once the call is done
@@ -1507,7 +1534,7 @@ fn index(p: &Proto) -> Vec<usize> {
 // `for ... in pairs(t)` and `ipairs(t)`: FORGPREP_NEXT takes the fast path for what pairs returns
 // and FORGPREP_INEXT for what ipairs does, and there FORGLOOP's top AUX bit says whether to stop at
 // the first nil, as ipairs would. Off the fast path the function the call loaded decides
-fn settle_loops(ns: &mut [N], p: &mut Proto) -> bool {
+fn settle_loops(ns: &mut [N], p: &mut Proto, env: bool) -> Result<bool, (usize, &'static str)> {
     let mut changed = false;
     for k in 0..ns.len() {
         let next = match ns[k].op {
@@ -1525,9 +1552,14 @@ fn settle_loops(ns: &mut [N], p: &mut Proto) -> bool {
             _ => continue,
         };
         let runs = if pairs == next { ns[end].aux >> 31 == 0 } else { pairs };
-        if runs != pairs && set_import(p, &mut ns[load], if runs { "pairs" } else { "ipairs" }).is_some() {
-            changed = true;
+        if runs != pairs {
+            if env {
+                return Err((ns[k].old_pc, "a loop whose hint differs from its call, in code that can change its environment"));
+            }
+            if set_import(p, &mut ns[load], if runs { "pairs" } else { "ipairs" }).is_some() {
+                changed = true;
+            }
         }
     }
-    changed
+    Ok(changed)
 }

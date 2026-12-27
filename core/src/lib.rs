@@ -66,8 +66,9 @@ pub fn disassemble(data: &[u8], key: u8) -> Result<String, Error> {
     // for diagnostics: the code once its hints agree with what the VM does
     if std::env::var_os("SUNBERRY_SETTLE").is_some() {
         let doubt = chunk.protos.iter().any(hints::imports_disagree);
+        let env = hints::touches_environment(&chunk.protos);
         for (id, p) in chunk.protos.iter_mut().enumerate() {
-            if hints::settle_captures(p) | hints::settle(p, doubt) {
+            if hints::settle_captures(p) | hints::settle(p, doubt, env).unwrap_or(false) {
                 eprintln!("settled function {id}");
             }
         }
@@ -113,12 +114,13 @@ pub fn decompile_with(data: &[u8], key: u8, script: Naming) -> Result<String, Er
         chunk.protos.iter_mut().for_each(bytecode::Proto::strip_debug_info);
     }
     let doubt = chunk.protos.iter().any(hints::imports_disagree);
+    let env = hints::touches_environment(&chunk.protos);
     let rewritten = rewritten(&chunk);
-    for p in &mut chunk.protos {
+    for (id, p) in chunk.protos.iter_mut().enumerate() {
         if !rewritten {
             hints::settle_captures(p);
         }
-        hints::settle(p, doubt);
+        hints::settle(p, doubt, env).map_err(|(pc, what)| Error::Unsupported { proto: id, pc, what: what.into() })?;
     }
     let roblox = key != 1;
     decompile_shapes(&chunk, script, roblox).or_else(|e| {

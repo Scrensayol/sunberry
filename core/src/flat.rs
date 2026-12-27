@@ -199,6 +199,8 @@ struct Flat<'a> {
     // the registers read later, after each instruction
     live: Vec<crate::liveness::Regs>,
     unclear: Vec<bool>,
+    // FORGLOOPs over a table whose first register something still reads after them
+    leaves_nil: Vec<bool>,
 }
 
 // an open list, while it's still the expression that makes it, or in `kept`
@@ -231,6 +233,26 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
     let n = ns.len();
     if n == 0 {
         return Err(err("no code"));
+    }
+    // For a table, FORGPREP leaves nil where the iterator would be, which tells FORGLOOP to walk it
+    // itself. `next` does the same there, except where other code gets to read that register
+    let mut leaves_nil = vec![false; n];
+    let highest = crate::simplify::highest_list(&ns);
+    for (a, t) in ns.iter().filter(|i| i.op == Op::FORGPREP && !i.gone).filter_map(|i| Some((i.a, i.target?))) {
+        let mut seen = vec![false; n];
+        let mut work = vec![t];
+        while let Some(k) = work.pop() {
+            if std::mem::replace(&mut seen[k], true) {
+                continue;
+            }
+            if k != t && crate::simplify::reads(&ns, k, highest).has(a) {
+                leaves_nil[t] = true;
+                break;
+            }
+            if !crate::simplify::writes(&ns[k]).has(a) {
+                work.extend(crate::simplify::next_of(&ns, k).into_iter().chain(crate::simplify::jump_of(&ns, k)));
+            }
+        }
     }
     // what runs, and where blocks start
     let mut reached = vec![false; n];
@@ -278,6 +300,7 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
         live: crate::simplify::live_after(&ns),
         open_in: vec![None; starts.len()],
         unclear: vec![false; starts.len()],
+        leaves_nil,
         starts,
         block_at,
         ns,
@@ -588,7 +611,7 @@ impl Flat<'_> {
         let (cond, yes, other) = match n.op {
             Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT => {
                 if n.op == Op::FORGPREP {
-                    self.iterate(n.a, &mut out);
+                    self.iterate(n.a, self.leaves_nil[n.target.unwrap()], &mut out);
                 }
                 out.extend(self.go(to, depth, steps)?);
                 return Ok(out);
@@ -638,7 +661,13 @@ impl Flat<'_> {
             Op::FORGLOOP => {
                 let count = ((n.aux & 0xff) as u8).max(1);
                 let targets = (0..count).map(|i| self.reg(n.a + 3 + i)).collect::<Vec<_>>();
-                let got = call(self.reg(n.a), vec![self.reg(n.a + 1), self.reg(n.a + 2)], count > 1);
+                let g = self.reg(n.a);
+                let f = if self.leaves_nil[end] {
+                    Expr::IfElse(Box::new(binary(BinOp::Eq, g.clone(), Expr::Nil)), Box::new(global("next")), Box::new(g))
+                } else {
+                    g
+                };
+                let got = call(f, vec![self.reg(n.a + 1), self.reg(n.a + 2)], count > 1);
                 out.push(Stmt::Assign { targets, values: vec![got] });
                 let cond = binary(BinOp::Ne, self.reg(n.a + 3), Expr::Nil);
                 let mut then_body = vec![assign(self.reg(n.a + 2), self.reg(n.a + 3))];
@@ -657,8 +686,9 @@ impl Flat<'_> {
     }
 
     // What FORGPREP makes of a value that isn't a function: its __iter's results, or `next` over
-    // a table. Anything else is an error, which a loop over it gives
-    fn iterate(&mut self, a: u8, out: &mut Vec<Stmt>) {
+    // a table (nil where that shows, see leaves_nil). Anything else is an error, which a loop over
+    // it gives
+    fn iterate(&mut self, a: u8, leaves_nil: bool, out: &mut Vec<Stmt>) {
         let (g, s, c) = (self.reg(a), self.reg(a + 1), self.reg(a + 2));
         let is = |e: Expr, name: &str| binary(BinOp::Eq, call(global("type"), vec![e], false), Expr::String(name.as_bytes().to_vec()));
         let meta = self.local();
@@ -681,7 +711,7 @@ impl Flat<'_> {
                         then_body: vec![Stmt::If {
                             after: After::Unknown,
                             cond: is(g.clone(), "table"),
-                            then_body: vec![Stmt::Assign { targets, values: vec![global("next"), g.clone(), Expr::Nil] }],
+                            then_body: vec![Stmt::Assign { targets, values: vec![if leaves_nil { Expr::Nil } else { global("next") }, g.clone(), Expr::Nil] }],
                             else_body: vec![Stmt::GenericFor { vars: vec![item], values: vec![g], body: vec![Stmt::Break] }],
                         }],
                         else_body: Vec::new(),

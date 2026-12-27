@@ -46,12 +46,12 @@ pub(crate) fn go(ns: &[N], mut k: usize) -> usize {
 
 // the highest register an open list starts at: one that runs to the top starts no higher than the
 // last thing that opens one
-fn highest_list(ns: &[N]) -> u8 {
+pub(crate) fn highest_list(ns: &[N]) -> u8 {
     ns.iter().filter(|n| !n.gone && (n.op == Op::CALL && n.c == 0 || n.op == Op::GETVARARGS && n.b == 0)).map(|n| n.a).max().unwrap_or(0)
 }
 
 // what k reads, captures included
-fn reads(ns: &[N], k: usize, highest: u8) -> Regs {
+pub(crate) fn reads(ns: &[N], k: usize, highest: u8) -> Regs {
     let n = &ns[k];
     let open = matches!(n.op, Op::CALL | Op::RETURN) && n.b == 0 || n.op == Op::SETLIST && n.c == 0;
     let mut out = Regs::default();
