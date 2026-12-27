@@ -106,8 +106,7 @@ for i2 = 1, 3 do
 end
 local v39 = print
 local v40 = v22(true, 129)
-local v41
-v41 = tostring(130)
+local v41 = tostring(130)
 print("off", v41)
 v39(v40, v41)
 print(getmetatable({1, 2, 3, 4}, 4), getmetatable({5, 6}, 5), getmetatable({}, 1))

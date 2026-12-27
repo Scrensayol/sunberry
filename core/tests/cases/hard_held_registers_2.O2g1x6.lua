@@ -59,8 +59,7 @@ local function v15(p17)
 end
 for i2 = 1, 3 do
 	local v18 = i2 < 3 and v15 or nil
-	local v19
-	v19 = tostring
+	local v19 = tostring
 	local v20 = error
 	local v21 = v19
 	local v22
@@ -82,8 +81,7 @@ for i2 = 1, 3 do
 end
 local v26 = print
 local v27 = v14(true, 20)
-local v28
-v28 = tostring(21)
+local v28 = tostring(21)
 print("off", v28)
 v26(v27, v28)
 print(b({1, 2, 3, 4}, 4), b({5, 6}, 5), b({}, 1))

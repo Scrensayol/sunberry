@@ -59,8 +59,7 @@ local v16 = function(p15)
 end
 for i2 = 1, 3 do
 	local v17 = i2 < 3 and v16 or nil
-	local v18
-	v18 = tostring
+	local v18 = tostring
 	local v19 = error
 	local v20 = v18
 	local typeof2
@@ -84,8 +83,7 @@ for i2 = 1, 3 do
 end
 local v25 = print
 local v26 = pairs(true, 132)
-local v27
-v27 = tostring(133)
+local v27 = tostring(133)
 print("off", v27)
 v25(v26, v27)
 print(upval0({1, 2, 3, 4}, 4), upval0({5, 6}, 5), upval0({}, 1))

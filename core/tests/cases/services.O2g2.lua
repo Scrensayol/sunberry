@@ -7,14 +7,12 @@ local config = require(ReplicatedStorage:WaitForChild("Config"))
 local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local humanoid = character:FindFirstChildOfClass("Humanoid")
-local marker
-marker = Instance.new("Part")
+local marker = Instance.new("Part")
 marker.Anchored = true
 marker.CanCollide = false
 marker.Size = Vector3.new(1, 1, 1)
 marker.Parent = workspace
-local started
-started = tick()
+local started = tick()
 RunService.Heartbeat:Connect(function(_)
 	if humanoid and humanoid.Health > 0 then
 		marker.Position = character:GetPivot().Position + Vector3.new(0, config.MarkerHeight, 0)

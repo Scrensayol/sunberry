@@ -57,8 +57,7 @@ local v18
 v18 = 2
 local v19
 v19 = 3
-local v20
-v20 = tonumber("4")
+local v20 = tonumber("4")
 if (if v20 % 2 == 0 then 1 else v17) * f3(v20, v20) < f2(v18, v17) - v20 then
 	local v21 = f2(v1, 5)
 	for i2 = 1, 1, -1 do

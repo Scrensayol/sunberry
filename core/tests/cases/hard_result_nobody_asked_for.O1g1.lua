@@ -25,8 +25,7 @@ local v12 = 1
 local v13 = 2
 local v14
 v14 = 3
-local v15
-v15 = tonumber("4")
+local v15 = tonumber("4")
 print(-3, f0(f0(-2, 1), v15))
 local v16 = v15 % 997
 local v17 = (f3(v14 * v15, 1) + math.abs(f2(v16, 7))) % 997

@@ -525,7 +525,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.flush()?;
     let raw = lifter.body.clone();
     let too_many = lifter.unsupported(TOO_MANY_LOCALS);
-    let body = pin_constants(lifter.body, &lifter.ever_by_ref);
+    let body = pin_constants(lifter.body, &lifter.ever_by_ref, chunk.has_powers());
     let body = limit_locals(body, proto.num_params as usize, &[]);
     // what scoping can't bring under the limit (locals that each outlive their block, in rewritten
     // code) would come out as source that doesn't compile
@@ -540,7 +540,8 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
 // x*x*x. A local the bytecode keeps in a register and reads wasn't folded, so the source
 // assigned it somewhere (or was O0, where nothing folds). The output must not be more
 // foldable than that: such a local is declared bare and then assigned.
-fn pin_constants(body: Vec<Stmt>, by_ref: &[bool]) -> Vec<Stmt> {
+// `anywhere`: whether the script has any `^` at all
+fn pin_constants(body: Vec<Stmt>, by_ref: &[bool], anywhere: bool) -> Vec<Stmt> {
     // Folding only changes a result through `^` (pow() at compile time, POWK's x*x, sqrt
     // or x*x*x at runtime), so a local needs pinning only if it could fold to a number and
     // reaches a `^`, directly or through a closure that captures it.
@@ -609,17 +610,46 @@ fn pin_constants(body: Vec<Stmt>, by_ref: &[bool]) -> Vec<Stmt> {
     let mut powered = vec![false; by_ref.len()];
     mark(&body, &mut assigned, &mut powered);
     let mut constant = vec![false; by_ref.len()];
-    pin(body, &assigned, by_ref, &powered, &mut constant)
+    pin(body, &assigned, by_ref, &powered, anywhere, &mut constant)
 }
 
-// `foldable`, counting locals that may fold too (a constant made of other constants folds)
+// The libraries whose fields and functions Luau's compiler knows: the constants of `math`, calls it
+// works out itself, and what a host can add for its vectors. Nothing else read from a global is
+// ever a constant, so `local Door = workspace.Door` can stay as it is
+const KNOWN_LIBRARIES: [&str; 5] = ["math", "bit32", "string", "vector", "Vector3"];
+// and the global functions whose calls it works out
+const KNOWN_FUNCTIONS: [&str; 2] = ["type", "typeof"];
+
+// whether Luau's compiler may turn this into a constant, or its calls when it's a function
+pub(crate) fn may_fold(expr: &Expr) -> bool {
+    foldable_with(expr, &[])
+}
+
+// One of the compiler's known functions, by its name. That only folds once it's called, so with no
+// `^` for the result to go into it's no different from any other function
+fn is_function(e: &Expr) -> bool {
+    match e {
+        Expr::Global(_) => true,
+        Expr::Index(t, k) => match (t.as_ref(), k.as_ref()) {
+            (Expr::Global(t), Expr::String(k)) if t == b"math" => !["pi", "huge", "nan", "e", "phi", "sqrt2", "tau"].iter().any(|c| c.as_bytes() == k),
+            (Expr::Global(t), Expr::String(k)) => t == b"bit32" || t == b"string" || k == b"new" || k == b"create",
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// `foldable`, only for what the compiler knows, and counting locals that may fold too (a constant
+// made of other constants folds)
 fn foldable_with(expr: &Expr, constant: &[bool]) -> bool {
+    let known = |e: &Expr, list: &[&str]| matches!(e, Expr::Global(name) if list.iter().any(|k| k.as_bytes() == name));
     match expr {
-        Expr::Local(l) => constant[*l as usize],
+        Expr::Local(l) => constant.get(*l as usize).is_some_and(|c| *c),
+        Expr::Global(_) => known(expr, &KNOWN_FUNCTIONS),
         Expr::Unary(_, e) => foldable_with(e, constant),
         Expr::Binary(_, a, b) => foldable_with(a, constant) && foldable_with(b, constant),
-        Expr::Index(t, k) => matches!(t.as_ref(), Expr::Global(_)) && foldable_with(k, constant),
-        Expr::Call { func, args, .. } => foldable(func) && args.iter().all(|a| foldable_with(a, constant)),
+        Expr::Index(t, k) => known(t, &KNOWN_LIBRARIES) && foldable_with(k, constant),
+        Expr::Call { func, args, .. } => foldable_with(func, constant) && args.iter().all(|a| foldable_with(a, constant)),
         e => foldable(e),
     }
 }
@@ -655,13 +685,13 @@ fn may_be_number(e: &Expr) -> bool {
     }
 }
 
-fn pin(body: Vec<Stmt>, assigned: &[bool], by_ref: &[bool], powered: &[bool], constant: &mut [bool]) -> Vec<Stmt> {
+fn pin(body: Vec<Stmt>, assigned: &[bool], by_ref: &[bool], powered: &[bool], anywhere: bool, constant: &mut [bool]) -> Vec<Stmt> {
     let mut out = Vec::with_capacity(body.len());
     for stmt in body {
         match stmt {
             mut stmt @ (Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::NumericFor { .. } | Stmt::GenericFor { .. } | Stmt::Do(_)) => {
                 for nested in stmt.bodies_mut() {
-                    *nested = pin(std::mem::take(nested), assigned, by_ref, powered, constant);
+                    *nested = pin(std::mem::take(nested), assigned, by_ref, powered, anywhere, constant);
                 }
                 out.push(stmt);
             }
@@ -674,7 +704,7 @@ fn pin(body: Vec<Stmt>, assigned: &[bool], by_ref: &[bool], powered: &[bool], co
             {
                 let local = locals[0];
                 // a pinned local is a variable from then on: nothing folds through it
-                if powered[local as usize] && may_be_number(&values[0]) {
+                if powered[local as usize] && may_be_number(&values[0]) && (anywhere || !is_function(&values[0])) {
                     out.push(Stmt::Local { locals, values: Vec::new() });
                     out.push(Stmt::Assign { targets: vec![Expr::Local(local)], values });
                 } else {

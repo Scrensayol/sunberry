@@ -1,5 +1,4 @@
-local v1
-v1 = select("#", 1)
+local v1 = select("#", 1)
 local v2 = 2
 local v3 = 3
 local v4 = 4

@@ -283,6 +283,14 @@ pub struct Chunk {
     pub retry: bool,
     // the lines each function takes up (see unroll.rs), worked out when first asked for
     pub ranges: std::sync::OnceLock<Vec<Option<(u32, u32)>>>,
+    // whether any function raises to a power, the same way
+    pub powers: std::sync::OnceLock<bool>,
+}
+
+impl Chunk {
+    pub fn has_powers(&self) -> bool {
+        *self.powers.get_or_init(|| self.protos.iter().any(|p| p.insns().iter().any(|i| matches!(i.op, Op::POW | Op::POWK))))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -558,7 +566,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             return Err(ReadError("child proto out of range".into()));
         }
     }
-    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false, ranges: Default::default() })
+    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false, ranges: Default::default(), powers: Default::default() })
 }
 
 fn decode_ops(mut code: Vec<u32>, key: u8) -> Result<Vec<u32>, ReadError> {

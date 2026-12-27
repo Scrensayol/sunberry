@@ -800,7 +800,7 @@ fn declare(body: &mut Vec<Stmt>, wanted: &HashSet<u32>, carried: &HashMap<u32, H
             {
                 let mut refs = Vec::new();
                 values.iter().for_each(|v| crate::lift::expr_refs(v, &mut refs));
-                fits = !refs.contains(&l) && values.iter().all(|v| !crate::lift::foldable(v) || matches!(v, Expr::Global(_)));
+                fits = !refs.contains(&l) && values.iter().all(|v| !crate::lift::may_fold(v));
             }
             if fits {
                 let Stmt::Assign { values, .. } = &mut body[i] else { unreachable!() };

@@ -1,6 +1,5 @@
 local fs = {}
-local p1
-p1 = select("#", 1)
+local p1 = select("#", 1)
 local p2 = 2
 local p3 = 3
 local p4 = 4

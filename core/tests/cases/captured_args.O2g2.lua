@@ -3,8 +3,7 @@ local function bump()
 	n += 10
 	return n
 end
-local max
-max = math.max
+local max = math.max
 local obj = {}
 function obj:show(...)
 	return select("#", ...), ...
@@ -37,8 +36,7 @@ local v12 = print
 bump()
 v12(n + n, n)
 local v13 = print
-local v14
-v14 = select
+local v14 = select
 local v15
 v15 = 2
 local v16 = n

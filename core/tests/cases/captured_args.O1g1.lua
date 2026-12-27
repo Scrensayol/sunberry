@@ -3,8 +3,7 @@ local function bump()
 	v1 += 10
 	return v1
 end
-local max
-max = math.max
+local max = math.max
 local v2 = {
 	show = function(_, ...)
 		return select("#", ...), ...
@@ -23,8 +22,7 @@ local v7 = {v1, bump(), v1}
 print(v7[1], v7[2], v7[3])
 print(v1 + bump(), v1)
 local v8 = print
-local v9
-v9 = select
+local v9 = select
 local v10
 v10 = 2
 local v11 = v1
