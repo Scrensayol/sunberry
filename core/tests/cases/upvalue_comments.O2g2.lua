@@ -21,9 +21,23 @@ local function setup(player, settings)
 	end
 end
 Players.PlayerAdded:Connect(setup)
+local limit
+local function full()
+	return limit
+end
+print(full())
+limit = 5
+local mode = 0
+local function full2()
+	mode = 1
+end
+print(full2)
 return {
 	setup = setup,
 	reset = function()
 		count = nil
+	end,
+	mode = function()
+		return mode
 	end
 }

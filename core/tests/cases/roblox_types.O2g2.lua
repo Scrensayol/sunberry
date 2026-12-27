@@ -34,4 +34,12 @@ local function either(thing)
 end
 Players.PlayerRemoving:Connect(either)
 UserInputService.InputEnded:Connect(either)
-return {recolor = recolor, move = move, find = find}
+local function halt(thing)
+	print(thing)
+end
+UserInputService.InputEnded:Connect(halt)
+halt(5)
+local function named(item)
+	return item:IsA("KeyCode")
+end
+return {recolor = recolor, move = move, find = find, named = named}

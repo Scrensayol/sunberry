@@ -1442,7 +1442,7 @@ impl Printer<'_> {
             let owner = var.filter(|v| v.0 != self.main).map(|v| format!(" from {}", self.called(v.0)));
             let mut known = vec![name.clone() + &owner.unwrap_or_default()];
             let tag = self.functions[proto].upvalue_types.get(i).and_then(|&t| crate::types::words(t));
-            let (value, changed) = var.map_or((&about::Value::Unknown, Vec::new()), |v| self.facts.of(v));
+            let (value, changed, late) = var.map_or((&about::Value::Unknown, Vec::new(), false), |v| self.facts.of(v));
             let value = match value {
                 about::Value::Constant(e) => Some(e.clone()),
                 about::Value::Table if changed.is_empty() => {
@@ -1461,7 +1461,7 @@ impl Printer<'_> {
             if let Some(value) = value {
                 let text = self.expr(&value, 0);
                 let text = if text.chars().count() > 60 { "a long string".into() } else { text };
-                known.push(format!("{} {text}", if changed.is_empty() { "always" } else { "starts as" }));
+                known.push(format!("{} {text}", if late { "nil, then" } else if changed.is_empty() { "always" } else { "starts as" }));
             }
             if !changed.is_empty() {
                 let mut by = changed.iter().filter(|&&p| p != proto).map(|&p| format!("by {}", self.called(p))).collect::<Vec<_>>();
@@ -1485,7 +1485,11 @@ impl Printer<'_> {
         let about = &self.about[proto];
         match &about.name {
             _ if proto == self.main => "the main script".into(),
-            Some(name) if is_identifier(name.as_bytes()) => name.clone(),
+            Some(name) if is_identifier(name.as_bytes()) => {
+                // (two of the same name get different ones here, but the line tells)
+                let same = self.about.iter().filter(|a| a.name.as_ref() == Some(name)).count() > 1;
+                if same && about.line > 0 { format!("{name} (line {})", about.line) } else { name.clone() }
+            }
             _ if about.line > 0 => format!("line {}", about.line),
             _ => "another function".into(),
         }

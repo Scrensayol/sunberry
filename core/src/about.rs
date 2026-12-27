@@ -40,24 +40,31 @@ pub enum Source {
 pub struct Facts {
     // everything ever put in a variable, in the order it's found: by which function, and what
     puts: HashMap<Var, Vec<(usize, Value)>>,
+    // the variables declared without a value
+    bare: HashSet<Var>,
     pub members: HashMap<Var, HashSet<Member>>,
+    // what `variable:IsA("...")` asks about
+    pub asked: HashMap<Var, HashSet<Vec<u8>>>,
     // the variables that only ever hold a service, and those with a function
     pub services: HashMap<Var, Vec<u8>>,
     pub functions: HashMap<Var, usize>,
     // `source.Event:Connect(handler)`, the handler a function or a variable with one
     pub handlers: Vec<(Source, Vec<u8>, Result<usize, Var>)>,
+    // the calls of functions kept in variables: for each argument whether it can't be an object.
+    // One more than there are says the same for those left out
+    pub calls: Vec<(Var, Vec<bool>)>,
     // whether it reads a global only Roblox has
     pub roblox: bool,
 }
 
 impl Facts {
-    // the first value, and the functions that put another one there later
-    pub fn of(&self, var: Var) -> (&Value, Vec<usize>) {
-        let Some(puts) = self.puts.get(&var) else { return (&Value::Unknown, Vec::new()) };
-        // (`local connection` on a line of its own, given its value on another)
-        let puts = match &puts[..] {
-            [(_, Value::Constant(Expr::Nil)), rest @ (by, _)] if *by == var.0 => std::slice::from_ref(rest),
-            all => all,
+    // The first value, and the functions that put another one there later. And whether it was nil
+    // until then: `local connection` on a line of its own, given its value on another
+    pub fn of(&self, var: Var) -> (&Value, Vec<usize>, bool) {
+        let Some(puts) = self.puts.get(&var) else { return (&Value::Unknown, Vec::new(), true) };
+        let (puts, late) = match &puts[..] {
+            [(_, Value::Constant(Expr::Nil)), rest @ (by, _)] if *by == var.0 => (std::slice::from_ref(rest), true),
+            all => (all, self.bare.contains(&var)),
         };
         let mut later = Vec::new();
         for &(by, _) in &puts[1..] {
@@ -65,7 +72,9 @@ impl Facts {
                 later.push(by);
             }
         }
-        (&puts[0].1, later)
+        // (with several, the first one found needn't be the first one it gets)
+        let first = if late && puts.len() > 1 { &Value::Unknown } else { &puts[0].1 };
+        (first, later, late)
     }
 }
 
@@ -128,7 +137,9 @@ impl Walk<'_> {
                 Stmt::Local { locals, values } => {
                     for (i, &l) in locals.iter().enumerate() {
                         // (without a value, what's assigned first is its value)
-                        if !values.is_empty() {
+                        if values.is_empty() {
+                            self.facts.bare.insert((proto, l));
+                        } else {
                             self.put(proto, Some((proto, l)), value(values, i, locals.len()));
                             if let Some(v) = values.get(i) {
                                 self.given((proto, l), v);
@@ -185,6 +196,17 @@ impl Walk<'_> {
             && let Some(var) = Self::var(object, proto, upvalues)
         {
             self.facts.members.entry(var).or_default().insert((name.clone(), called));
+            if let Expr::MethodCall { method, args, .. } = e
+                && matches!(&method[..], b"IsA" | b"isA")
+                && let [Expr::String(class)] = &args[..]
+            {
+                self.facts.asked.entry(var).or_default().insert(class.clone());
+            }
+        }
+        if let Expr::Call { func, args, .. } = e
+            && let Some(var) = Self::var(func, proto, upvalues)
+        {
+            self.facts.calls.push((var, no_objects(args)));
         }
         if let Expr::MethodCall { object, method, args, .. } = e
             && matches!(&method[..], b"Connect" | b"Once" | b"ConnectParallel")
@@ -241,6 +263,16 @@ fn service(e: &Expr) -> Option<&[u8]> {
         Expr::Global(g) if g == b"workspace" => Some(b"Workspace"),
         _ => None,
     }
+}
+
+// For each argument whether it can't be an object; what's left out can't either
+fn no_objects(args: &[Expr]) -> Vec<bool> {
+    let never = |e: &Expr| matches!(e, Expr::Nil | Expr::Bool(_) | Expr::Number(_) | Expr::String(_) | Expr::Vector(_) | Expr::Table(_) | Expr::Closure(_));
+    let mut out = args.iter().map(never).collect::<Vec<_>>();
+    if !args.last().is_some_and(Expr::expands) {
+        out.push(true);
+    }
+    out
 }
 
 // the i-th of `count` variables that `values` go in

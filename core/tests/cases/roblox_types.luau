@@ -44,4 +44,14 @@ local function either(thing: Instance)
 end
 Players.PlayerRemoving:Connect(either)
 UserInputService.InputEnded:Connect(either)
-return { recolor = recolor, move = move, find = find }
+-- (nor one that's called with something else too)
+local function halt(thing: Instance)
+	print(thing)
+end
+UserInputService.InputEnded:Connect(halt)
+halt(5)
+-- (an EnumItem has an IsA too)
+local function named(item: EnumItem)
+	return item:IsA("KeyCode")
+end
+return { recolor = recolor, move = move, find = find, named = named }

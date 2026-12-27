@@ -35,6 +35,9 @@ fn function_comments() {
         "-- upvalue 2: connection from setup",
         "-- upvalue 3: cache, a table",
     ]);
+    for line in ["-- upvalue 1: limit, nil, then 5", "-- upvalue 1: mode, starts as 0, changed by full (line 30)"] {
+        assert!(comments.contains(&line), "{line} in {comments:#?}");
+    }
 }
 
 #[test]

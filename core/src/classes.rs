@@ -45,7 +45,12 @@ impl Classes {
         std::iter::successors(Some(id), |&i| self.parents[i])
     }
 
-    fn with(&self, members: &HashSet<Member>) -> Option<&'static str> {
+    fn with(&self, members: &HashSet<Member>, asked_for: Option<&HashSet<Vec<u8>>>) -> Option<&'static str> {
+        // (an EnumItem has an IsA too)
+        let class = |name: &Vec<u8>| std::str::from_utf8(name).ok().and_then(|n| self.ids.get(n)).is_some_and(|&c| self.up(c).any(|u| u == self.ids["Instance"]));
+        if asked_for.is_some_and(|names| !names.iter().all(class)) {
+            return None;
+        }
         let known = |m: &Member| std::str::from_utf8(&m.0).ok().and_then(|n| lines(&self.members, n).next()).map(|l| l.split(' ').map(|t| self.ids[t]).collect::<Vec<_>>());
         // (a method of nobody's: the object isn't Roblox's after all)
         if members.iter().any(|m| m.1 && known(m).is_none()) {
@@ -81,9 +86,17 @@ impl Classes {
 // The types of the variables asked about that can be told. `params`: those of each function
 pub fn types(facts: &Facts, asked: &HashSet<Var>, params: &dyn Fn(usize) -> Vec<u32>) -> HashMap<Var, &'static str> {
     let classes = classes();
-    let mut out = asked.iter().filter_map(|v| Some((*v, classes.with(facts.members.get(v)?)?))).collect::<HashMap<_, _>>();
+    let mut out = asked.iter().filter_map(|v| Some((*v, classes.with(facts.members.get(v)?, facts.asked.get(v))?))).collect::<HashMap<_, _>>();
     // (a player's CharacterAdded, in the handler of PlayerAdded: each round can tell more)
     // (a variable given something else later says nothing about either)
+    // (nor does a handler that is called with something else too)
+    let mut others = HashSet::default();
+    for (var, args) in &facts.calls {
+        if let Some(&proto) = facts.functions.get(var) {
+            let n = args.len();
+            others.extend(params(proto).into_iter().enumerate().filter(|&(i, _)| args.get(i).copied().unwrap_or(n > 0 && args[n - 1])).map(|(_, p)| (proto, p)));
+        }
+    }
     let steady = |v: &&Var| facts.of(**v).1.is_empty();
     for _ in 0..4 {
         let mut new = HashMap::default();
@@ -98,6 +111,7 @@ pub fn types(facts: &Facts, asked: &HashSet<Var>, params: &dyn Fn(usize) -> Vec<
                 let var = (proto, p);
                 if let Some(t) = t
                     && asked.contains(&var)
+                    && !others.contains(&var)
                 {
                     // (one handler for events that hand over different things)
                     new.entry(var).and_modify(|n| *n = Some(t).filter(|_| *n == Some(t))).or_insert(Some(t));

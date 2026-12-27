@@ -21,9 +21,23 @@ local function setup(player, p3)
 	end
 end
 Players.PlayerAdded:Connect(setup)
+local v6
+local function full()
+	return v6
+end
+print(full())
+v6 = 5
+local v7 = 0
+local function full2()
+	v7 = 1
+end
+print(full2)
 return {
 	setup = setup,
 	reset = function()
 		v1 = nil
+	end,
+	mode = function()
+		return v7
 	end
 }

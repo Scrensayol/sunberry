@@ -18,4 +18,16 @@ local function setup(player, settings: { any })
 	return function() joined = 0 count = 0 end
 end
 Players.PlayerAdded:Connect(setup)
-return { setup = setup, reset = function() count = nil end }
+-- nil until it's given a value, and two functions of one name
+local limit
+local function full()
+	return limit
+end
+print(full())
+limit = 5
+local mode = 0
+do
+	local function full() mode = 1 end
+	print(full)
+end
+return { setup = setup, reset = function() count = nil end, mode = function() return mode end }
