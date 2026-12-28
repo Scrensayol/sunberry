@@ -25,92 +25,89 @@ local function tokenize(p1)
 end
 local v7 = {}
 v7.__index = v7
-function v7.new(p8, p9)
-	return (setmetatable({pos = 1, tokens = p8, variables = p9}, v7))
+function v7.new(tokens, variables)
+	return setmetatable({tokens = tokens, pos = 1, variables = variables}, v7)
 end
 function v7:peek()
 	return self.tokens[self.pos].kind
 end
-function v7:take(p10)
-	local v11 = self.tokens[self.pos]
-	if p10 and v11.kind ~= p10 then
-		error(`expected {p10}, got {v11.kind}`, 0)
+function v7:take(p8)
+	local v9 = self.tokens[self.pos]
+	if p8 and v9.kind ~= p8 then
+		error(`expected {p8}, got {v9.kind}`, 0)
 	end
 	self.pos += 1
-	return v11
+	return v9
 end
 function v7:primary()
-	local v12 = self:take()
-	if v12.kind == "number" then
-		return v12.value
-	end
-	if v12.kind == "name" then
-		local v13 = self.variables[v12.value]
-		if v13 == nil then
-			error(`unknown variable {v12.value}`, 0)
+	local v10 = self:take()
+	if v10.kind == "number" then
+		return v10.value
+	elseif v10.kind == "name" then
+		local v11 = self.variables[v10.value]
+		if v11 == nil then
+			error(`unknown variable {v10.value}`, 0)
 		end
-		return v13
-	end
-	if v12.kind == "-" then
+		return v11
+	elseif v10.kind == "-" then
 		return -self:expression(3)
-	end
-	if v12.kind == "(" then
-		local v14 = self:expression(0)
+	elseif v10.kind == "(" then
+		local v12 = self:expression(0)
 		self:take(")")
-		return v14
+		return v12
 	end
-	error(`unexpected {v12.kind}`, 0)
+	error(`unexpected {v10.kind}`, 0)
 end
-local v15 = {
+local v13 = {
 	["+"] = 1,
 	["-"] = 1,
 	["*"] = 2,
 	["/"] = 2,
 	["^"] = 3
 }
-function v7:expression(p16)
-	local v17 = self:primary()
+function v7:expression(p14)
+	local v15 = self:primary()
 	while true do
-		local v18 = self:peek()
-		local v19 = v15[v18]
-		if not (v19 and (not (v19 <= p16) or v18 == "^")) or v19 < p16 then
-			return v17
+		local v16 = self:peek()
+		local v17 = v13[v16]
+		if not v17 or v17 <= p14 and v16 ~= "^" or v17 < p14 then
+			return v15
 		end
 		self:take()
-		local v20 = self:expression(v18 == "^" and v19 - 1 or v19)
-		if v18 == "+" then
-			v17 += v20
-		elseif v18 == "-" then
-			v17 -= v20
-		elseif v18 == "*" then
-			v17 *= v20
-		elseif v18 == "/" then
-			if v20 == 0 then
+		local v18 = self:expression(v16 == "^" and v17 - 1 or v17)
+		if v16 == "+" then
+			v15 += v18
+		elseif v16 == "-" then
+			v15 -= v18
+		elseif v16 == "*" then
+			v15 *= v18
+		elseif v16 == "/" then
+			if v18 == 0 then
 				error("division by zero", 0)
 			end
-			v17 /= v20
+			v15 /= v18
 		else
-			v17 ^= v20
+			v15 ^= v18
 		end
 	end
 end
-local function run(p21, p22)
-	local v23 = tokenize(p21)
+local function run(p19, p20)
+	local v21 = tokenize(p19)
 	local value
-	if v23[2].kind == "=" then
-		value = v23[1].value
-		table.remove(v23, 1)
-		table.remove(v23, 1)
+	if v21[2].kind == "=" then
+		value = v21[1].value
+		table.remove(v21, 1)
+		table.remove(v21, 1)
 	end
-	local v24 = v7.new(v23, p22)
-	local v25 = v24:expression(0)
-	v24:take("end")
+	local v22 = v7.new(v21, p20)
+	local v23 = v22:expression(0)
+	v22:take("end")
 	if value then
-		p22[value] = v25
+		p20[value] = v23
 	end
-	return v25
+	return v23
 end
-local v26 = {pi = 3.141592653589793}
+local v24 = {pi = 3.141592653589793}
 for _, v in {
 	"x = 2 + 3 * 4",
 	"y = (x - 4) ^ 2 / 2",
@@ -121,6 +118,6 @@ for _, v in {
 	"z + 1",
 	"3 $ 4"
 } do
-	local success, result = pcall(run, v, v26)
+	local success, result = pcall(run, v, v24)
 	print(v, "=>", if success then string.format("%.4g", result) else `error: {result}`)
 end

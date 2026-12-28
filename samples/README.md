@@ -27,8 +27,13 @@ function CameraShake.new(p1)
 	self.connection = nil
 	return self
 end
-function CameraShake:Shake(p2, p3, p4)
-	table.insert(self.shakes, {magnitude = p2, duration = p3, rotation = p4 or p2 * 0.5, started = os.clock()})
+function CameraShake:Shake(magnitude, duration, p2)
+	table.insert(self.shakes, {
+		magnitude = magnitude,
+		duration = duration,
+		rotation = p2 or magnitude * 0.5,
+		started = os.clock()
+	})
 	if not self.connection then
 		self.connection = RunService.RenderStepped:Connect(function()
 			self:_step()
@@ -37,7 +42,7 @@ function CameraShake:Shake(p2, p3, p4)
 end
 ```
 
-Parameter names aren't in the bytecode at debug level 1, so they come back as `p1`, `p2`. Everything else here is recovered: the module's name from the script, `self` from the constructor, methods from how they're called, and the service from `GetService`.
+Parameter names aren't in the bytecode at debug level 1, so they come back as `p1`, `p2`, or named after the field they're stored in. Everything else here is recovered: the module's name from the script, `self` from the constructor, methods from how they're called, and the service from `GetService`.
 
 To rebuild after a decompiler change:
 

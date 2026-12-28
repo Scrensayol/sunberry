@@ -1,81 +1,81 @@
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local RunService = game:GetService("RunService")
-local v1 = DataStoreService:GetDataStore("PlayerStats_v2")
-local v2 = {Coins = 100, Wins = 0}
-local v3 = {}
-local function withRetries(p4, p5)
-	local v6
+local dataStore = DataStoreService:GetDataStore("PlayerStats_v2")
+local v1 = {Coins = 100, Wins = 0}
+local v2 = {}
+local function withRetries(p3, p4)
+	local v5
 	for i = 1, 4 do
-		local success, result = pcall(p5)
+		local success, result = pcall(p4)
 		if success then
 			return true, result
 		end
-		v6 = result
-		warn(`{p4} failed (attempt {i}/{4}): {result}`)
+		v5 = result
+		warn(`{p3} failed (attempt {i}/{4}): {result}`)
 		task.wait(2 ^ i)
 	end
-	return false, v6
+	return false, v5
 end
-local function setupLeaderstats(p7, p8)
+local function setupLeaderstats(Parent, p6)
 	local folder = Instance.new("Folder")
 	folder.Name = "leaderstats"
-	for k, v in p8 do
+	for k, v in p6 do
 		local intValue = Instance.new("IntValue")
 		intValue.Name = k
 		intValue.Value = v
 		intValue.Parent = folder
 	end
-	folder.Parent = p7
+	folder.Parent = Parent
 end
-local function save(p9)
-	local v10 = v3[p9]
-	if not v10 then
+local function save(player)
+	local v7 = v2[player]
+	if not v7 then
 		return
 	end
-	local leaderstats = p9:FindFirstChild("leaderstats")
+	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
-		for v4 in v2 do
-			local v11 = leaderstats:FindFirstChild(v4)
-			if v11 then
-				v10[v4] = v11.Value
+		for v in v1 do
+			local v8 = leaderstats:FindFirstChild(v)
+			if v8 then
+				v7[v] = v8.Value
 			end
 		end
 	end
-	withRetries(`save {p9.UserId}`, function()
-		v1:UpdateAsync(`player_{p9.UserId}`, function()
-			return v10
+	withRetries(`save {player.UserId}`, function()
+		dataStore:UpdateAsync(`player_{player.UserId}`, function()
+			return v7
 		end)
 	end)
 end
 Players.PlayerAdded:Connect(function(player)
-	local v12, v13 = withRetries(`load {player.UserId}`, function()
-		return v1:GetAsync(`player_{player.UserId}`)
+	local v9, v10 = withRetries(`load {player.UserId}`, function()
+		return dataStore:GetAsync(`player_{player.UserId}`)
 	end)
-	if not v12 then
+	if not v9 then
 		player:Kick("Couldn't load your data, please rejoin.")
 		return
 	end
-	local v14 = table.clone(v2)
-	if type(v13) == "table" then
-		for k2, v5 in v13 do
-			if v2[k2] ~= nil then
-				v14[k2] = v5
+	local v11 = table.clone(v1)
+	if type(v10) == "table" then
+		for k, v in v10 do
+			if v1[k] ~= nil then
+				v11[k] = v
 			end
 		end
 	end
-	v3[player] = v14
-	setupLeaderstats(player, v14)
+	v2[player] = v11
+	setupLeaderstats(player, v11)
 end)
-Players.PlayerRemoving:Connect(function(player2)
-	save(player2)
-	v3[player2] = nil
+Players.PlayerRemoving:Connect(function(player)
+	save(player)
+	v2[player] = nil
 end)
 task.spawn(function()
 	while true do
 		task.wait(120)
-		for _, player3 in Players:GetPlayers() do
-			task.spawn(save, player3)
+		for _, player in Players:GetPlayers() do
+			task.spawn(save, player)
 		end
 	end
 end)
@@ -83,7 +83,7 @@ game:BindToClose(function()
 	if RunService:IsStudio() then
 		return
 	end
-	for _, player4 in Players:GetPlayers() do
-		save(player4)
+	for _, player in Players:GetPlayers() do
+		save(player)
 	end
 end)

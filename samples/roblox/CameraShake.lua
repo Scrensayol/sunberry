@@ -9,39 +9,42 @@ function CameraShake.new(p1)
 	self.connection = nil
 	return self
 end
-function CameraShake:Shake(p2, p3, p4)
-	table.insert(self.shakes, {magnitude = p2, duration = p3, rotation = p4 or p2 * 0.5, started = os.clock()})
+function CameraShake:Shake(magnitude, duration, p2)
+	table.insert(self.shakes, {
+		magnitude = magnitude,
+		duration = duration,
+		rotation = p2 or magnitude * 0.5,
+		started = os.clock()
+	})
 	if not self.connection then
 		self.connection = RunService.RenderStepped:Connect(function()
 			self:_step()
 		end)
 	end
 end
-function CameraShake:_offset(p5)
-	local zero = Vector3.zero
-	local zero2 = Vector3.zero
+function CameraShake:_offset(p3)
+	local zero, zero2 = Vector3.zero, Vector3.zero
 	for i = #self.shakes, 1, -1 do
-		local v6 = self.shakes[i]
-		local v7 = (p5 - v6.started) / v6.duration
-		if v7 >= 1 then
+		local v4 = self.shakes[i]
+		local v5 = (p3 - v4.started) / v4.duration
+		if v5 >= 1 then
 			table.remove(self.shakes, i)
-		else
-			local v8 = (1 - v7) ^ 2
-			local v9 = p5 * 18
-			zero += Vector3.new(math.noise(v9, self.seed, 0), math.noise(self.seed, v9, 0), math.noise(0, self.seed, v9)) * v6.magnitude * v8
-			zero2 += Vector3.new(math.noise(v9, 0, self.seed), math.noise(0, v9, self.seed), 0) * v6.rotation * v8
+			continue
 		end
+		local v6 = (1 - v5) ^ 2
+		local v7 = p3 * 18
+		zero += Vector3.new(math.noise(v7, self.seed, 0), math.noise(self.seed, v7, 0), math.noise(0, self.seed, v7)) * v4.magnitude * v6
+		zero2 += Vector3.new(math.noise(v7, 0, self.seed), math.noise(0, v7, self.seed), 0) * v4.rotation * v6
 	end
 	return zero, zero2
 end
 function CameraShake:_step()
-	local v10, v11 = self:_offset(os.clock())
+	local v8, v9 = self:_offset(os.clock())
 	if #self.shakes == 0 then
 		self:Stop()
 		return
 	end
-	local camera = self.camera
-	camera.CFrame *= CFrame.new(v10) * CFrame.Angles(math.rad(v11.X), math.rad(v11.Y), 0)
+	self.camera.CFrame *= CFrame.new(v8) * CFrame.Angles(math.rad(v9.X), math.rad(v9.Y), 0)
 end
 function CameraShake:Stop()
 	table.clear(self.shakes)

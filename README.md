@@ -7,20 +7,20 @@ A Luau decompiler that puts accuracy first. It turns Roblox bytecode back into s
 This is real output, from bytecode compiled without local names:
 
 ```lua
-function Tracker:Add(p2)
+function Tracker:Add(p1)
 	if #self.joined >= self.limit then
-		warn(`{p2.Name} is over the limit of {self.limit}`)
+		warn(`{p1.Name} is over the limit of {self.limit}`)
 		return false
 	end
-	table.insert(self.joined, p2)
+	table.insert(self.joined, p1)
 	return true
 end
 function Tracker:Start()
 	Players.PlayerAdded:Connect(function(player)
 		self:Add(player)
 	end)
-	for _, player2 in Players:GetPlayers() do
-		self:Add(player2)
+	for _, player in Players:GetPlayers() do
+		self:Add(player)
 	end
 end
 ```
