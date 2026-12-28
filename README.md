@@ -29,7 +29,7 @@ end
 
 Sunberry's core is written from scratch and works by undoing what Luau's compiler does, step by step.
 
-- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Sunberry's output was then compiled again and compared with the original bytecode, call by call and branch by branch. That way, 91,940 of their 92,200 functions (99.7%) are proven to do the same thing. The rest, in 30 scripts, couldn't be proven either way.
+- **Checked on real scripts.** All 21,149 scripts in a Roblox dump decompile to code that compiles. Compiled again, at the optimization level that fits each script best, 89,674 of their 92,255 functions (97.2%) give the same instructions, down to the registers (only line numbers and table sizes aren't compared). The rest were compared with the original call by call and branch by branch, and all but 36 are proven to do the same thing. Those 36, in 18 scripts, couldn't be proven either way.
 - **Tested by running it.** [Rosetta](https://github.com/Scrensayol/rosetta) compiles generated programs, decompiles them, and runs both versions to compare what they do. Results for Sunberry and other decompilers are on [rosetta.wtf](https://rosetta.wtf).
 - **It says when it can't.** If the new core can't handle a script, you get the original core's output under a comment saying it may not be exact. Bytecode that Luau itself couldn't run gets an error.
 
@@ -37,6 +37,7 @@ Sunberry's core is written from scratch and works by undoing what Luau's compile
 
 - Locals are named after what they hold: services, required modules, instances, and parameters of common Roblox events. Original names are used when the bytecode still has them.
 - Methods print as `function Class:Method()` with `self`, and modules are named after their script.
+- Local variables are where the source had them, even ones it could have done without. So are `local a, b = f()`, `if` expressions and `x and y`.
 - Small functions that the compiler copied into their callers at `-O2` turn back into calls.
 - `x += 1` and `` `{name} joined` `` print that way, instead of `x = x + 1` and a `format` call.
 
