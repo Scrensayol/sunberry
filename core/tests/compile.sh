@@ -13,6 +13,10 @@ for source in "$root"/core/tests/cases/*.luau "$root"/luau-lifter/tests/cases/*.
 		"$rosetta" compile "$source" --profile "$profile" -o "$root/core/tests/cases/$name.$profile.luauc"
 	done
 done
+for profile in O1g1 O2g2; do
+	"$rosetta" compile "$root/core/tests/deep/nested_chain.luau" --profile "$profile" -o "$root/core/tests/deep/nested_chain.$profile.luauc"
+done
+"$rosetta" compile "$root/core/tests/deep/nested_chain.luau" --profile O2g0 -o "$root/core/tests/refused/too_long.luauc"
 # (at O0 nothing is folded, so a `return` is always one the source had)
 for name in laid_out flattened known_tests; do
 	"$rosetta" compile "$root/core/tests/cases/$name.luau" --profile O0g1 -o "$root/core/tests/cases/$name.O0g1.luauc"

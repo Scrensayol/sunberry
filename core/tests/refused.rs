@@ -15,3 +15,15 @@ fn no_source_is_the_same() {
         }
     }
 }
+
+// Functions 22 deep, each pasted into the one around it, without the line numbers that tell: every
+// level doubles what there is to print. It says so at once, and nothing else is tried
+#[test]
+fn too_long() {
+    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/refused/too_long.luauc")).unwrap();
+    match sunberry_core::decompile(&data, 1) {
+        Err(e @ sunberry_core::Error::TooLong) => assert!(e.is_broken()),
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok(text) => panic!("{} lines", text.lines().count()),
+    }
+}

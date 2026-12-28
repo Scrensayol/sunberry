@@ -36,6 +36,9 @@ pub enum Error {
     Invalid { proto: usize, pc: usize, what: String },
     // bytecode the core can't turn into source yet (or ever); never a wrong guess
     Unsupported { proto: usize, pc: usize, what: String },
+    // source of hundreds of megabytes: Luau pasted closures into closures, and each level doubles
+    // what there is to write out. The old core runs out of memory on these
+    TooLong,
 }
 
 impl fmt::Display for Error {
@@ -44,12 +47,13 @@ impl fmt::Display for Error {
             Error::Read(e) => write!(f, "can't read bytecode: {e}"),
             Error::Invalid { proto, pc, what } => write!(f, "broken bytecode in function {proto} at pc {pc}: {what}"),
             Error::Unsupported { proto, pc, what } => write!(f, "unsupported in function {proto} at pc {pc}: {what}"),
+            Error::TooLong => write!(f, "too long: with every function Luau pasted into another written out, this script would be more than a million statements"),
         }
     }
 }
 
 impl Error {
-    // there is no right source for it, from this core or any other
+    // there is no right source for it, from this core or any other (or none short enough to use)
     pub fn is_broken(&self) -> bool {
         !matches!(self, Error::Unsupported { .. })
     }
@@ -413,7 +417,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     shape::unwrap(&mut functions);
     // inlined closures nested a few deep would print as hundreds of megabytes of source
     if names::printed_statements(&functions, chunk.main) > 1_000_000 {
-        return Err(Error::Unsupported { proto: chunk.main, pc: 0, what: "inlined closures that would print as more than a million statements".into() });
+        return Err(Error::TooLong);
     }
     let protos = chunk.protos.iter().map(|p| p.debug_name.clone()).collect::<Vec<_>>();
     let known = functions.iter().map(|f| f.names.iter().map(Option::is_some).collect::<Vec<_>>()).collect::<Vec<_>>();

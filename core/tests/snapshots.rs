@@ -26,6 +26,13 @@ fn classes() {
     compare("tests/classes");
 }
 
+// Apart because Rosetta runs the old core on tests/cases too, and that takes all the memory there is
+// for functions this deep without line numbers
+#[test]
+fn deep() {
+    compare("tests/deep");
+}
+
 fn compare(dir: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let update = std::env::var_os("UPDATE_SNAPSHOTS").is_some();
