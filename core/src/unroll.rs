@@ -98,7 +98,8 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
     let mut out = Vec::new();
     let mut k = 0;
     while k < tokens.len() {
-        let found = (1..=MOST_INSNS.min((tokens.len() - k) / 2)).find_map(|n| {
+        let most = MOST_INSNS.min((tokens.len() - k) / 2);
+        let repeats = |n: usize| {
             // (quick to rule out)
             if tokens[k] != tokens[k + n] {
                 return None;
@@ -113,7 +114,14 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
             let body = &tokens[k..k + n];
             let alone = |t: &(Op, u8, u32, u32)| on_line.get(&t.3).is_none_or(|all| all.iter().all(|&j| body.contains(&tokens[j])));
             (copies >= least && body.iter().any(does) && (lines.is_none() || body.iter().all(alone)) && !inlined(&insns[k..k + n])).then_some((n, copies))
-        });
+        };
+        // (with lines, only what's on the same one can be the same)
+        let found = if lines.is_some() {
+            let same = &on_line[&tokens[k].3];
+            same[same.partition_point(|&j| j <= k)..].iter().map(|j| j - k).take_while(|&n| n <= most).find_map(repeats)
+        } else {
+            (1..=most).find_map(repeats)
+        };
         let Some((n, copies)) = found else {
             k += 1;
             continue;

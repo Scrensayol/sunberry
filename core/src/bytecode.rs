@@ -250,7 +250,7 @@ impl Proto {
     }
 
     pub fn insns(&self) -> Vec<Insn> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.code.len());
         let mut pc = 0;
         while pc < self.code.len() {
             let insn = self.insn(pc);
