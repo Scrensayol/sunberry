@@ -1,6 +1,5 @@
 local function scan(p1)
-	local v2 = 0
-	local v3 = {}
+	local v2, v3 = 0, {}
 	local v4 = 1
 	while v4 <= #p1 do
 		local v5 = string.sub(p1, v4, v4)

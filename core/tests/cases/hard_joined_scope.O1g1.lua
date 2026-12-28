@@ -66,10 +66,7 @@ if __rosetta then
 end
 local function lookup(p14, p15)
 	local v16 = p14[p15]
-	if v16 then
-		return v16 .. "!"
-	end
-	return "missing"
+	return if v16 then v16 .. "!" else "missing"
 end
 local v17 = {a = "x", b = "y"}
 print(lookup(v17, "a"), lookup(v17, "z"))

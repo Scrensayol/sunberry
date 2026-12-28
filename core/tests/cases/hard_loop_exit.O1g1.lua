@@ -9,26 +9,27 @@ repeat
 	end
 until v2 >= 4
 local v3 = {}
-for i = 1, 4 do
-	local v4 = i * 2
-	v3[i] = function(p5)
-		v4 += p5
-		return i + v4
+local v4 = 1
+v2 = 4
+for i = v4, v2 do
+	local v5 = i * 2
+	v3[i] = function(p6)
+		v5 += p6
+		return i + v5
 	end
 end
 out("L12", v3[1](1), v3[1](1), v3[4](2))
-local v6 = {}
-local v7 = 0
-while v7 < 4 do
-	v7 += 1
-	local v8 = v7 * 10
-	if v7 ~= 2 then
-		v6[v7] = function()
-			v8 += 1
-			return v8, v7
+local v7, v8 = {}, 0
+while v8 < 4 do
+	v8 += 1
+	local v9 = v8 * 10
+	if v8 ~= 2 then
+		v7[v8] = function()
+			v9 += 1
+			return v9, v8
 		end
 	end
 end
-out("L13", v6[1](), v6[1](), v6[4] and v6[4](), v7)
+out("L13", v7[1](), v7[1](), v7[4] and v7[4](), v8)
 if "hello" >= ("back\\slashAA"):lower() then
 end

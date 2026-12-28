@@ -2,7 +2,8 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local function onCharacter(p1)
-	p1:WaitForChild("Humanoid").Died:Connect(function()
+	local Humanoid = p1:WaitForChild("Humanoid")
+	Humanoid.Died:Connect(function()
 		print(p1.Name, "died")
 	end)
 end
@@ -20,7 +21,8 @@ workspace.ChildAdded:Connect(function(child)
 		child.Anchored = true
 	end
 end)
-workspace:WaitForChild("Pad").Touched:Connect(function(hit)
+local Pad = workspace:WaitForChild("Pad")
+Pad.Touched:Connect(function(hit)
 	local playerFromCharacter = Players:GetPlayerFromCharacter(hit.Parent)
 	if playerFromCharacter then
 		print(playerFromCharacter.Name, "touched the pad")

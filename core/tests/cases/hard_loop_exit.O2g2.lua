@@ -16,8 +16,8 @@ for i = 1, 4 do
 	end
 end
 out("L12", fs82[1](1), fs82[1](1), fs82[4](2))
-local w = 0
 local gs83 = {}
+local w = 0
 while w < 4 do
 	w += 1
 	local c = w * 10

@@ -1,3 +1,4 @@
+local flags = {force = false, edge = true}
 local layers = {
 	get = function(_, key)
 		return {fromEdge = key == "edge"}
@@ -6,7 +7,6 @@ local layers = {
 local urls = {}
 urls.delivery = "https://delivery/"
 urls.plain = "https://plain/"
-local flags = {force = false, edge = true}
 local function resolveHost()
 	if flags.force then
 		return urls.delivery
@@ -38,7 +38,7 @@ local function hasName(names, name)
 	return false
 end
 local function matches(schema, value)
-	if not (schema.kind == value.kind and (schema.name == nil or hasName(schema.name, value.name))) then
+	if schema.kind ~= value.kind or schema.name ~= nil and not hasName(schema.name, value.name) then
 		return "no"
 	end
 	return "yes"
@@ -88,8 +88,8 @@ local root = {name = ""}
 local mid = {name = "a.b", parent = root}
 local leaf = {name = "c", parent = mid}
 print(pathOf(leaf, {{node = mid, segment = "M"}}), pathOf(leaf, {}))
-local misses = 0
 local picks = {}
+local misses = 0
 local function pick(x)
 	local hit = if x > 2 then x * 10 else nil
 	if hit ~= nil then
@@ -118,13 +118,13 @@ misses += 1
 misses += 100
 print(table.concat(picks, ","), misses)
 local function walk(list)
+	local out = {}
 	local i = 0
 	local stack = list
-	local out = {}
 	repeat
 		i += 1
 		local v = stack[i]
-		if not (v == nil or v == false) then
+		if v ~= nil and v ~= false then
 			table.insert(out, v)
 		end
 	until #stack <= i

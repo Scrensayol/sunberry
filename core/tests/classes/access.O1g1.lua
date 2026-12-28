@@ -18,10 +18,11 @@ local class Box
 			if self:_full() then
 				Box._log("full at", v)
 				return false, v
-			elseif v ~= nil then
-				self._field2 += 1
-				self._field1[self._field2] = v
+			elseif v == nil then
+				continue
 			end
+			self._field2 += 1
+			self._field1[self._field2] = v
 		end
 		return true
 	end
@@ -52,14 +53,14 @@ local class Box
 		end
 		repeat
 			self._field2 = 0
-		until self._field2 == 0
+			local v6 = self._field2 == 0
+		until v6
 	end
 end
-local v6 = Box(3)
-local v7 = Box(2)
-print(v6:add(1, 2))
-print(v7:add("stop", "x", "y"))
-print(v6:merge(v7))
-print(v6:raw({_items = "plain", _other = 2}))
-v6:drain()
-print(v6:merge(v7))
+local v7, v8 = Box(3), Box(2)
+print(v7:add(1, 2))
+print(v8:add("stop", "x", "y"))
+print(v7:merge(v8))
+print(v7:raw({_items = "plain", _other = 2}))
+v7:drain()
+print(v7:merge(v8))

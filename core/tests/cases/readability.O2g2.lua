@@ -34,5 +34,9 @@ print(table.concat(keys))
 local name = items[3] and items[3].kind or "none"
 print(name)
 local x
-x = if #items > 1 then "many" else "few"
+if #items > 1 then
+	x = "many"
+else
+	x = "few"
+end
 print(x)

@@ -9,6 +9,7 @@ local function report(p3, p4, p5)
 	v2 += p3
 	table.insert(v1, p4)
 end
+local v6 = {amount = 3, where = "here"}
 local function finish()
 	report(3, "here", "done")
 	report(3, "here", "early")
@@ -16,4 +17,3 @@ local function finish()
 end
 finish()
 print(v2, table.concat(v1, ","))
-local v6 = {amount = 3, where = "here"}

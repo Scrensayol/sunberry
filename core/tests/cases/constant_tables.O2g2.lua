@@ -6,22 +6,13 @@ local function days(n, unit)
 	return n * (DAYS[unit] or 30)
 end
 local function mode(closed)
-	if closed then
-		return 1
-	end
-	return 2
+	return if closed then 1 else 2
 end
 local function changed(up)
-	if up then
-		return CHANGED.high
-	end
-	return CHANGED.low
+	return if up then CHANGED.high else CHANGED.low
 end
 local function passed(up)
-	if up then
-		return PASSED.high
-	end
-	return PASSED.low
+	return if up then PASSED.high else PASSED.low
 end
 local function touch(t)
 	t.high += 10

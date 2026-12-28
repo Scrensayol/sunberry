@@ -40,21 +40,23 @@ end
 local v1 = print
 local v2 = f(true, {1, 3, 4})
 local v3 = f(true, {1})
+local v4 = {9}
 v1(v2, v3, f())
 local out = {}
-local v4 = {9}
 for i = 1, 4 do
 	for j = 1, 4 do
 		if i < j then
 			break
 		end
-		if (i + j) % 2 ~= 1 then
-			table.insert(out, i * 10 + j)
+		if (i + j) % 2 == 1 then
+			continue
 		end
+		table.insert(out, i * 10 + j)
 	end
-	if i ~= 3 then
-		table.insert(out, -i)
+	if i == 3 then
+		continue
 	end
+	table.insert(out, -i)
 end
 print(table.concat(out, ","))
 local function g(n)
@@ -62,12 +64,13 @@ local function g(n)
 	local s = 0
 	while i < n do
 		i += 1
-		if i % 3 ~= 0 then
-			if s > 20 then
-				break
-			end
-			s += i
+		if i % 3 == 0 then
+			continue
 		end
+		if s > 20 then
+			break
+		end
+		s += i
 	end
 	return i, s
 end
@@ -98,11 +101,12 @@ print(any_neg({{1, 2}, {3, -4, -5}}), any_neg({{1}}))
 local fs = {}
 for i = 1, 3 do
 	local j = i * 2
-	if i ~= 2 then
-		table.insert(fs, function()
-			return i + j
-		end)
+	if i == 2 then
+		continue
 	end
+	table.insert(fs, function()
+		return i + j
+	end)
 end
 local r = {}
 for _, f2 in fs do

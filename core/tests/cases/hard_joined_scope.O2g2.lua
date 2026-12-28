@@ -63,10 +63,7 @@ if __rosetta then
 end
 local function lookup(t2, k)
 	local v = t2[k]
-	if v then
-		return v .. "!"
-	end
-	return "missing"
+	return if v then v .. "!" else "missing"
 end
 local map = {a = "x", b = "y"}
 print(lookup(map, "a"), lookup(map, "z"))

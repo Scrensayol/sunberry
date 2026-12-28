@@ -1,5 +1,4 @@
-local v1 = 1
-local v2 = 2
+local v1, v2 = 1, 2
 v1 = (v1 * 2 + v2) % 65521
 local bxor = v2 + 0
 local v3
@@ -256,7 +255,8 @@ function v3(p42)
 		else bit32.band(v43, v44)
 	v1 = (v1 * 4 + v45) % 65521
 end
-local v46 = v2 + 19
+local bxor2 = v2
+local v46 = bxor2 + 19
 if type(v1) == "number" then
 	local v47 = v1
 	bxor = bit32.bxor
@@ -266,7 +266,7 @@ else
 	bxor = bit32.band
 	bxor = bxor(v48, v46)
 end
-local bxor2 = bxor
+bxor2 = bxor
 bxor = v1 * 4 + bxor2
 v1 = bxor % 65521
 local bxor3 = v2 + 21

@@ -17,8 +17,7 @@ local function finish()
 	report()
 	report()
 end
-local amount = v4.amount
-local where = v4.where
+local amount, where = v4.amount, v4.where
 table.insert(v1, "report")
 v2 += amount
 table.insert(v1, where)

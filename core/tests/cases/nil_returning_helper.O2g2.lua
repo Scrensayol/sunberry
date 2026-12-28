@@ -9,7 +9,7 @@ local function hasName(names, name)
 	inner()
 end
 local function matches(schema, value)
-	if not (schema.kind == value.kind and (schema.name == nil or hasName(schema.name, value.name))) then
+	if schema.kind ~= value.kind or schema.name ~= nil and not hasName(schema.name, value.name) then
 		return "no"
 	end
 	return "yes"

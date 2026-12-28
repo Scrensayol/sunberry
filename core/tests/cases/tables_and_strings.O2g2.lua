@@ -11,17 +11,16 @@ local function minMax(...)
 	end
 	return lo, hi
 end
-local settings = {
-	volume = 0.8,
-	keybinds = {jump = "Space", sprint = "LeftShift"},
-	tags = {"fast", "quiet"},
-	[10] = "ten"
-}
+local v1 = {}
+v1.volume = 0.8
+v1.keybinds = {jump = "Space", sprint = "LeftShift"}
+v1.tags = {"fast", "quiet"}
+v1[10] = "ten"
 local lo, hi = minMax(4, 8, 15, 16, 23, 42)
-local summary = `range {lo}..{hi}, volume {settings.volume * 100}%`
-print(summary, #settings.tags, settings.keybinds.jump, settings[10])
+local summary = `range {lo}..{hi}, volume {v1.volume * 100}%`
+print(summary, #v1.tags, v1.keybinds.jump, v1[10])
 local parts = {}
-for name, key in pairs(settings.keybinds) do
+for name, key in pairs(v1.keybinds) do
 	parts[#parts + 1] = name .. "=" .. key
 end
 table.sort(parts)

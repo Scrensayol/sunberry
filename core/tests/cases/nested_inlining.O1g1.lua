@@ -4,7 +4,9 @@ local v3 = {
 		return {fromEdge = p2 == "edge"}
 	end
 }
-local v4 = {delivery = "https://delivery/", plain = "https://plain/"}
+local v4 = {}
+v4.delivery = "https://delivery/"
+v4.plain = "https://plain/"
 local function resolveHost()
 	if v1.force then
 		return v4.delivery
@@ -36,7 +38,7 @@ local function hasName(name, p7)
 	return false
 end
 local function matches(p8, p9)
-	if not (p8.kind == p9.kind and (p8.name == nil or hasName(p8.name, p9.name))) then
+	if p8.kind ~= p9.kind or p8.name ~= nil and not hasName(p8.name, p9.name) then
 		return "no"
 	end
 	return "yes"
@@ -86,8 +88,7 @@ local v16 = {name = ""}
 local v17 = {name = "a.b", parent = v16}
 local v18 = {name = "c", parent = v17}
 print(pathOf(v18, {{node = v17, segment = "M"}}), pathOf(v18, {}))
-local v19 = {}
-local v20 = 0
+local v19, v20 = {}, 0
 local function pick(p21)
 	local v22 = if p21 > 2 then p21 * 10 else nil
 	if v22 ~= nil then
@@ -113,13 +114,11 @@ onInput("click", 9, true)
 onInput("touch", 0, false)
 print(table.concat(v19, ","), v20)
 local function walk(p26)
-	local v27 = {}
-	local v28 = 0
-	local v29 = p26
+	local v27, v28, v29 = {}, 0, p26
 	repeat
 		v28 += 1
 		local v30 = v29[v28]
-		if not (v30 == nil or v30 == false) then
+		if v30 ~= nil and v30 ~= false then
 			table.insert(v27, v30)
 		end
 	until #v29 <= v28

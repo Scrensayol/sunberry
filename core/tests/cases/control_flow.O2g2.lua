@@ -40,9 +40,10 @@ for _, word in ipairs({
 	"b",
 	"a"
 }) do
-	if word ~= "c" then
-		counts[word] = (counts[word] or 0) + 1
+	if word == "c" then
+		continue
 	end
+	counts[word] = (counts[word] or 0) + 1
 end
 for key, value in pairs(counts) do
 	print(key, value, classify(value))

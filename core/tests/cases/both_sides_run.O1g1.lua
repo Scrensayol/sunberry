@@ -1,10 +1,7 @@
 local v1 = {}
 local function name(p2)
 	v1[#v1 + 1] = p2
-	if p2 == "none" then
-		return nil
-	end
-	return p2
+	return if p2 == "none" then nil else p2
 end
 local v3 = {get = name}
 local function shown(p4)

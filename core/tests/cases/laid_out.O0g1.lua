@@ -28,14 +28,22 @@ local function guards(p7)
 	print("neither")
 end
 local function pick(p8)
-	return if p8 > 2 then "big" elseif p8 < 0 then "negative" else "small"
+	local v9
+	if p8 > 2 then
+		v9 = "big"
+	elseif p8 < 0 then
+		v9 = "negative"
+	else
+		v9 = "small"
+	end
+	return v9
 end
-local function clean(p9)
-	p9 = p9 or "  nothing "
-	p9 = string["gsub"](p9, "^%s+", "")
-	local v10 = string["gsub"](p9, "%s+$", "")
+local function clean(p10)
+	p10 = p10 or "  nothing "
+	p10 = string["gsub"](p10, "^%s+", "")
+	p10 = string["gsub"](p10, "%s+$", "")
 	return function()
-		v1.count += #v10
+		v1.count += #p10
 		return v1.count
 	end
 end

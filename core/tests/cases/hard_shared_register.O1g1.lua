@@ -18,16 +18,30 @@ local function f(p1, p2)
 end
 f(4, 6)
 local function g(p5, p6, p7)
-	local v8 = if p5 > 1 then 0 + p6 * 2 else 0 - p7 * 3
-	if p5 > 2 then
-		v8 = p6 * 4 + v8
+	local v8 = 0
+	if p5 > 1 then
+		local v9 = p6 * 2
+		v8 += v9
 	else
-		v8 = p7 * 5 - v8
+		local v10 = p7 * 3
+		v8 -= v10
+	end
+	if p5 > 2 then
+		local v11 = p6 * 4
+		v11 += v8
+		v8 = v11
+	else
+		local v12 = p7 * 5
+		v12 -= v8
+		v8 = v12
 	end
 	if p5 > 3 then
-		v8 += #tostring(p6)
-		return v8
+		local v13 = tostring(p6)
+		v8 += #v13
+	else
+		local v14 = {p7}
+		v8 += #v14
 	end
-	return v8 + #{p7}
+	return v8
 end
 print(g(1, 2, 3), g(3, 2, 3), g(4, 2, 3))

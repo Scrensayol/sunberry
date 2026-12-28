@@ -1,4 +1,5 @@
-local v1 = {util = {}}
+local v1 = {}
+v1.util = {}
 local function area(p2, p3)
 	return p2 * p3
 end
@@ -32,5 +33,10 @@ end
 print(table.concat(v8))
 local v9 = v6[3] and v6[3].kind or "none"
 print(v9)
-local v10 = if #v6 > 1 then "many" else "few"
+local v10
+if #v6 > 1 then
+	v10 = "many"
+else
+	v10 = "few"
+end
 print(v10)

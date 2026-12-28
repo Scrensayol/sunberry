@@ -28,24 +28,27 @@ local function guards(p7)
 	print("neither")
 end
 local function pick(p8)
+	local v9
 	if p8 > 2 then
-		return "big"
+		v9 = "big"
+		return v9
 	elseif p8 < 0 then
 		return "negative"
 	end
-	return "small"
+	local v10 = "small"
+	return v10
 end
-local function clean(p9)
-	p9 = p9 or "  nothing "
-	p9 = string.gsub(p9, "^%s+", "")
-	local v10 = string.gsub(p9, "%s+$", "")
+local function clean(p11)
+	p11 = p11 or "  nothing "
+	p11 = string.gsub(p11, "^%s+", "")
+	p11 = string.gsub(p11, "%s+$", "")
 	return function()
-		v1.count += #v10
+		v1.count += #p11
 		return v1.count
 	end
 end
-local function half(p11)
-	return p11 / 2
+local function half(p12)
+	return p12 / 2
 end
 chain("sum", 1, 2)
 chain("text", 1, 2)

@@ -44,33 +44,34 @@ for i = 1, 4 do
 		if i < i2 then
 			break
 		end
-		if (i + i2) % 2 ~= 1 then
-			table.insert(v9, i * 10 + i2)
+		if (i + i2) % 2 == 1 then
+			continue
 		end
+		table.insert(v9, i * 10 + i2)
 	end
-	if i ~= 3 then
-		table.insert(v9, -i)
+	if i == 3 then
+		continue
 	end
+	table.insert(v9, -i)
 end
 print(table.concat(v9, ","))
 local function g(p10)
-	local v11 = 0
-	local v12 = 0
+	local v11, v12 = 0, 0
 	while v11 < p10 do
 		v11 += 1
-		if v11 % 3 ~= 0 then
-			if v12 > 20 then
-				break
-			end
-			v12 += v11
+		if v11 % 3 == 0 then
+			continue
 		end
+		if v12 > 20 then
+			break
+		end
+		v12 += v11
 	end
 	return v11, v12
 end
 print(g(5), g(100))
 local function h(p13)
-	local v14 = 0
-	local v15 = {}
+	local v14, v15 = 0, {}
 	repeat
 		v14 += 1
 		if v14 ~= 2 then
@@ -94,11 +95,12 @@ print(any_neg({{1, 2}, {3, -4, -5}}), any_neg({{1}}))
 local v17 = {}
 for i = 1, 3 do
 	local v18 = i * 2
-	if i ~= 2 then
-		table.insert(v17, function()
-			return i + v18
-		end)
+	if i == 2 then
+		continue
 	end
+	table.insert(v17, function()
+		return i + v18
+	end)
 end
 local v19 = {}
 for _, v in v17 do

@@ -10,55 +10,55 @@ function v1.new(x)
 	return self
 end
 function v1:clone()
-	return setmetatable({x = self.x}, v1)
+	local v3 = setmetatable({x = self.x}, v1)
+	return v3
 end
 function v1:spawner()
-	return function(p3)
-		return setmetatable({x = self.x + p3}, v1)
+	return function(p4)
+		local v5 = setmetatable({x = self.x + p4}, v1)
+		return v5
 	end
 end
-local v4 = setmetatable({}, {__index = v1})
-v4.__index = v4
-function v4.new(p5)
-	local self = setmetatable(v1.new(p5), v4)
+local v6 = setmetatable({}, {__index = v1})
+v6.__index = v6
+function v6.new(p7)
+	local self = setmetatable(v1.new(p7), v6)
 	self.sub = true
 	return self
 end
 local function signal()
-	local v6 = {}
+	local v8 = {}
 	return {
-		Connect = function(_, p7)
-			table.insert(v6, p7)
+		Connect = function(_, p9)
+			table.insert(v8, p9)
 		end,
 		Fire = function(_, ...)
-			for _, v in v6 do
+			for _, v in v8 do
 				v(...)
 			end
 		end
 	}
 end
-local v8 = {PlayerAdded = signal(), Stepped = signal()}
-local v9 = {}
+local v10 = {PlayerAdded = signal(), Stepped = signal()}
+local v11 = {}
 local function onStep(time, deltaTime)
-	table.insert(v9, time + deltaTime)
+	table.insert(v11, time + deltaTime)
 end
-v8.PlayerAdded:Connect(function(player)
-	table.insert(v9, player .. " joined")
+v10.PlayerAdded:Connect(function(player)
+	table.insert(v11, player .. " joined")
 end)
-v8.Stepped:Connect(onStep)
-v8.PlayerAdded:Fire("luna")
-v8.Stepped:Fire(1, 0.5)
-local v10 = {
-	GetChildren = function(_)
-		return {"a", "b", "c"}
-	end
-}
-for _, child in v10:GetChildren() do
-	table.insert(v9, child)
+v10.Stepped:Connect(onStep)
+v10.PlayerAdded:Fire("luna")
+v10.Stepped:Fire(1, 0.5)
+local v12 = {}
+function v12:GetChildren()
+	return {"a", "b", "c"}
 end
-for i, child in ipairs(v10:GetChildren()) do
-	table.insert(v9, i .. child)
+for _, child in v12:GetChildren() do
+	table.insert(v11, child)
 end
-local v11 = v1.new(2)
-local v12 = v4.new(5)
-print(v11.get(), v11:clone().x, v11:spawner()(3).x, v12.sub, v12.get(), table.concat(v9, ","))
+for i, child in ipairs(v12:GetChildren()) do
+	table.insert(v11, i .. child)
+end
+local v13, v14 = v1.new(2), v6.new(5)
+print(v13.get(), v13:clone().x, v13:spawner()(3).x, v14.sub, v14.get(), table.concat(v11, ","))

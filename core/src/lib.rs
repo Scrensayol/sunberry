@@ -27,6 +27,7 @@ pub use print::{Casing, Style};
 use rayon::prelude::*;
 
 use std::fmt;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -199,6 +200,7 @@ fn settled(chunk: &bytecode::Chunk) -> Option<bytecode::Chunk> {
             return None;
         }
         let mut out = chunk.clone();
+        out.laid_out = true;
         for (id, ns) in untangled.into_iter().enumerate() {
             let Some(ns) = ns else { continue };
             let fits = SHAPES.iter().find_map(|&shape| {
@@ -241,6 +243,7 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
             let attempt = std::panic::catch_unwind(|| {
                 let mut normal = chunk.clone();
                 normal.retry = !rewritten || i > 0;
+                normal.laid_out = true;
                 let mut changed = false;
                 for (p, ns) in normal.protos.iter_mut().zip(cleaned) {
                     changed |= normalize::lay_out(p, ns.clone(), shape);
@@ -274,6 +277,7 @@ fn decompile_shapes(chunk: &bytecode::Chunk, script: Naming, roblox: bool) -> Re
         let mixed = std::panic::catch_unwind(|| {
             let mut chunk = chunk.clone();
             chunk.retry = true;
+            chunk.laid_out = true;
             let mut variants = vec![chunk.clone()];
             let ways = further.iter().chain([&cleaned]).flat_map(|c| SHAPES.iter().map(move |s| (c, s))).collect::<Vec<_>>();
             let functions = (0..chunk.protos.len())
@@ -350,13 +354,13 @@ fn decompile_flat(chunk: &bytecode::Chunk, script: Naming, roblox: bool, lost: V
             .into_par_iter()
             .map(|id| {
                 if !created[id] {
-                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() });
+                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() });
                 }
                 if cells.flat[id] {
                     return flat::lift(chunk, id, &cells);
                 }
                 lift::lift(chunk, id, None).map(|l| {
-                    let mut f = l.function;
+                    let mut f = lift::keep(chunk, id, None, &l).unwrap_or(l.function);
                     flat::use_cells(&mut f.body, &cells.upvalues[id]);
                     f
                 })
@@ -427,6 +431,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     });
     let about = about.collect::<Vec<_>>();
     functions.iter_mut().for_each(types::settle);
+    functions.iter_mut().for_each(shape::pair);
     // (whether it's Roblox's code: its bytecode, or a global only Roblox has)
     let objects = functions.iter().enumerate().flat_map(|(id, f)| types::objects(f).map(move |l| (id, l))).collect::<map::HashSet<_>>();
     let classes = Some(objects).filter(|o| script.style.types && !o.is_empty()).map(|objects| {
@@ -476,26 +481,31 @@ fn restyle_names(functions: &mut [ast::Function], known: &[Vec<bool>], protos: &
 // what it creates and where only then, so the second lifts run again with that known.
 fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -> Result<Vec<ast::Function>, Error> {
     if std::env::var_os("SUNBERRY_NO_DEINLINE").is_some() {
-        return lifted.into_iter().map(|l| l.map(|l| l.function)).collect();
+        return lifted.into_iter().enumerate().map(|(id, l)| l.map(|l| lift::keep(chunk, id, None, &l).unwrap_or(l.function))).collect();
     }
     let n = chunk.protos.len();
     let created = created(chunk);
     let mut errors = Vec::new();
+    let mut unaided = Vec::with_capacity(n);
     let (mut functions, mut raw): (Vec<_>, Vec<_>) = lifted
         .into_iter()
         .enumerate()
         .map(|(id, l)| match l {
-            Ok(l) => {
-                let raw = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body: l.raw };
-                (l.function, raw)
+            Ok(mut l) => {
+                let body = std::mem::take(&mut l.raw);
+                let raw = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body };
+                let function = l.function.clone();
+                unaided.push(Some(l));
+                (function, raw)
             }
             Err(e) => {
+                unaided.push(None);
                 // a function nothing creates is never printed, so it can't refuse the script
                 if created[id] {
                     errors.push((id, e));
                 }
                 let proto = &chunk.protos[id];
-                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() };
+                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() };
                 (empty, inline::Raw { ok: false, params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), flags: Vec::new() })
             }
         })
@@ -549,12 +559,33 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     if let Some(e) = first_error(&|id| ok[id]) {
         return Err(e);
     }
-    for (id, ok) in ok.into_iter().enumerate() {
+    for (id, &ok) in ok.iter().enumerate() {
         if !ok {
             out[id] = first[id].clone();
         }
     }
+    let base_ok = ok;
     let base_out = out;
+    // What's printed: every function again, now with the source's locals kept, from the lift that
+    // was settled on (`lifts`, each with what it was lifted with; its first where that didn't work)
+    let keep = |folded: Vec<ast::Function>, lifts: &[Option<&lift::Lifted>], with: &[&inline::Ctx], last: &inline::Ctx| -> Vec<ast::Function> {
+        let kept = (0..n).into_par_iter().map(|id| match lifts[id] {
+            Some(l) => lift::keep(chunk, id, Some(with[id]), l),
+            None => lift::keep(chunk, id, None, unaided[id].as_ref()?),
+        });
+        let kept = kept.collect::<Vec<_>>();
+        if kept.iter().all(Option::is_none) {
+            return folded;
+        }
+        let as_is = |id: usize| lifts[id].map_or_else(|| first[id].clone(), |l| l.function.clone());
+        let mut out = kept.into_iter().enumerate().map(|(id, f)| f.unwrap_or_else(|| as_is(id))).collect::<Vec<_>>();
+        let extra = lifts.iter().map(|l| l.map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
+        if inline::add_captures(chunk, last, &mut out, &extra).contains(&false) { folded } else { out }
+    };
+    let base = |second: &[Option<lift::Lifted>], ctx: &inline::Ctx| {
+        let lifts = second.iter().zip(&base_ok).map(|(l, &ok)| l.as_ref().filter(|_| ok)).collect::<Vec<_>>();
+        keep(base_out.clone(), &lifts, &vec![ctx; n], ctx)
+    };
 
     // Copies of a function whose own inlined calls were made back into calls (one level deeper)
     // are matched against those later bodies too, but only after the first body finds nothing:
@@ -571,7 +602,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
         }
     }
     if alts.iter().all(Vec::is_empty) && primary_extra.iter().all(Vec::is_empty) {
-        return Ok(base_out);
+        return Ok(base(&second, &ctx));
     }
     // (a function is lifted again when one it may have a copy of has a new body, or when it has a
     // newly found copy that may be inside another one)
@@ -584,21 +615,25 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     };
     let mut fresh: Vec<bool> = (0..n).map(|id| !alts[id].is_empty() || !primary_extra[id].is_empty()).collect();
     if targeted(&ctx, &fresh, &grown, &|_| false).is_empty() {
-        return Ok(base_out);
+        return Ok(base(&second, &ctx));
     }
+    let base_ctx = Arc::new(ctx);
+    // the best lift of each function so far, and what it was lifted with
     let mut best = second;
+    let mut best_with = vec![base_ctx.clone(); n];
+    let mut replaced = map::HashMap::default();
     let mut rounds = 0;
     // (each round finds copies one level further out. It's only a chain of functions in functions
     // that takes many, and those are short)
     let size = |id: usize| chunk.protos[id].code.len();
     let mut work = 0;
-    let mut ctx_final = ctx;
+    let mut ctx_final = base_ctx.clone();
     let mut improved = false;
     loop {
         if rounds >= 4 && work > 4_000_000 {
             break;
         }
-        let c = inline::context(chunk, raw.clone(), &functions, primary_extra.clone(), alts.clone(), known.clone());
+        let c = Arc::new(inline::context(chunk, raw.clone(), &functions, primary_extra.clone(), alts.clone(), known.clone()));
         let todo = targeted(&c, &fresh, &grown, &|q| !alts[q].is_empty() || !primary_extra[q].is_empty());
         work += (0..n).map(size).sum::<usize>() + 50 * todo.iter().map(|&id| size(id)).sum::<usize>();
         if todo.is_empty() {
@@ -631,7 +666,9 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
                 new_alt = true;
             }
             if differs || new_alt {
-                best[id] = Some(l);
+                let before = best[id].replace(l);
+                replaced.entry(id).or_insert(before);
+                best_with[id] = c.clone();
                 changed = true;
                 improved = true;
             }
@@ -643,20 +680,22 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
             break;
         }
     }
-    if !improved {
-        return Ok(base_out);
+    if improved {
+        let final_extra = best.iter().map(|l| l.as_ref().map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
+        let mut final_out = best
+            .iter()
+            .zip(&first)
+            .map(|(l, first)| l.as_ref().map_or_else(|| first.clone(), |l| l.function.clone()))
+            .collect::<Vec<_>>();
+        if !inline::add_captures(chunk, &ctx_final, &mut final_out, &final_extra).contains(&false) {
+            let lifts = best.iter().map(Option::as_ref).collect::<Vec<_>>();
+            return Ok(keep(final_out, &lifts, &best_with.iter().map(|c| &**c).collect::<Vec<_>>(), &ctx_final));
+        }
     }
-    let final_extra = best.iter().map(|l| l.as_ref().map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
-    let mut final_out = best
-        .iter()
-        .zip(&first)
-        .map(|(l, first)| l.as_ref().map_or_else(|| first.clone(), |l| l.function.clone()))
-        .collect::<Vec<_>>();
-    let ok = inline::add_captures(chunk, &ctx_final, &mut final_out, &final_extra);
-    if ok.iter().any(|&ok| !ok) {
-        return Ok(base_out);
+    for (id, l) in replaced {
+        best[id] = l;
     }
-    Ok(final_out)
+    Ok(base(&best, &base_ctx))
 }
 
 // The functions main can reach through closure instructions. Luau keeps a function it inlined

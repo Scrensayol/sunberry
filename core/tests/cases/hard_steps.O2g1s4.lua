@@ -1,9 +1,10 @@
 local function counter(p1)
 	local v2 = p1
-	return function(p3)
+	local function add(p3)
 		v2 += p3
 		return v2
-	end, function()
+	end
+	return add, function()
 		return v2
 	end
 end

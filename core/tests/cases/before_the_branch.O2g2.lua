@@ -13,8 +13,11 @@ local function box(name, n)
 end
 local function rows(base, extra, first)
 	local total = base + extra.rows
-	local v1 = box("z", 0)
-	total = if first <= v1 then total + first else total + math.min(first.n, extra.rows)
+	if first <= box("z", 0) then
+		total += first
+	else
+		total += math.min(first.n, extra.rows)
+	end
 	return math.max(1, total)
 end
 print(rows(box("b", 4), {rows = 2}, box("f", 0)))

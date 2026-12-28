@@ -1,5 +1,5 @@
-local G = 0
 local log = {}
+local G = 0
 local function note(...)
 	log[#log + 1] = table.concat({...})
 	return ...

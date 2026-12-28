@@ -108,53 +108,51 @@ end
 v11(v12)
 flags.edge = true
 local v16 = print
-local v17
 if flags.force then
-	v17 = urls.delivery
+	v12 = urls.delivery
 else
-	local v18
+	local v17
 	local edge = flags.edge
 	if edge then
-		v18 = layers:get("edge")
-		edge = v18
+		v17 = layers:get("edge")
+		edge = v17
 	end
-	local v19 = not edge
-	if not v19 then
-		local v20 = not v18.fromEdge
-		if not v20 then
-			v17 = urls.delivery
-			v20 = false
+	local v18 = not edge
+	if not v18 then
+		local v19 = not v17.fromEdge
+		if not v19 then
+			v12 = urls.delivery
+			v19 = false
 		end
-		v19 = v20
+		v18 = v19
 	end
-	if v19 then
-		v17 = urls.plain
+	if v18 then
+		v12 = urls.plain
 	end
 end
-v16(v17)
+v16(v12)
 flags.force = true
-local v21 = print
-local v22
+local v20 = print
 if flags.force then
-	v22 = urls.delivery
+	v12 = urls.delivery
 else
-	local v23
+	local v21
 	local edge = flags.edge
 	if edge then
-		v23 = layers:get("edge")
-		edge = v23
+		v21 = layers:get("edge")
+		edge = v21
 	end
-	local v24 = not edge
-	if not v24 then
-		local v25 = not v23.fromEdge
-		if not v25 then
-			v22 = urls.delivery
-			v25 = false
+	local v22 = not edge
+	if not v22 then
+		local v23 = not v21.fromEdge
+		if not v23 then
+			v12 = urls.delivery
+			v23 = false
 		end
-		v24 = v25
+		v22 = v23
 	end
-	if v24 then
-		v22 = urls.plain
+	if v22 then
+		v12 = urls.plain
 	end
 end
-v21(v22)
+v20(v12)

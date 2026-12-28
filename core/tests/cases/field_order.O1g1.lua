@@ -10,7 +10,11 @@ local function make(p4, buy)
 	return buy
 end
 local function build(p5)
-	local v6 = if p5 == 1 then {Buy = make("buy", v3.buy)} elseif p5 == 2 then {
+	local v6
+	if p5 == 1 then
+		v6 = {Buy = make("buy", v3.buy)}
+	elseif p5 == 2 then
+		v6 = {
 			Join = make("join", {
 				text = v3.a,
 				size = v3.b,
@@ -19,7 +23,9 @@ local function build(p5)
 				end,
 				LayoutOrder = 1
 			})
-		} else {
+		}
+	else
+		v6 = {
 			Save = make("save", {
 				text = v3.c,
 				size = v3.d,
@@ -29,6 +35,7 @@ local function build(p5)
 				LayoutOrder = 1
 			})
 		}
+	end
 	return make("done", v6)
 end
 for i = 1, 3 do

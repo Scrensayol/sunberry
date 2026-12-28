@@ -5,7 +5,7 @@ local Entry = {
 }
 local function seen(id)
 	local e = ({[2] = {seen = true}})[id]
-	return if e == nil then false else e.seen ~= nil
+	return e ~= nil and e.seen ~= nil
 end
 local function pick(tips)
 	local index
@@ -13,7 +13,7 @@ local function pick(tips)
 		if tip.show then
 			local id = tip.id
 			local e = ({[2] = {seen = true}})[id]
-			if not (if e == nil then false else e.seen ~= nil) then
+			if e == nil or e.seen == nil then
 				index = i
 				break
 			end
@@ -48,31 +48,7 @@ local function nextShown(tips, from)
 	return "none"
 end
 local tips = {{toShow = true, id = "a"}, {toShow = false, id = "b"}, {toShow = true, id = "c"}}
-local v1 = print
-local index
-for i = 1, #tips do
-	if tips[i].toShow then
-		index = i
-		break
-	end
-end
-local v2 = if index == nil then "none" else "show " .. index .. " " .. tips[index].id
-local index2
-for i = 2, #tips do
-	if tips[i].toShow then
-		index2 = i
-		break
-	end
-end
-local v3 = if index2 == nil then "none" else "show " .. index2 .. " " .. tips[index2].id
-local index3
-for i = 4, #tips do
-	if tips[i].toShow then
-		index3 = i
-		break
-	end
-end
-v1(v2, v3, if index3 == nil then "none" else "show " .. index3 .. " " .. tips[index3].id)
+print(nextShown(tips, 0), nextShown(tips, 1), nextShown(tips, 3))
 local function findKey(t, want)
 	local key
 	for k, v in t do
@@ -128,7 +104,10 @@ local function m(items, opts)
 					res[n] = "three"
 				end
 			end
-		elseif it.kind == 9 then
+		else
+			if it.kind ~= 9 then
+				continue
+			end
 			res.schema = "s"
 		end
 	end

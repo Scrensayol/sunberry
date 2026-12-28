@@ -18,19 +18,22 @@ local function isInside(parent, p4)
 end
 local v5 = {kind = "leaf", parent = {kind = "quote", parent = {kind = "doc"}}}
 local function check(p6, p7)
-	if p6 ~= nil and isInside(p6, p7) then
+	local v8 = p6 ~= nil
+	if v8 and isInside(p6, p7) then
 		return "inside " .. p7
 	end
 	return "outside " .. p7
 end
-local function isSupported(payload, p8)
+local v9 = {Asset = 1, Bundle = 2, Look = 3}
+local v10 = {GamePass = 4, Product = 5}
+local function isSupported(payload, p11)
 	if type(payload) == "table" then
 		local kind = payload.kind
 		if kind == 1 or kind == 2 or kind == 3 then
 			return true
 		end
 	end
-	if p8 == 4 or p8 == 5 then
+	if p11 == 4 or p11 == 5 then
 		return true
 	end
 	return false
@@ -44,52 +47,50 @@ local function pick(action)
 	end
 	return action.price
 end
-local function scan(p9, p10)
-	if #p9 > 0 then
-		local v11 = 0
+local function scan(p12, p13)
+	if #p12 > 0 then
+		local v14 = 0
 		repeat
-			v11 += 1
-			if p9[v11] == p10 then
+			v14 += 1
+			if p12[v14] == p13 then
 				v1 += 100
 				return
 			end
-		until #p9 <= v11
-	elseif p10 then
+		until #p12 <= v14
+	elseif p13 then
 		v1 += 1
 	end
 end
 scan({1, 2, 3}, 2)
 scan({}, true)
-local function curve(p12)
+local function curve(p15)
 	return {
-		IsA = function(_, p13)
-			return p13 == "FloatCurve"
+		IsA = function(_, p16)
+			return p16 == "FloatCurve"
 		end,
 		GetKeys = function()
-			return p12
+			return p15
 		end
 	}
 end
-local function hasKeys(p14)
-	local X = p14.X
-	local Y = p14.Y
-	local Z = p14.Z
+local function hasKeys(p17)
+	local X = p17.X
+	local Y = p17.Y
+	local Z = p17.Z
 	return (if X then X:IsA("FloatCurve") and #X:GetKeys() > 0 else false)
 		or (if Y then Y:IsA("FloatCurve") and #Y:GetKeys() > 0 else false)
 		or (if Z then Z:IsA("FloatCurve") and #Z:GetKeys() > 0 else false)
 end
 print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), hasKeys({Y = curve({1, 2})}))
-local v15 = v1 > 3
+local v18 = v1 > 3
 print(v1, check(v5, "quote"), check(v5, "table"), check(nil, "doc"))
 print(
 	pick({payload = {kind = 2}, price = 7}),
 	pick({payload = 1, request = {kind = 5}, price = 8}),
 	pick({payload = {}, price = 9})
 )
-local v16 = print
-local v17 = {Asset = 1, Bundle = 2, Look = 3}
-local v18 = {GamePass = 4, Product = 5}
-local v19 = v15
+local v19 = print
+local v20 = v18
 if v1 > 1000 then
 end
-v16(v19, "no")
+v19(v20, "no")

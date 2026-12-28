@@ -281,6 +281,9 @@ pub struct Chunk {
     // not in the file: this is a changed copy of code that didn't lift as it was, and gets less
     // work before the next one is tried
     pub retry: bool,
+    // not in the file: code that was put back into the compiler's shape. Its registers and lines
+    // don't say how it was written
+    pub laid_out: bool,
     // the lines each function takes up (see unroll.rs), worked out when first asked for
     pub ranges: std::sync::OnceLock<Vec<Option<(u32, u32)>>>,
     // whether any function raises to a power, the same way
@@ -566,7 +569,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             return Err(ReadError("child proto out of range".into()));
         }
     }
-    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false, ranges: Default::default(), powers: Default::default() })
+    Ok(Chunk { version, trailing: data.len() - r.at, protos, main, types_version, userdata_types, retry: false, laid_out: false, ranges: Default::default(), powers: Default::default() })
 }
 
 fn decode_ops(mut code: Vec<u32>, key: u8) -> Result<Vec<u32>, ReadError> {

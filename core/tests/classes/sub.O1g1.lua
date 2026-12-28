@@ -10,8 +10,8 @@ local open class Shape
 		return self.id .. "=" .. self:area()
 	end
 end
-local Shape2 = ({Shape = Shape}).Shape
-local class Square extends Shape2
+local v1 = {Shape = Shape}
+local class Square extends v1.Shape
 	private _field1
 	function __init(self, _field1)
 		self.id = "square"
@@ -20,18 +20,18 @@ local class Square extends Shape2
 	function area(self)
 		return self._field1 ^ 2
 	end
-	function grow(self, p1)
-		local v2 = self._field1 + p1
-		local v3 = "bigger"
-		self._field1 = v2
-		self.id = v3
+	function grow(self, p2)
+		local v3 = self._field1 + p2
+		local v4 = "bigger"
+		self._field1 = v3
+		self.id = v4
 		return self
 	end
-	function same(self, p4)
-		return self._field1 == p4._field1
+	function same(self, p5)
+		return self._field1 == p5._field1
 	end
-	function __eq(self, p5)
-		return self:same(p5)
+	function __eq(self, p6)
+		return self:same(p6)
 	end
 end
 local open class Mid extends Shape

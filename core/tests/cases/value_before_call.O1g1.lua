@@ -4,26 +4,30 @@ local function bump()
 	return 1
 end
 local function product()
-	local v2 = function()
+	local v2 = v1
+	local v3 = function()
 		v1 = 1
 		return 2
 	end
-	return v1 * v2()
+	return v2 * v3()
 end
 local function sum()
-	return v1 + bump()
+	local v4 = v1
+	return v4 + bump()
 end
 local function most()
-	return math.max(v1, bump())
+	local v5 = v1
+	return math.max(v5, bump())
 end
 local function text()
-	return v1 .. bump()
+	local v6 = v1
+	return v6 .. bump()
 end
 local function list()
-	local v3 = v1
-	return {v3, bump()}
+	local v7 = v1
+	return {v7, bump()}
 end
-local v4 = {
+local v8 = {
 	[0] = "zero",
 	"one",
 	[6] = "six",
@@ -32,11 +36,12 @@ local v4 = {
 	[21] = "twenty-one"
 }
 local function item()
-	return v4[bump()], v4
+	local v9 = v8
+	return v9[bump()], v8
 end
 local function compared()
-	local v5 = v1
-	return bump() < 2 and v5 == bump()
+	local v10 = v1
+	return bump() < 2 and v10 == bump()
 end
 print(product(), v1)
 print(sum(), v1)

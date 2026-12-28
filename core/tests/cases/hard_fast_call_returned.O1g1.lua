@@ -4,7 +4,8 @@ local function note(...)
 	return ...
 end
 local function fn3(_, _, p2)
-	local v3 = nil or math.max(2) * 3
+	local v3
+	v3 = v3 or math.max(2) * 3
 	return 1, math.min(8, p2)
 end
 note(fn3(3, 2, 7))

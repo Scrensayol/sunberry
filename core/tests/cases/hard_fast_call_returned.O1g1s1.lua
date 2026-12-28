@@ -5,25 +5,26 @@ local function note(...)
 end
 local function fn3(_, _, p2)
 	local v3
-	if not v3 then
-		local v4 = 2
-		v3 = math.min(v4) * 3
+	local v4 = v3
+	if not v4 then
+		local v5 = 2
+		v4 = math.min(v5) * 3
 	end
-	local v5 = v3
-	local v6 = 1
-	local v7
-	v7 = 8
+	local v6 = v4
+	local v7 = 1
 	local v8
+	v8 = 8
+	local v9
 	if type(p2) == "number" then
-		local v9 = p2
-		v8 = math.min
-		v8 = v8(v7, v9)
-	else
 		local v10 = p2
-		v8 = math.max
-		v8 = v8(v7, v10)
+		v9 = math.min
+		v9 = v9(v8, v10)
+	else
+		local v11 = p2
+		v9 = math.max
+		v9 = v9(v8, v11)
 	end
-	return v6, v8
+	return v7, v9
 end
 note(fn3(3, 2, 7))
 print(2)

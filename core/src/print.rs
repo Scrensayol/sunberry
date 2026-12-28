@@ -57,6 +57,7 @@ fn precedence(expr: &Expr) -> u8 {
         Expr::Binary(op, ..) => binary_precedence(*op).0,
         // printed as `a ~= b`
         Expr::Unary(UnOp::Not, inner) if matches!(inner.as_ref(), Expr::Binary(BinOp::Eq | BinOp::Ne, ..)) => COMPARE,
+        Expr::Unary(UnOp::Plain, inner) => precedence(inner),
         Expr::Unary(..) => UNARY,
         Expr::Number(n) if n.is_finite() && n.is_sign_negative() => UNARY,
         Expr::Number(n) if n.is_nan() && n.is_sign_positive() => UNARY,
@@ -329,6 +330,10 @@ fn compound(target: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+fn plainly(e: &Expr) -> &Expr {
+    if let Expr::Unary(UnOp::Plain, e) = e { e } else { e }
 }
 
 pub fn compound_symbol(op: BinOp, right: &Expr) -> Option<&'static str> {
@@ -610,6 +615,15 @@ fn collect_written_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
             collect_written_globals(body, out);
         }
     }
+}
+
+// whether something calls `object:method()`
+fn called_on(body: &[Stmt], table: &Expr, name: &[u8]) -> bool {
+    body.iter().any(|stmt| {
+        let mut found = false;
+        crate::lift::stmt_exprs(stmt, &mut |e| visit_expr(e, &mut |e| found |= matches!(e, Expr::MethodCall { object, method, .. } if **object == *table && method == name)));
+        found || stmt.bodies().into_iter().any(|b| called_on(b, table, name))
+    })
 }
 
 fn collect_methods(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
@@ -907,9 +921,9 @@ impl Printer<'_> {
                 let target = self.expr(target, indent);
                 format!("{target} {symbol}= {}", self.expr(right, indent))
             }
-            Stmt::Assign { targets, values } if targets.len() == 1 && values.len() == 1 && is_chain(&values[0]) => {
+            Stmt::Assign { targets, values } if targets.len() == 1 && values.len() == 1 && is_chain(plainly(&values[0])) => {
                 let prefix = format!("{} = ", self.expr(&targets[0], indent));
-                format!("{prefix}{}", self.chain(&values[0], prefix.len(), indent))
+                format!("{prefix}{}", self.chain(plainly(&values[0]), prefix.len(), indent))
             }
             Stmt::Assign { targets, values } => {
                 let targets = targets.iter().map(|t| self.expr(t, indent)).collect::<Vec<_>>();
@@ -1004,13 +1018,6 @@ impl Printer<'_> {
     }
 
     fn if_chain(&mut self, cond: &Expr, then_body: &[Stmt], else_body: &[Stmt], indent: usize, out: &mut String) {
-        // `if not c then a else b end` reads better the other way round
-        if let Expr::Unary(UnOp::Not, inner) = cond
-            && !else_body.is_empty()
-            && !matches!(else_body, [Stmt::If { .. }])
-        {
-            return self.if_chain(inner, else_body, then_body, indent, out);
-        }
         let pad = "\t".repeat(indent);
         let cond = self.condition(cond, indent);
         out.push_str(&if cond.starts_with('\n') { format!("if{cond}then\n") } else { format!("if {cond} then\n") });
@@ -1242,6 +1249,7 @@ impl Printer<'_> {
             }
             // `a ~= b` is defined as `not (a == b)`, metamethods included (unlike `<`, where
             // NaN makes `not (a < b)` and `a >= b` differ)
+            Expr::Unary(UnOp::Plain, inner) => self.expr(inner, indent),
             Expr::Unary(UnOp::Not, inner) if matches!(inner.as_ref(), Expr::Binary(BinOp::Eq | BinOp::Ne, ..)) => {
                 let Expr::Binary(op, a, b) = inner.as_ref() else { unreachable!() };
                 let flipped = if *op == BinOp::Eq { BinOp::Ne } else { BinOp::Eq };
@@ -1255,6 +1263,7 @@ impl Printer<'_> {
                     UnOp::Not => format!("not {operand}"),
                     UnOp::Neg => format!("-{operand}"),
                     UnOp::Len => format!("#{operand}"),
+                    UnOp::Plain => operand,
                 }
             }
             Expr::Table(fields) => self.table(fields, indent),
@@ -1424,7 +1433,10 @@ impl Printer<'_> {
                 let class = self.path(table).is_some_and(|p| self.class_tables.contains(&p));
                 // React calls these on the class, not on an object
                 let stat = matches!(name, b"getDerivedStateFromProps" | b"getDerivedStateFromError");
-                (class || self.methods.contains(name)) && !stat && used_as_object(self.functions, &function.body, first)
+                let called = self.methods.contains(name);
+                // (one that has no use for its object, but is called on that very table)
+                let bare = || called && called_on(&self.functions[self.scopes.last().unwrap().proto].body, table, name) && !self.used[closure.proto].contains(&first);
+                (class || called) && !stat && (used_as_object(self.functions, &function.body, first) || bare())
             }
         };
         let parent = self.scopes.last().unwrap();

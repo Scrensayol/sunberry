@@ -24,13 +24,65 @@ pub fn shape(function: &mut Function, compound: bool, rewritten: bool) {
         whiles(&mut function.body);
     }
     shared_returns(&mut function.body);
-    chains(&mut function.body, true);
+    chains(&mut function.body, true, rewritten);
     reassign(function);
     drop_unused(function);
     if compound {
         let uses = Uses::of(function);
         let once = |l: u32| function.names[l as usize].is_none() && !uses.captured[l as usize] && uses.reads[l as usize] == 2;
         compounds(&mut function.body, &once);
+    }
+    if rewritten {
+        positive(&mut function.body);
+    }
+}
+
+// `local a = x local b = y` as `local a, b = x, y` where the source had it so
+pub fn pair(function: &mut Function) {
+    fn mentions(e: &Expr, l: u32) -> bool {
+        let mut refs = Vec::new();
+        crate::lift::expr_refs(e, &mut refs);
+        refs.contains(&l)
+    }
+    fn walk(body: &mut Vec<Stmt>, beside: &[u32]) {
+        let mut out = Vec::<Stmt>::with_capacity(body.len());
+        for mut stmt in std::mem::take(body) {
+            stmt.bodies_mut().into_iter().for_each(|b| walk(b, beside));
+            if let Stmt::Local { locals, values } = &mut stmt
+                && let ([b], [value]) = (&locals[..], &mut values[..])
+                && beside.contains(b)
+                && !matches!(value, Expr::Closure(_))
+                && let Some(Stmt::Local { locals: first, values: given }) = out.last_mut()
+                && first.len() == given.len()
+                && first.last().is_some_and(|a| a + 1 == *b)
+                && !given.iter().any(|v| matches!(v, Expr::Closure(_)))
+                && !first.iter().any(|&a| mentions(value, a))
+            {
+                first.push(*b);
+                given.push(std::mem::replace(value, Expr::Nil).single());
+                continue;
+            }
+            out.push(stmt);
+        }
+        *body = out;
+    }
+    if !function.beside.is_empty() {
+        walk(&mut function.body, &function.beside);
+    }
+}
+
+// `if not c then a else b end` reads better the other way round, where nobody wrote it like that
+fn positive(body: &mut [Stmt]) {
+    for stmt in body {
+        if let Stmt::If { cond, then_body, else_body, .. } = stmt
+            && matches!(cond, Expr::Unary(UnOp::Not, _))
+            && !else_body.is_empty()
+            && !matches!(else_body[..], [Stmt::If { .. }])
+        {
+            *cond = crate::lift::negate(std::mem::replace(cond, Expr::Nil));
+            std::mem::swap(then_body, else_body);
+        }
+        stmt.bodies_mut().into_iter().for_each(|b| positive(b));
     }
 }
 
@@ -260,10 +312,12 @@ fn shared_returns(body: &mut Vec<Stmt>) {
 
 // `if a then ... return end; if b then ... end` back into `if a then ... elseif b then ... end`
 // where the source had that. `tail`: the block's end is the function's
-fn chains(body: &mut Vec<Stmt>, tail: bool) {
+fn chains(body: &mut Vec<Stmt>, tail: bool, rewritten: bool) {
     // from the last one, so that what moves into an `else` is already put together
     for i in (0..body.len()).rev() {
         let rest = body.len() - i - 1;
+        // (the `return` the block ends in, where that isn't the function's own end)
+        let returns = !rewritten && !tail && rest > 1 && matches!(body.last(), Some(Stmt::Return(v)) if v.is_empty());
         let next = match body.get(i + 1) {
             Some(Stmt::If { cond, .. }) => Some(subject(cond).cloned()),
             _ => None,
@@ -274,10 +328,10 @@ fn chains(body: &mut Vec<Stmt>, tail: bool) {
         }
         let mut ended = false;
         let moved = match after {
-            After::Else if tail && then_body.len() > 1 && matches!(then_body.last(), Some(Stmt::Return(v)) if v.is_empty()) => {
+            After::Else if (tail || returns) && then_body.len() > 1 && matches!(then_body.last(), Some(Stmt::Return(v)) if v.is_empty()) => {
                 then_body.pop();
                 ended = true;
-                rest
+                rest - returns as usize
             }
             After::Elseif | After::SharedElseif if next.is_some() => 1,
             // tests of the same thing one after another are mostly an `elseif` chain (89% in
@@ -303,7 +357,7 @@ fn chains(body: &mut Vec<Stmt>, tail: bool) {
         let last = tail && i + 1 == n;
         let branches = matches!(stmt, Stmt::If { .. } | Stmt::Do(_));
         for nested in stmt.bodies_mut() {
-            chains(nested, last && branches);
+            chains(nested, last && branches, rewritten);
         }
     }
     if tail && matches!(body.last(), Some(Stmt::Return(v)) if v.is_empty()) {

@@ -1,5 +1,5 @@
-local G = 0
 local log = {}
+local G = 0
 local function note(...)
 	log[#log + 1] = table.concat({...})
 	return ...
@@ -12,7 +12,7 @@ local function fn0(a, b, c)
 			end
 		elseif b == 1 then
 			local function f27(x)
-				b %= 1009
+				b = b % 1009
 				return b + x
 			end
 			note(f27(b), b)

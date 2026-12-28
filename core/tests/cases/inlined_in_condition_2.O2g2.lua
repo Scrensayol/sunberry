@@ -1,4 +1,5 @@
 local g = 0
+local log = {}
 local T = {n = 3, list = {4, 1, 7}}
 local function two(a)
 	if a > 3 then
@@ -14,10 +15,7 @@ function T:m(x)
 end
 local function f0(x, y)
 	g += y % 5
-	if y == -1 then
-		return -24
-	end
-	return 0
+	return if y == -1 then -24 else 0
 end
 local function f1(x, y)
 	if y <= f0(y - y, -3 + y) then
@@ -33,7 +31,7 @@ local function f1(x, y)
 	return y
 end
 local function f2(x, y)
-	if (if x == y then y else 3) == 8 or not y ~= y then
+	if (if x ~= y then 3 else y) == 8 or not y ~= y then
 		local n = T.n
 		g += 4
 		y = (n + 0) % 997
@@ -45,22 +43,24 @@ local function f2(x, y)
 			if not 0 then
 				local l5611 = y
 			end
-		elseif ((x < x or x ~= y) and y - x or x) == y - -2 then
-			x = y % 997
-		else
+		elseif ((x < x or x ~= y) and y - x or x) ~= y - -2 then
 			g += x % 5
+		else
+			x = y % 997
 		end
 	elseif x % 2 == 0 then
 		local v3, v4 = two(f1(f1(f1(y, 4), f1(y, y)), T.n))
 		y = v3
 		x = v4
-	elseif f0(nil, x) == #T.list or y == f0(nil, y) then
+	elseif f0(nil, x) ~= #T.list and y ~= f0(nil, y) then
+		if y % 2 == 0 then
+			local v5 = f1(if y < -3 then 2 else 4, f1(x, 1))
+			local v6 = y == 6 and y or y
+			return f0(nil, f0(nil, x))
+		end
+	else
 		x = 0
 		local l2018 = f0(y - x, f1(20, y))
-	elseif y % 2 == 0 then
-		local v5 = f1(if y < -3 then 2 else 4, f1(x, 1))
-		local v6 = y == 6 and y or y
-		return f0(nil, f0(nil, x))
 	end
 	y = 995
 	g += 2
@@ -78,7 +78,6 @@ local function f3(x, y)
 	y = v12
 	return f1(f0(nil, x), x * x)
 end
-local log = {}
 local function f4(x, y)
 	for i860, _ in T.list do
 		log[#log + 1] = f0(f3(y, f1(3, y)), T.n)
@@ -101,7 +100,7 @@ local function f4(x, y)
 		y = v14
 		y = (y + i465) % 97
 	end
-	return if x == y and x == -3 then 14 else (if y < y then x else y) or 14
+	return if x ~= y or x ~= -3 then (if y < y then x else y) or 14 else 14
 end
 local function f5(x, y)
 	y = x

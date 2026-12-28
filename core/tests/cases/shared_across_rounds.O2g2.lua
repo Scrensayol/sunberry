@@ -11,8 +11,7 @@ local function run(limit)
 			return #found
 		end)
 		if now ~= 2 then
-			local v1 = found
-			table.insert(v1, now)
+			table.insert(found, now)
 		end
 	until #found == 0 or limit < round
 	return round

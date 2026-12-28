@@ -11,24 +11,23 @@ local function run(p2)
 			return #v4
 		end)
 		if v5 ~= 2 then
-			local v6 = v4
-			table.insert(v6, v5)
+			table.insert(v4, v5)
 		end
 	until #v4 == 0 or p2 < v3
 	return v3
 end
 print(run(5), v1[1](), v1[1](), v1[2]())
-local v7 = {}
+local v6 = {}
 for i = 1, 3 do
-	local v8
+	local v7
 	repeat
-		v8 = i * 10
-		table.insert(v7, function()
-			v8 += 1
-			return v8
+		v7 = i * 10
+		table.insert(v6, function()
+			v7 += 1
+			return v7
 		end)
-	until #v7 % 2 == 0
+	until #v6 % 2 == 0
 end
-for _, v in v7 do
+for _, v in v6 do
 	print(v())
 end

@@ -395,7 +395,7 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
         let n = code.len();
         body.push(Stmt::While { cond: Expr::Bool(true), body: tree(step, &mut code, 1, n + 1) });
     }
-    Ok(Function { params, is_vararg: p.is_vararg, body, names: f.names, regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new() })
+    Ok(Function { params, is_vararg: p.is_vararg, body, names: f.names, regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() })
 }
 
 // the steps from `from` up to `to`, found by halves

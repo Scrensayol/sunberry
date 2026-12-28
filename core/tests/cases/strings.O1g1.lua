@@ -1,5 +1,4 @@
-local v1 = "luna"
-local v2 = 3
+local v1, v2 = "luna", 3
 local v3 = {n = 1, list = {}}
 print(`hello luna, you have {v2} new {if v2 == 1 then "message" else "messages"}`)
 print("literal {braces} and 100% and a ` backtick")

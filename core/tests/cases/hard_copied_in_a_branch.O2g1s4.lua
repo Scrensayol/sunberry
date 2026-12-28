@@ -11,7 +11,7 @@ local function fn0(p2, p3, p4)
 			end
 		elseif p3 == 1 then
 			local function f27(p6)
-				p3 %= 1009
+				p3 = p3 % 1009
 				return p3 + p6
 			end
 			note(f27(p3), p3)

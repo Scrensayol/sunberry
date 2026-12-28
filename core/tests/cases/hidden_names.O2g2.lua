@@ -5,20 +5,20 @@ local function outer()
 	local function made(x)
 		return debug.info(1, "n") .. x * 3
 	end
-	if debug.info(1, "n") .. 3 then
+	if made(1) then
 		local function made(x)
 			return debug.info(1, "n") .. x * 4
 		end
-		return debug.info(1, "n") .. 8
+		return made(2)
 	end
-	return debug.info(1, "n") .. 9
+	return made(3)
 end
 local function both()
 	local first = made(1)
 	local function made(x)
 		return x + 5
 	end
-	return first, 11
+	return first, made(6)
 end
 local function last(limit)
 	local function done(x)

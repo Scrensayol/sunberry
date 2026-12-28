@@ -19,7 +19,8 @@ local function report(p5, p6)
 end
 local v8 = 0
 for i = 1, 3 do
-	v8 += report("round" .. i, scaled(i))
+	local v9 = "round" .. i
+	v8 += report(v9, scaled(i))
 	if v8 > 40 then
 		v8 = 40
 	elseif v8 < 0 then

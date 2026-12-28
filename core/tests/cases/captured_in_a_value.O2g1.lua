@@ -25,13 +25,14 @@ local function setup(p2, name)
 	return v3
 end
 setup(true, "a")()
-local v7 = 0
-local v8 = "b"
-local v9 = function()
-	v7 += 1
-	table.insert(v1, v8 .. v7)
+local v7
+local v8 = {onClear = nil, name = "b"}
+local v9 = 0
+local v10 = "b"
+v7 = function()
+	v9 += 1
+	table.insert(v1, v10 .. v9)
 end
-v9()
-v9()
-local v10 = {onClear = nil, name = "b"}
+v7()
+v7()
 print(table.concat(v1, " "))

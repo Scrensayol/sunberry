@@ -7,10 +7,7 @@ local function f0(x, y)
 		if (if y % 2 == 0 then -2 else x) - 8 == y then
 		end
 	end
-	if y < y then
-		return 4
-	end
-	return y
+	return if y < y then 4 else y
 end
 local function f2(x, y)
 	return x + y

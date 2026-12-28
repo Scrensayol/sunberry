@@ -35,8 +35,7 @@ local function build(p1)
 	end
 	return Outer
 end
-local v3 = build("a")
-local v4 = build("b")
+local v3, v4 = build("a"), build("b")
 local v5 = v3(5)
 local v6 = v5:inner()
 print(v5.tag, v4(1).tag, v6:sum(v5), v6:twice(), v3 == v4)

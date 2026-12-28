@@ -129,7 +129,7 @@ pub struct Ctx {
     pub calls: Vec<Vec<usize>>,
     // how many of each kind its code has, and whether it never jumps
     pub kinds: Vec<([usize; KINDS], bool)>,
-    // whether another function may have a copy of it
+    // whether another function may have a copy of it, or may get one when the output is compiled
     pasted: Vec<bool>,
     // the functions that change each variable as an upvalue
     writers: HashMap<(usize, u32), Vec<usize>>,
@@ -468,6 +468,11 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     let trace = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
     let mut pasted = vec![false; n];
     callees.iter().flat_map(|c| c.values().flatten()).for_each(|&q| pasted[q] = true);
+    // (one Luau found too big to paste may no longer be, once what it folds is written folded: it
+    // stops at a cost of about 75)
+    for (f, proto) in chunk.protos.iter().enumerate() {
+        pasted[f] |= holder[f].is_some() && !reassigned[f] && !proto.is_vararg && proto.code.len() < 100;
+    }
     let mut writers = HashMap::<_, Vec<usize>>::default();
     for (f, proto) in chunk.protos.iter().enumerate() {
         for var in proto.insns().iter().filter(|i| i.op == Op::SETUPVAL).filter_map(|i| *origin[f].get(i.b as usize)?) {
@@ -890,6 +895,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         results: None,
         returns: false,
         flags: raw.flags.clone(),
+        folded: HashMap::default(),
     };
     // (a closure called right away is in a local of its own on one side and not on the other)
     let named = (!ctx.makes_of(callee, alt).is_empty()).then(|| named(&sub.stmts, Some(&sub.values[..])));
@@ -974,6 +980,19 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
             eprintln!("   (no match; binds {:?})", m.binds);
         }
         return None;
+    }
+    // A local left out of the copy as a constant has to come to one with the arguments found.
+    // (nothing may read it, and then nothing says what the argument was: without it, the call
+    // could do what the copy didn't, like fail on `-nil`)
+    if !m.folded.is_empty() {
+        let mut given = m.binds.clone();
+        given.iter_mut().filter(|b| **b == Bind::Unbound).for_each(|b| *b = Bind::Const(Expr::Nil));
+        let binds = std::mem::replace(&mut m.binds, given);
+        let constant = m.folded.values().all(|e| m.eval(e).is_some());
+        m.binds = binds;
+        if !constant {
+            return None;
+        }
     }
     // a parameter bound to a local the region assigns (the callee writing it as an upvalue:
     // `x = f(x)` where f changes x) is the local's value before the region, which the
@@ -1191,6 +1210,9 @@ struct Matcher<'a> {
     returns: bool,
     // parameters typed boolean: one an inlined call left out was false, not nil
     flags: Vec<bool>,
+    // locals of the callee's that are a constant in the copy, which leaves them out, and what
+    // the callee works them out from
+    folded: HashMap<u32, Expr>,
 }
 
 fn flipped(s: &Stmt) -> Stmt {
@@ -1252,6 +1274,109 @@ impl Matcher<'_> {
         }
     }
 
+    // The parameter `p` reads besides constants, given that the copy has the literal `want` in its
+    // place: `10 ^ places` is 100 with places 2
+    fn solve(&mut self, p: &Expr, want: &Expr) -> bool {
+        let mut open = Vec::new();
+        self.unknown(p, &mut open);
+        let &[i] = &open[..] else { return false };
+        if self.mutated[i] {
+            return false;
+        }
+        for guess in self.guesses(p, want) {
+            self.binds[i] = Bind::Const(guess);
+            if self.eval(p).is_some_and(|v| same_literal(&v, want)) {
+                return true;
+            }
+        }
+        self.binds[i] = Bind::Unbound;
+        false
+    }
+
+    // the parameters an expression reads that aren't bound yet
+    fn unknown(&self, e: &Expr, out: &mut Vec<usize>) {
+        match e {
+            Expr::Local(l) => match self.params.iter().position(|p| p == l) {
+                Some(i) if self.binds[i] == Bind::Unbound && !out.contains(&i) => out.push(i),
+                Some(_) => {}
+                None => {
+                    if let Some(e) = self.folded.get(l) {
+                        self.unknown(e, out)
+                    }
+                }
+            },
+            Expr::Unary(_, a) => self.unknown(a, out),
+            Expr::Binary(_, a, b) | Expr::Index(a, b) => {
+                self.unknown(a, out);
+                self.unknown(b, out);
+            }
+            Expr::IfElse(a, b, c) => [a, b, c].into_iter().for_each(|e| self.unknown(e, out)),
+            _ => {}
+        }
+    }
+
+    // what the one unbound parameter in `e` could be for it to give `want`: each step undone
+    fn guesses(&self, e: &Expr, want: &Expr) -> Vec<Expr> {
+        let number = |e: &Expr| if let Expr::Number(n) = e { Some(*n) } else { None };
+        match e {
+            Expr::Local(l) => match self.folded.get(l) {
+                Some(e) => self.guesses(e, want),
+                None => vec![want.clone()],
+            },
+            Expr::Unary(UnOp::Neg, a) => number(want).map(|w| self.guesses(a, &Expr::Number(-w))).unwrap_or_default(),
+            // (a choice: what it's compared with, what it gives, or what an argument left out is)
+            Expr::IfElse(..) | Expr::Unary(UnOp::Not, _) | Expr::Binary(BinOp::And | BinOp::Or | BinOp::Eq | BinOp::Ne, ..) => {
+                let mut out = Vec::new();
+                self.compared(e, &mut out);
+                out.extend([want.clone(), Expr::Nil, Expr::Bool(true), Expr::Bool(false)]);
+                out
+            }
+            Expr::Binary(op, a, b) => {
+                let (ka, kb) = (self.eval(a), self.eval(b));
+                let (inner, known, left) = match (&ka, &kb) {
+                    (None, Some(k)) => (a, k, true),
+                    (Some(k), None) => (b, k, false),
+                    _ => return Vec::new(),
+                };
+                if let (BinOp::Concat, Expr::String(w), Expr::String(k)) = (op, want, known) {
+                    let rest = if left { w.strip_suffix(&k[..]) } else { w.strip_prefix(&k[..]) };
+                    return rest.map(|r| self.guesses(inner, &Expr::String(r.to_vec()))).unwrap_or_default();
+                }
+                let (Some(w), Some(k)) = (number(want), number(known)) else { return Vec::new() };
+                let x = match (op, left) {
+                    (BinOp::Add, _) => w - k,
+                    (BinOp::Sub, true) => w + k,
+                    (BinOp::Sub, false) => k - w,
+                    (BinOp::Mul, _) => w / k,
+                    (BinOp::Div, true) => w * k,
+                    (BinOp::Div, false) => k / w,
+                    (BinOp::Pow, true) => w.powf(1.0 / k),
+                    (BinOp::Pow, false) => w.ln() / k.ln(),
+                    _ => return Vec::new(),
+                };
+                // (undoing it can be off in the last digits)
+                [x, x.round(), (x * 1e6).round() / 1e6].into_iter().filter(|x| x.is_finite()).flat_map(|x| self.guesses(inner, &Expr::Number(x))).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    // the constants an expression compares something with
+    fn compared(&self, e: &Expr, out: &mut Vec<Expr>) {
+        match e {
+            Expr::Binary(op, a, b) => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    out.extend([a, b].into_iter().filter(|e| literal(e)).map(|e| (**e).clone()));
+                }
+                self.compared(a, out);
+                self.compared(b, out);
+            }
+            Expr::Unary(_, a) => self.compared(a, out),
+            Expr::IfElse(a, b, c) => [a, b, c].into_iter().for_each(|e| self.compared(e, out)),
+            _ => {}
+        }
+    }
+
     // what Luau's constant folding makes of `p` once constant parameters are substituted
     fn eval(&self, p: &Expr) -> Option<Expr> {
         let number = |e: Option<Expr>| match e {
@@ -1262,7 +1387,8 @@ impl Matcher<'_> {
             e if literal(e) => e.clone(),
             Expr::Local(l) => match self.params.iter().position(|x| x == l).map(|i| &self.binds[i]) {
                 Some(Bind::Const(c)) => c.clone(),
-                _ => return None,
+                Some(_) => return None,
+                None => self.eval(self.folded.get(l)?)?,
             },
             Expr::Unary(UnOp::Neg, a) => Expr::Number(-number(self.eval(a))?),
             Expr::Unary(UnOp::Not, a) => Expr::Bool(!truthy(&self.eval(a)?)),
@@ -1329,7 +1455,7 @@ impl Matcher<'_> {
         }
         // a part folded to a constant: only a constant pattern can match it
         if literal(s) && !literal(p) {
-            return self.eval(p).is_some_and(|v| same_literal(&v, s));
+            return self.eval(p).is_some_and(|v| same_literal(&v, s)) || self.solve(p, s);
         }
         // folded in the callee, still a read in the copy
         if literal(p)
@@ -1371,6 +1497,7 @@ impl Matcher<'_> {
                     })
             }
             (Expr::Closure(a), Expr::Closure(b)) => self.closure(a, b),
+            (Expr::RuntimeKey(a) | Expr::String(a), Expr::RuntimeKey(b) | Expr::String(b)) => a == b,
             (p, s) => literal(p) && same_literal(p, s),
         }
     }
@@ -1441,6 +1568,7 @@ impl Matcher<'_> {
             results: None,
             returns: false,
             flags: Vec::new(),
+            folded: HashMap::default(),
         };
         qa.params.iter().zip(&qb.params).all(|(x, y)| inner.declare(*x, *y)) && inner.stmts(&qa.body, &qb.body)
     }
@@ -1457,14 +1585,45 @@ impl Matcher<'_> {
             return *targets == results && self.stmts(a, b) && self.result_list(vals, values);
         }
         let saved = (self.binds.clone(), self.map.clone(), self.taken.clone());
-        if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.stmt(x, y)) {
+        // Whatever is folded below, the statements before it have to be in the copy (up to an `if`,
+        // which may be laid out anew). Where they aren't, no way to fold the rest is worth trying
+        let ahead = a.iter().take_while(|s| !matches!(s, Stmt::If { .. })).count();
+        let compared = if a.len() == b.len() { a.len() } else { ahead.min(b.len()) };
+        let same = (0..compared).take_while(|&i| self.stmt(&a[i], &b[i])).count();
+        if same == a.len() && a.len() == b.len() {
             return true;
         }
+        let same = same.min(ahead);
         (self.binds, self.map, self.taken) = saved;
+        // A local worked out from nothing but constant arguments is a constant too: the copy has
+        // what it comes to wherever it's read
+        let constant = |s: &Stmt| match s {
+            Stmt::Local { locals, values } => match (&locals[..], &values[..]) {
+                ([l], [e]) if !literal(e) && self.could_fold(e) && !self.folded.contains_key(l) => Some((*l, e.clone())),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((k, (l, e))) = a.iter().enumerate().find_map(|(k, s)| Some((k, constant(s)?)))
+            && (k <= same || same == ahead)
+            && !assigned(&self.ctx.raw, a, &Expr::Local(l))
+        {
+            let saved = (self.binds.clone(), self.map.clone(), self.taken.clone());
+            self.folded.insert(l, e);
+            let rest = a[..k].iter().chain(&a[k + 1..]).cloned().collect::<Vec<_>>();
+            if self.stmts(&rest, b) {
+                return true;
+            }
+            self.folded.remove(&l);
+            (self.binds, self.map, self.taken) = saved;
+        }
         // Luau inlines a call with missing arguments as if they were nil (and constant ones
         // as those constants), and folds the branches that test them: `if dictionary then
         // ... end` is gone from the copy. A parameter only such tests read was nil (false
         // where it's typed boolean) or, if the branch for a truthy one is what's left, true.
+        if same < ahead {
+            return false;
+        }
         let Some(k) = (0..a.len()).find(|&k| matches!(&a[k], Stmt::If { cond, .. } if self.foldable(cond))) else { return false };
         let Stmt::If { cond, then_body, else_body, .. } = &a[k] else { unreachable!() };
         for truthy_guess in [false, true] {
@@ -1490,6 +1649,28 @@ impl Matcher<'_> {
             (self.binds, self.map, self.taken) = saved;
         }
         false
+    }
+
+    // whether an expression has nothing in it but constants, operators, and parameters that are
+    // or could be constant (at least one)
+    fn could_fold(&self, e: &Expr) -> bool {
+        fn walk(m: &Matcher, e: &Expr, params: &mut bool) -> bool {
+            match e {
+                Expr::Local(l) => match m.params.iter().position(|p| p == l) {
+                    Some(i) => {
+                        *params = true;
+                        !m.mutated[i] && !matches!(m.binds[i], Bind::Reg(_))
+                    }
+                    None => m.folded.contains_key(l),
+                },
+                Expr::Unary(_, a) => walk(m, a, params),
+                Expr::Binary(_, a, b) => walk(m, a, params) && walk(m, b, params),
+                Expr::IfElse(a, b, c) => walk(m, a, params) && walk(m, b, params) && walk(m, c, params),
+                e => literal(e),
+            }
+        }
+        let mut params = false;
+        walk(self, e, &mut params) && (params || matches!(e, Expr::Binary(..) | Expr::Unary(..)))
     }
 
     // a condition that reads parameters (none of them assigned in the callee) and nothing else

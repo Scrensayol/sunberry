@@ -9,7 +9,7 @@ local function hasName(name, _)
 	inner()
 end
 local function matches(p1, p2)
-	if not (p1.kind == p2.kind and (p1.name == nil or hasName(p1.name, p2.name))) then
+	if p1.kind ~= p2.kind or p1.name ~= nil and not hasName(p1.name, p2.name) then
 		return "no"
 	end
 	return "yes"

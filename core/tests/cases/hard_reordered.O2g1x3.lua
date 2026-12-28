@@ -32,7 +32,7 @@ local function isSupported(payload, p10)
 			return true
 		end
 	end
-	if not (p10 == 4 or p10 == 5) then
+	if p10 ~= 4 and p10 ~= 5 then
 		return false
 	end
 	return true
@@ -102,8 +102,8 @@ local function hasKeys(p20)
 	local X = p20.X
 	local Y = p20.Y
 	local Z = p20.Z
-	return (if X then X:IsA("FloatCurve") and #X:GetKeys() > 0 else false)
-		or (if Y then Y:IsA("FloatCurve") and #Y:GetKeys() > 0 else false)
+	return (if not X then false else X:IsA("FloatCurve") and #X:GetKeys() > 0)
+		or (if not Y then false else Y:IsA("FloatCurve") and #Y:GetKeys() > 0)
 		or (if Z then Z:IsA("FloatCurve") and #Z:GetKeys() > 0 else false)
 end
 print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), hasKeys({Y = curve({1, 2})}))

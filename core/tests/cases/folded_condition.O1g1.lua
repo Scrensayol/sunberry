@@ -1,7 +1,7 @@
 local v1 = {}
 local function check(p2)
 	table.insert(v1, "check " .. tostring(p2))
-	return if p2 == nil then false else p2 ~= ""
+	return p2 ~= nil and p2 ~= ""
 end
 local v3 = setmetatable({}, {
 	__tostring = function()
@@ -10,10 +10,7 @@ local v3 = setmetatable({}, {
 	end
 })
 local function wrap(p4, p5, p6)
-	if check(p5) then
-		return p4 .. tostring(p5) .. (check(p6) and p6 or "")
-	end
-	return ""
+	return if check(p5) then p4 .. tostring(p5) .. (check(p6) and p6 or "") else ""
 end
 local function line(p7)
 	return "<" .. wrap(" ", p7) .. ">"

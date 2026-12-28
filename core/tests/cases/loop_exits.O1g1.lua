@@ -5,7 +5,7 @@ local v1 = {
 }
 local function seen(id)
 	local v2 = v1.get()[id]
-	return if v2 == nil then false else v2.seen ~= nil
+	return v2 ~= nil and v2.seen ~= nil
 end
 local function pick(p3)
 	local v4
@@ -100,7 +100,10 @@ local function m(p17, p18)
 					v19[name] = "three"
 				end
 			end
-		elseif v.kind == 9 then
+		else
+			if v.kind ~= 9 then
+				continue
+			end
 			v19.schema = "s"
 		end
 	end

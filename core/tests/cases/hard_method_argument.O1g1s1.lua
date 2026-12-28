@@ -9,10 +9,7 @@ function v3:m(p5)
 	return p5 - self.n
 end
 local function f0(p6, p7)
-	if p6 > 0 then
-		return (two(p7))
-	end
-	return p6
+	return if p6 > 0 then two(p7) else p6
 end
 local function f4(p8, _)
 	local v9 = v3
@@ -28,8 +25,5 @@ local function f4(p8, _)
 	end
 	return v9:m(v10)
 end
-local v13 = 1
-local v14 = 2
-local v15 = 3
-local v16 = tonumber1
+local v13, v14, v15, v16 = 1, 2, 3, tonumber1
 print(v16, f4(f0(3, 2), 2))

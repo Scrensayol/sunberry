@@ -18,10 +18,11 @@ local class Box
 			if self:_full() then
 				Box._log("full at", v)
 				return false, v
-			elseif v ~= nil then
-				self._field2 += 1
-				self._field1[self._field2] = v
+			elseif v == nil then
+				continue
 			end
+			self._field2 += 1
+			self._field1[self._field2] = v
 		end
 		return true
 	end

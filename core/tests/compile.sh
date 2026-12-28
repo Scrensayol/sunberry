@@ -26,6 +26,8 @@ ROSETTA_TRANSFORM_OFF=nop "$rosetta" compile "$root/core/tests/cases/unmarked.lu
 for name in changed_parameter value_before_call constant_fields; do
 	"$rosetta" compile "$root/core/tests/cases/$name.luau" --profile O2g1 -o "$root/core/tests/cases/$name.O2g1.luauc"
 done
+# (the *v9 cases hold the bytecode version nearly all real scripts have, from the compiler of Luau
+# 0.740, which gives no local the register of a dead one: Rosetta's is newer)
 # (with the compiler's type info)
 "$rosetta" compile "$root/core/tests/cases/typed_locals.luau" --profile O1g1+t1 -o "$root/core/tests/cases/typed_locals.O1g1t1.luauc"
 "$rosetta" compile "$root/core/tests/cases/roblox_types.luau" --profile O1g1+t1 -o "$root/core/tests/cases/roblox_types.O1g1t1.luauc"

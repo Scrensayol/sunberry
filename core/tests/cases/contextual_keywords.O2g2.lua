@@ -28,7 +28,7 @@ local function type(continue2)
 end
 local t = {continue = 1}
 t.continue += 1
-local continue2 = "go!"
+local continue2 = type("go")
 table.insert(out, continue2)
 table.insert(out, t.continue)
 print(table.concat(out, " "))

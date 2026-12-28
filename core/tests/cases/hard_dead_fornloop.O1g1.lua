@@ -12,9 +12,10 @@ end
 continue = 3
 while continue > 0 do
 	for i = 1, 3 do
-		if i ~= 2 then
-			table.insert(v1, i)
+		if i == 2 then
+			continue
 		end
+		table.insert(v1, i)
 	end
 	continue -= 1
 end

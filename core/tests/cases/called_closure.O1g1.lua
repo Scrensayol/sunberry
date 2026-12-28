@@ -4,7 +4,9 @@ local v3 = {
 		return {fromEdge = p2 == "edge"}
 	end
 }
-local v4 = {delivery = "https://delivery/", plain = "https://plain/"}
+local v4 = {}
+v4.delivery = "https://delivery/"
+v4.plain = "https://plain/"
 local function resolveHost()
 	local v6 = function()
 		if v1.force then
@@ -36,7 +38,8 @@ local function pick()
 		end
 		return v4.plain
 	end
-	return v9()
+	local v10 = v9()
+	return v10
 end
 print(pick())
 v1.edge = true

@@ -55,6 +55,11 @@ struct Pending {
     span: Span,
     value: Value,
     put: Put,
+    // the instructions that worked it out
+    from: usize,
+    to: usize,
+    // a table's last entry its constructor stored, where that can be told
+    complete: usize,
 }
 
 enum Operand {
@@ -151,6 +156,28 @@ struct Lifter<'a> {
     rescue: Option<Rescue>,
     // only look for inlined calls that end within their block
     bounded: bool,
+    // whether a value the source had in a local stays one (see `was_local`), and whether there
+    // was one. Never in a copy of an inlined function: it's held against the function's own body
+    keep: bool,
+    kept: bool,
+    // when keeping them: the inlined calls the first lift found, the only ones worth trying again
+    first_found: Option<&'a [inline::Found]>,
+    // the first instruction of what the current one reads
+    from: usize,
+    // the values regions gave (by pending id, and as written), with how their code says it
+    exact: Vec<(u64, Expr, Exact)>,
+    // each local's register, and the instructions that worked its value out
+    declared: Vec<(u32, u8, usize, usize)>,
+    region_form: Option<Exact>,
+    // taking the arguments of a copy that is a call again: its last instruction isn't their reader
+    taking_arguments: bool,
+    // locals declared without a value of their own: what their register gets next is theirs
+    bare: Vec<u32>,
+    // ifs that turned out to have an else after all (by the then branch's first instruction):
+    // trying each again in every attempt at the ifs around it would take forever
+    with_else: HashSet<usize>,
+    // the highest line up to each instruction
+    lines_up_to: Vec<u32>,
     // the last test that turned out to be an `if` assigning a variable (see value_region)
     assigned_at: usize,
     // the pcs of loops Luau unrolled
@@ -268,8 +295,10 @@ struct Test {
 }
 
 enum Tree {
-    Value(Expr),
-    Test { pred: Expr, jump_when: bool, subject: Option<u64>, fall: Box<Tree>, jump: Box<Tree> },
+    // a value, where the code that works it out starts, and whether it was there before the test
+    Value(Expr, usize, bool, Option<Box<Exact>>),
+    // (compared: what follows the test is a `false` that skips a `true`)
+    Test { pred: Expr, jump_when: bool, subject: Option<u64>, compared: bool, start: usize, fall: Box<Tree>, jump: Box<Tree> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -325,20 +354,57 @@ pub struct Lifted {
     pub extra: Vec<usize>,
     // the inlined copies it made calls again
     pub found: Vec<inline::Found>,
+    // whether the source had locals the body folds away, or kept
+    kept: bool,
+    // how many instructions were lifted on the way, counting every attempt
+    work: usize,
+    how: Way,
 }
 
+// A function with every value where it's read. That's what inlined copies are held against; what
+// is printed is what `keep` makes of it
 pub fn lift(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>) -> Result<Lifted, Error> {
+    let (lifted, how) = first_way(chunk, proto_id, inline)?;
+    Ok(Lifted { how, ..lifted })
+}
+
+// The same function with the source's locals kept, if it had any `lift` folded away. `inline` is
+// what it was lifted with
+pub fn keep(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, folded: &Lifted) -> Option<Function> {
+    // (code that takes this many attempts is no compiler's)
+    if !folded.kept || folded.work > 50 * chunk.protos[proto_id].code.len() + 1000 {
+        return None;
+    }
+    let kept = lift_with(chunk, proto_id, inline, folded.how, Some(folded)).ok()?;
+    (kept.extra == folded.extra && !too_big(chunk, proto_id, &kept)).then_some(kept.function)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Way {
     // code that can't do anything (see `drop_idle_code`) only goes when it is in the way:
     // dropping it everywhere changes shapes the rest relies on
-    let attempt = |bounded: bool, rescue: Option<Rescue>| {
-        lift_with(chunk, proto_id, inline, false, rescue, bounded).or_else(|e| lift_with(chunk, proto_id, inline, true, rescue, bounded).map_err(|_| e))
-    };
+    drop_idle: bool,
     // (inlined calls no cut of the code keeps whole stay written out)
+    bounded: bool,
+    rescue: Option<Rescue>,
+}
+
+// whether a function needs more registers than Luau has
+fn too_big(chunk: &Chunk, proto_id: usize, lifted: &Lifted) -> bool {
+    most_registers(&lifted.function.body, chunk.protos[proto_id].num_params as usize) > MOST_REGISTERS
+}
+
+// the first way of lifting a function that works
+fn first_way(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>) -> Result<(Lifted, Way), Error> {
+    let try_way = |way: Way| lift_with(chunk, proto_id, inline, way, None).map(|l| (l, way));
+    let attempt = |bounded: bool, rescue: Option<Rescue>| {
+        try_way(Way { drop_idle: false, bounded, rescue }).or_else(|e| try_way(Way { drop_idle: true, bounded, rescue }).map_err(|_| e))
+    };
     let either = |rescue: Option<Rescue>| attempt(false, rescue).or_else(|e| if inline.is_some() { attempt(true, rescue).map_err(|_| e) } else { Err(e) });
     let first = either(None);
     // source past Luau's own limits doesn't compile
     let past_limits = match &first {
-        Ok(lifted) => most_registers(&lifted.function.body, chunk.protos[proto_id].num_params as usize) > MOST_REGISTERS,
+        Ok((lifted, _)) => too_big(chunk, proto_id, lifted),
         Err(Error::Unsupported { what, .. }) => what == TOO_MANY_LOCALS,
         Err(_) => false,
     };
@@ -408,7 +474,7 @@ fn most_registers(body: &[Stmt], outer: usize) -> usize {
     most.max(running)
 }
 
-fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bool, rescue: Option<Rescue>, bounded: bool) -> Result<Lifted, Error> {
+fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_idle, bounded, rescue }: Way, folded: Option<&Lifted>) -> Result<Lifted, Error> {
     let proto = &chunk.protos[proto_id];
     let mut locals_of = vec![Vec::new(); 256];
     let mut starts_at = Vec::new();
@@ -459,6 +525,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         nested: 0,
         nested_budget: NESTED_BUDGET,
         known_only: false,
+        first_found: folded.map(|l| &l.found[..]),
         closures: Vec::new(),
         found: Vec::new(),
         sandbox_from: 0,
@@ -473,6 +540,16 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
         region_cap: usize::MAX,
         rescue,
         bounded,
+        keep: folded.is_some(),
+        kept: false,
+        from: 0,
+        bare: Vec::new(),
+        with_else: HashSet::default(),
+        taking_arguments: false,
+        exact: Vec::new(),
+        declared: Vec::new(),
+        region_form: None,
+        lines_up_to: Vec::new(),
         assigned_at: usize::MAX,
         // (without line info it could as well be what it says)
         unrolled: if proto.lines.is_some() { unroll::runs(chunk, proto_id, chunk.ranges.get_or_init(|| unroll::ranges(chunk))).iter().map(|r| (r.from, r.to)).collect() } else { Vec::new() },
@@ -540,6 +617,13 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.jumps.sort_unstable();
     lifter.jumps_from = (0..insns.len()).filter(|&k| insns[k].target().is_some()).collect();
     lifter.jumps_back = lifter.jumps_from.iter().copied().filter(|&k| insns[k].target().is_some_and(|t| t <= insns[k].pc)).collect();
+    if let Some(lines) = &proto.lines {
+        let mut most = 0;
+        lifter.lines_up_to = insns.iter().map(|i| {
+            most = most.max(lines.get(i.pc).copied().unwrap_or(0));
+            most
+        }).collect();
+    }
     lifter.returns = (0..insns.len()).filter(|&k| insns[k].op == Op::RETURN).collect();
     lifter.insns = insns;
     if inline.is_some() {
@@ -548,9 +632,15 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     lifter.index_of = index_of;
     // (retries that multiply with each nested `if` can take minutes on junk the compiler never
     // writes; five times the most the cases and generated programs take is enough)
-    lifter.work_limit = (1_000_000 + 200 * lifter.insns.len()) / if chunk.retry { 8 } else { 1 };
+    lifter.work_limit = match folded {
+        // (not worth much more than that again)
+        Some(l) => l.work + 1000,
+        None => (1_000_000 + 200 * lifter.insns.len()) / if chunk.retry { 8 } else { 1 },
+    };
     lifter.block(0, lifter.insns.len(), &[proto.code.len()])?;
     lifter.flush()?;
+    let beside = lifter.declared_together();
+    lifter.kept |= !beside.is_empty();
     let raw = lifter.body.clone();
     let too_many = lifter.unsupported(TOO_MANY_LOCALS);
     let body = pin_constants(lifter.body, &lifter.ever_by_ref, chunk.has_powers());
@@ -560,7 +650,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, drop_idle: bo
     if most_locals(&body, proto.num_params as usize) > 200 {
         return Err(too_many);
     }
-    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues }, raw, extra: lifter.extra, found: lifter.found })
+    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues, beside }, raw, extra: lifter.extra, found: lifter.found, kept: lifter.kept, work: lifter.work, how: Way::default() })
 }
 
 // From O1 up, Luau folds a local that is never assigned and starts as a constant into every
@@ -1118,7 +1208,7 @@ impl Lifter<'_> {
         if self.ever_by_ref[l as usize] && !self.by_ref[l as usize] {
             return None;
         }
-        let continues = self.named_at(reg, self.pc);
+        let continues = self.named_at(reg, self.pc) || self.bare.contains(&l);
         (self.by_ref[l as usize] || continues || self.rescue == Some(Rescue::Reuse)).then_some(l)
     }
 
@@ -1173,6 +1263,17 @@ impl Lifter<'_> {
             if self.pending[index].span == Span::One
                 && matches!(&self.pending[index].value, Value::Expr(e) if pure_constant(e))
             {
+                // (it's what a variable was declared with, before this)
+                if self.may_be_bare(&self.pending[index].value) && self.nested == 0 && self.regions == 0 && !self.chunk.laid_out && self.proto.locals.is_empty() && self.pending[..index].iter().all(|p| p.span == Span::One) && self.is_next_for_variable(reg, self.at) {
+                    self.kept = true;
+                    if self.keep {
+                        self.flush_keeping(index + 1, &[reg])?;
+                        if let Slot::Local(l) = self.slots[reg as usize] {
+                            self.bare.push(l);
+                        }
+                        return Ok(());
+                    }
+                }
                 self.pending.remove(index);
                 self.slots[reg as usize] = Slot::Free;
                 return Ok(());
@@ -1226,7 +1327,7 @@ impl Lifter<'_> {
             Some(Op::MOVE) => Put::Copied,
             _ => Put::Computed,
         };
-        self.pending.push(Pending { id, reg, span, value, put });
+        self.pending.push(Pending { id, reg, span, value, put, from: self.from.min(self.at), to: self.at, complete: usize::MAX });
         Ok(())
     }
 
@@ -1263,8 +1364,10 @@ impl Lifter<'_> {
             .pending
             .iter()
             .filter(|p| matches!(&p.value, Value::Table(fields, _) if fields.iter().all(constant)))
+            .filter(|p| !self.keep || !self.is_complete(p))
             .map(|p| p.id)
             .collect::<Vec<_>>();
+        self.kept |= self.pending.iter().any(|p| keep.contains(&p.id) && self.is_complete(p));
         self.flush_except(self.pending.len(), &keep)
     }
 
@@ -1281,9 +1384,11 @@ impl Lifter<'_> {
                 .iter()
                 .filter(|p| !reading.contains(&p.reg))
                 .filter(|p| matches!(&p.value, Value::Table(fields, _) if fields.iter().all(|f| self.pure_field(f))))
+                .filter(|p| !self.keep || !self.is_complete(p))
                 .map(|p| p.id)
                 .collect()
         };
+        self.kept |= self.pending.iter().any(|p| keep.contains(&p.id) && self.is_complete(p));
         self.flush_except(count, &keep)
     }
 
@@ -1322,14 +1427,80 @@ impl Lifter<'_> {
                     local
                 })
                 .collect::<Vec<_>>();
+            // (a variable nothing reads before its next value)
+            if self.keep
+                && self.nested == 0
+                && let [local] = locals[..]
+                && self.may_be_bare(&Value::Expr(value.clone()))
+                && !self.live_in.get(self.at).is_some_and(|live| live.has(pending.reg))
+                && self.is_next_for_variable(pending.reg, self.at)
+            {
+                self.bare.push(local);
+            }
             if let (Expr::Closure(c), [local]) = (&value, &locals[..]) {
                 self.made.push((c.proto, *local, c.captures.clone()));
+            } else if let [local] = locals[..] {
+                self.declared.push((local, pending.reg, pending.from, pending.to));
             }
             self.body.push(Stmt::Local { locals, values: vec![value] });
         }
         kept.append(&mut self.pending);
         self.pending = kept;
         Ok(())
+    }
+
+    // The locals declared in one statement with the one before them. All its registers are set
+    // aside before the first value is worked out, which then has to work above them; where no
+    // value takes any, they're on one line
+    fn declared_together(&self) -> Vec<u32> {
+        if self.chunk.laid_out || !self.proto.locals.is_empty() {
+            return Vec::new();
+        }
+        let line = |k: usize| self.insns.get(k).and_then(|i| self.proto.lines.as_ref()?.get(i.pc)).copied();
+        let on = |from: usize, to: usize| line(from).filter(|l| (from..=to).all(|k| line(k) == Some(*l)));
+        // (a try that was taken back leaves its own behind, and its numbers are given again)
+        let mut all = self.declared.iter().rev().fold(Vec::<(u32, u8, usize, usize)>::new(), |mut seen, d| {
+            if !seen.iter().rev().take(64).any(|s| s.0 == d.0) {
+                seen.push(*d);
+            }
+            seen
+        });
+        all.retain(|d| (d.0 as usize) < self.regs.len() && self.regs[d.0 as usize].0 == d.1 && d.2 <= d.3);
+        all.sort_unstable_by_key(|d| (d.2, d.3));
+        let mut out = Vec::new();
+        // (what comes after the statement is on another line, unless it's a script on one line)
+        let mut from = 0;
+        while from < all.len() {
+            let mut to = from;
+            while let Some(next) = all.get(to + 1)
+                && next.1 == all[to].1 + 1
+                && next.2 > all[to].3
+                && self.insns[all[to].3 + 1..next.2].iter().all(|i| matches!(i.op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3))
+            {
+                to += 1;
+            }
+            let run = &all[from..=to];
+            for (k, pair) in run.windows(2).enumerate() {
+                let (a, b) = (pair[0], pair[1]);
+                let above = (a.2..=a.3).flat_map(|k| liveness::writes(&self.insns[k]).iter().find(|&w| w > a.1)).min();
+                let together = match above {
+                    Some(w) => w > b.1,
+                    None => {
+                        let (first, last) = (a.2, b.3);
+                        on(first, last).is_some_and(|l| {
+                            let before = first.checked_sub(1).and_then(line).is_some_and(|x| x == l) && !(k > 0 && out.contains(&a.0));
+                            let after = line(last + 1) == Some(l) && !run.get(k + 2).is_some_and(|c| on(c.2, c.3) == Some(l));
+                            !before && !after
+                        })
+                    }
+                };
+                if together {
+                    out.push(b.0);
+                }
+            }
+            from = to + 1;
+        }
+        out
     }
 
     fn pure_field(&self, field: &Field) -> bool {
@@ -1417,6 +1588,127 @@ impl Lifter<'_> {
         }
     }
 
+    // The newest of the pending values `regs` hold that the source had in a local. An expression
+    // sets its target aside before it works out its operands, so an operand below the target was
+    // there before; and one worked out on lines before the instruction's own was a statement
+    // before it (what an instruction reads last is worked out right before it, on its line or below)
+    fn was_local(&self, regs: &[u8]) -> Option<usize> {
+        use Op::*;
+        if self.chunk.laid_out || !self.proto.locals.is_empty() {
+            return None;
+        }
+        let i = &self.insns[self.at];
+        let pending = |r: u8| match self.slots[r as usize] {
+            Slot::Pending(id) => Some(self.index_of(id)).filter(|&i| self.pending[i].span == Span::One),
+            _ => None,
+        };
+        let target = match i.op {
+            MOVE | GETTABLE | GETTABLEKS | GETUDATAKS | GETTABLEN | ADD | SUB | MUL | DIV | MOD | POW | IDIV | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK
+            | SUBRK | DIVRK | AND | OR | ANDK | ORK | NOT | MINUS | LENGTH => Some(i.a),
+            _ => None,
+        };
+        let below = regs.iter().filter(|&&r| target.is_some_and(|t| r < t)).filter_map(|&r| pending(r)).max();
+        let newest = regs.iter().filter_map(|&r| pending(r)).max()?;
+        let last = regs.iter().filter(|&&r| !matches!(i.op, CALL | CALLFB) || r != i.a).filter_map(|&r| pending(r)).max();
+        let before = last.filter(|&k| k == newest && !matches!(i.op, GETTABLE | GETTABLEKS | GETUDATAKS | GETTABLEN | MOVE | NAMECALL | NAMECALLUDATA | SETLIST) && self.lines_before(k));
+        let place = match i.op {
+            JUMPIF | JUMPIFNOT | JUMPIFEQ | JUMPIFNOTEQ | JUMPIFLT | JUMPIFNOTLT | JUMPIFLE | JUMPIFNOTLE | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS | SETTABLE
+            | SETTABLEKS | SETTABLEN | SETUDATAKS | SETUPVAL | SETGLOBAL => true,
+            _ => target.is_some_and(|t| matches!(self.slots[t as usize], Slot::Local(_))),
+        };
+        let taken = regs.iter().filter(|_| place).filter_map(|&r| pending(r).filter(|&k| Some(k) > below.max(before) && self.still_taken(r))).max();
+        below.max(before).max(taken).filter(|&index| !self.inside_an_expression(index))
+    }
+
+    // Whether what comes after the current instruction leaves `r` alone and works above it: the
+    // compiler takes the lowest free register, so something is still in it
+    fn still_taken(&self, r: u8) -> bool {
+        use Op::*;
+        if liveness::writes(&self.insns[self.at]).has(r) {
+            return false;
+        }
+        let mut above = false;
+        let line = |i: &Insn| self.proto.lines.as_ref().and_then(|l| l.get(i.pc)).copied().unwrap_or(0);
+        let here = line(&self.insns[self.at]);
+        for i in self.insns[self.at + 1..].iter().take(200) {
+            // (an inlined function's statements can be in the middle of one)
+            if line(i) < here {
+                return false;
+            }
+            for w in liveness::writes(i).iter() {
+                if w == r || w < r && !matches!(self.slots[w as usize], Slot::Local(_)) {
+                    return false;
+                }
+                above |= w > r;
+                if w > r {
+                    break;
+                }
+            }
+            // (every register a statement sets aside has been written by its end)
+            let ends = match i.op {
+                SETUPVAL | SETGLOBAL | RETURN | FORNPREP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => true,
+                CALL | CALLFB => i.c == 1,
+                SETTABLE | SETTABLEKS | SETTABLEN => i.b < r && matches!(self.slots[i.b as usize], Slot::Local(_)),
+                FORNLOOP | FORGLOOP | JUMPBACK => return false,
+                _ => false,
+            };
+            if ends && above {
+                return true;
+            }
+        }
+        false
+    }
+
+    // whether a constant nothing reads says there's a variable that is assigned later. From version
+    // 14 on, one whose uses were all folded can leave its register to the next variable
+    fn may_be_bare(&self, value: &Value) -> bool {
+        matches!(value, Value::Expr(e) if pure_constant(e) && (self.chunk.version < 14 || *e == Expr::Nil))
+    }
+
+    // Whether the next value register `r` gets, at `from` or after, is an assignment to the
+    // variable that's in it. Once a variable's scope is over its register holds whatever comes
+    // next, and an expression's temporaries show by what reads them: a call has its function and
+    // arguments in its own frame, a loop its limits, and an operand is above where its result goes
+    fn is_next_for_variable(&self, r: u8, from: usize) -> bool {
+        use Op::*;
+        let Some(set) = (from..self.insns.len()).take(400).find(|&k| liveness::writes(&self.insns[k]).has(r)) else { return false };
+        // (written by its call, or as part of a list: more than this one)
+        if !matches!(liveness::writes(&self.insns[set]).iter().count(), 1) {
+            return false;
+        }
+        self.insns.get(set + 1..).and_then(|rest| rest.iter().take(400).find(|i| liveness::reads(i).has(r))).is_some_and(|read| match read.op {
+            FORNPREP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT | FORNLOOP | FORGLOOP => false,
+            NAMECALL | NAMECALLUDATA => read.a != r,
+            MOVE | GETTABLE | GETTABLEKS | GETUDATAKS | GETTABLEN | ADD | SUB | MUL | DIV | MOD | POW | IDIV | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK | SUBRK
+            | DIVRK | AND | OR | ANDK | ORK | NOT | MINUS | LENGTH => read.a > r,
+            _ => !Self::has_in_frame(read, r),
+        })
+    }
+
+    // whether the instruction takes `r` as part of a run of registers, which only temporaries are in
+    fn has_in_frame(i: &Insn, r: u8) -> bool {
+        matches!(i.op, Op::CALL | Op::CALLFB | Op::CONCAT) || i.op == Op::SETLIST && i.a != r
+    }
+
+    // Whether the current instruction is in the middle of an expression that has pending values
+    // from before the one at `index`: what's a variable there is an inlined function's
+    fn inside_an_expression(&self, index: usize) -> bool {
+        self.pending[..index].iter().any(|p| {
+            let read = self.insns[self.at + 1..].iter().take(400).find(|i| liveness::reads(i).has(p.reg) || liveness::writes(i).has(p.reg));
+            read.is_some_and(|i| liveness::reads(i).has(p.reg) && Self::has_in_frame(i, p.reg))
+        })
+    }
+
+    // whether the pending value was worked out on lines before the current instruction's
+    fn lines_before(&self, index: usize) -> bool {
+        let Some(lines) = &self.proto.lines else { return false };
+        let line = |k: usize| self.insns.get(k).and_then(|i| lines.get(i.pc)).copied().unwrap_or(0);
+        let p = &self.pending[index];
+        let most = (p.from..=p.to).map(line).max().unwrap_or(u32::MAX);
+        // (an inlined function's body has lines of its own)
+        most < line(self.at) && (p.from == 0 || line(p.from) >= self.lines_up_to[p.from - 1])
+    }
+
     // the values `regs` hold, in order; a NAMECALL pair counts as one operand
     fn take(&mut self, regs: &[u8]) -> Result<Vec<Operand>, Error> {
         self.take_ignoring(regs, &[])
@@ -1428,6 +1720,15 @@ impl Lifter<'_> {
         // (a register this instruction overwrites is read later only as its new value)
         let live = self.live[self.at];
         let overwritten = liveness::writes(&self.insns[self.at]);
+        if self.nested == 0
+            && !self.taking_arguments
+            && let Some(index) = self.was_local(regs)
+        {
+            self.kept = true;
+            if self.keep {
+                self.flush_keeping(index + 1, regs)?;
+            }
+        }
         let reused = regs
             .iter()
             .filter(|&&r| live.has(r) && !overwritten.has(r) && !ignore.contains(&r))
@@ -1525,6 +1826,7 @@ impl Lifter<'_> {
                 Slot::Pending(id) => {
                     let index = self.index_of(id);
                     let pending = self.pending.remove(index);
+                    self.from = self.from.min(pending.from);
                     self.slots[reg as usize] = Slot::Free;
                     if let Value::Expr(e) = &pending.value
                         && duplicable(e)
@@ -1575,8 +1877,27 @@ impl Lifter<'_> {
         if let Slot::Pending(_) = self.slots[reg as usize] {
             self.clear(reg)?;
         }
+        // (a register whose variable is read to work out what it gets next is that variable's: a new
+        // one wouldn't be put there yet)
+        if let Slot::Local(l) = self.slots[reg as usize]
+            && self.nested == 0
+            && !self.chunk.laid_out
+            && self.proto.locals.is_empty()
+            && mentions(&expr, l)
+        {
+            self.kept |= self.assigns(reg).is_none();
+            if self.keep {
+                self.bare.push(l);
+            }
+        }
         match self.assigns(reg) {
-            Some(l) => self.emit(Stmt::Assign { targets: vec![Expr::Local(l)], values: vec![expr] }),
+            Some(l) => {
+                // (in a branch, the other one's first value is its first too)
+                if !self.joins.iter().any(|j| j.regs.contains(&reg)) {
+                    self.bare.retain(|&b| b != l);
+                }
+                self.emit(Stmt::Assign { targets: vec![Expr::Local(l)], values: vec![expr] })
+            }
             None => {
                 self.slots[reg as usize] = Slot::Free;
                 self.push(reg, Span::One, Value::Expr(expr))
@@ -1671,8 +1992,137 @@ impl Lifter<'_> {
             && (start..end).all(|k| line(k) != line(made))
     }
 
+    // whether the pending value is a table that had all its constructor's entries before the
+    // current instruction
+    fn is_complete(&self, p: &Pending) -> bool {
+        self.nested == 0 && self.at > p.complete && matches!(p.value, Value::Table(..))
+    }
+
+    fn note_constructor(&mut self, at: usize) {
+        if self.chunk.laid_out || self.nested > 0 {
+            return;
+        }
+        if let Slot::Pending(id) = self.slots[self.insns[at].a as usize]
+            && let Some(last) = self.constructed(at)
+        {
+            let index = self.index_of(id);
+            self.pending[index].complete = last;
+        }
+    }
+
+    // The last store the constructor of the table made at `at` does, `at` itself for `{}`. A
+    // template has the keys of its constructor, and any other table asks for the room the
+    // constructor's entries take: what is stored after that is a statement
+    fn constructed(&self, at: usize) -> Option<usize> {
+        use Op::*;
+        const MOST_IN_TEMPLATE: usize = 32;
+        let made = self.insns[at];
+        let table = made.a;
+        // (key: None for one the constructor writes in brackets)
+        enum Store {
+            Entry(Option<u32>),
+            Index,
+            List(usize),
+        }
+        let mut stores = Vec::new();
+        let mut used = None;
+        for (k, i) in self.insns.iter().enumerate().skip(at + 1) {
+            match i.op {
+                SETTABLEKS if i.b == table && i.a != table => {
+                    let name = made.op != NEWTABLE || self.proto.string(i.aux).is_some_and(is_identifier);
+                    stores.push((k, Store::Entry(Some(i.aux).filter(|_| name))))
+                }
+                SETTABLE if i.b == table && i.a != table && i.c != table => stores.push((k, Store::Entry(None))),
+                SETTABLEN if i.b == table && i.a != table => stores.push((k, Store::Index)),
+                SETLIST if i.a == table => stores.push((k, Store::List(if i.c == 0 { usize::MAX } else { i.c as usize - 1 }))),
+                SETTABLE | SETTABLEKS | SETTABLEN if i.b < table && !liveness::reads(i).has(table) => break,
+                SETUPVAL | SETGLOBAL | RETURN | FORNPREP | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT | FORNLOOP | FORGLOOP | JUMPBACK => break,
+                // (it's made in its place among a call's arguments or a list's items, so nothing but
+                // its constructor comes before that)
+                CALL | CALLFB if i.a < table && liveness::reads(i).has(table) => return None,
+                SETLIST if liveness::reads(i).has(table) => return None,
+                CALL | CALLFB if i.c == 1 => break,
+                _ if liveness::reads(i).has(table) => {
+                    used = Some(k);
+                    break;
+                }
+                _ if liveness::writes(i).has(table) => break,
+                _ => {}
+            }
+        }
+        let after = |count: usize| if count == 0 { at } else { stores[count - 1].0 };
+        if made.op != NEWTABLE {
+            let Some(Constant::Table(keys)) = self.proto.constants.get(made.d() as usize) else { return None };
+            let mut left = keys.iter().filter(|(_, value)| value.is_none()).map(|(key, _)| *key).collect::<Vec<_>>();
+            let mut count = 0;
+            while !left.is_empty() {
+                let Some((_, Store::Entry(Some(key)))) = stores.get(count) else { return None };
+                left.remove(left.iter().position(|k| k == key)?);
+                count += 1;
+            }
+            return Some(after(count));
+        }
+        // (how many keyed entries the size asked for says there are)
+        let (hash, array) = (made.b as usize, made.aux as usize);
+        let (least, most) = match hash {
+            0 => (0, 0),
+            1 => (1, 1),
+            _ => ((1 << (hash - 2)) + 1, 1 << (hash - 1)),
+        };
+        let lists = stores.iter().filter(|(_, s)| matches!(s, Store::List(_))).count();
+        if lists == 0 {
+            let strings = stores.iter().filter(|(_, s)| matches!(s, Store::Entry(Some(_)))).count();
+            if array > 0 {
+                // (numbered entries take room of their own only if they count up from 1, and there's
+                // nothing else in brackets)
+                let numbered = stores.iter().filter(|(_, s)| matches!(s, Store::Index)).count();
+                let others = stores.len() - numbered - strings;
+                return (numbered != array || others > 0).then_some(at);
+            }
+            // (`{["a"] = 1}` asks for the same room as `{}` with `t.a = 1` after it. Statements have
+            // lines of their own, and leave the register to the variable)
+            let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns[k].pc)).copied().unwrap_or(0);
+            let one_line = stores.last().is_some_and(|&(k, _)| line(k) == line(at));
+            let free = used.is_some_and(|k| match self.insns.get(k + 1) {
+                _ if self.insns[k].op == RETURN => line(k) == line(k - 1),
+                // (an entry's store is on the line its value starts on)
+                _ if stores.last().is_some_and(|&(s, _)| line(k) < line(s)) => true,
+                Some(next) => liveness::writes(next).iter().next().is_some_and(|w| w <= table),
+                None => false,
+            });
+            if (one_line || free) && stores.len() >= least {
+                return None;
+            }
+            // (nothing but names would be a template, and it's what `{}` asks for them)
+            let asked = strings.checked_sub(1).map_or(0, |n| usize::BITS as usize - n.leading_zeros() as usize + 1);
+            if hash == 0 || stores.len() < least || strings == stores.len() && strings <= MOST_IN_TEMPLATE || strings < stores.len() && asked == hash {
+                return Some(at);
+            }
+            return Some(after(stores.len().min(most)));
+        }
+        let (mut listed, mut keyed, mut count) = (0usize, 0, 0);
+        for (_, store) in &stores {
+            match store {
+                Store::List(n) if listed < array || *n == usize::MAX => listed = listed.saturating_add(*n),
+                Store::List(_) => break,
+                _ if keyed == most => break,
+                _ => keyed += 1,
+            }
+            count += 1;
+        }
+        (keyed >= least).then(|| after(count))
+    }
+
     // a store to a table under construction becomes one of its fields
     fn store(&mut self, table_reg: u8, key: Option<u8>, key_const: Option<Expr>, value_reg: u8) -> Result<(), Error> {
+        if let Slot::Pending(id) = self.slots[table_reg as usize]
+            && self.is_complete(&self.pending[self.index_of(id)])
+        {
+            self.kept = true;
+            if self.keep {
+                self.flush_keeping(self.index_of(id) + 1, &[table_reg])?;
+            }
+        }
         if let Slot::Pending(table_id) = self.slots[table_reg as usize]
             && !self.looped_store(table_reg)
         {
@@ -1724,6 +2174,7 @@ impl Lifter<'_> {
                     // (the newest one: a try that was taken back leaves its own behind, under the same id)
                     let order = self.templates.iter().rev().find(|(id, _)| *id == table_id).map(|(_, o)| o);
                     let rank = |k: &Expr| order.and_then(|o| o.iter().position(|x| x == k));
+                    self.pending[table_index].to = self.at;
                     if let Value::Table(fields, _) = &mut self.pending[table_index].value {
                         let at = rank(&key).and_then(|r| fields.iter().position(|f| matches!(f, Field::Keyed(k, _) if rank(k).is_some_and(|r2| r2 > r))));
                         fields.insert(at.unwrap_or(fields.len()), Field::Keyed(key, value));
@@ -1746,7 +2197,127 @@ impl Lifter<'_> {
             None => key_const.unwrap(),
         };
         let value = values.next().unwrap();
+        let value = self.plainly(value, self.at);
         self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table), Box::new(key))], values: vec![value] })
+    }
+
+    // The value the store at `at` stores, marked if it isn't a compound assignment's: that one
+    // works in the register it read the old value into
+    fn plainly(&mut self, value: Expr, at: usize) -> Expr {
+        use Op::*;
+        let done = at.checked_sub(1).map(|k| self.insns[k]);
+        let apart = done.is_some_and(|i| i.a == self.insns[at].a && i.b != i.a && matches!(i.op, ADD | SUB | MUL | DIV | IDIV | MOD | POW | ADDK | SUBK | MULK | DIVK | IDIVK | MODK | POWK));
+        if self.nested > 0 || self.chunk.laid_out || !apart || !matches!(value, Expr::Binary(..)) {
+            return value;
+        }
+        self.kept = true;
+        if self.keep { Expr::Unary(UnOp::Plain, Box::new(value)) } else { value }
+    }
+
+    // A value copied into the variable it's assigned to. `if c then "a" else b` would have been put
+    // there right away; only `c and "a" or b` is worked out somewhere else first, and leaves
+    // nothing of the `and` when what's behind it can't be false
+    fn worked_out_apart(&mut self, value: Expr) -> Expr {
+        if self.nested > 0 || self.chunk.laid_out {
+            return value;
+        }
+        match value {
+            Expr::IfElse(c, t, f) if matches!(*t, Expr::String(_) | Expr::Number(_) | Expr::Bool(true)) => {
+                self.kept = true;
+                if self.keep {
+                    Expr::Binary(BinOp::Or, Box::new(Expr::Binary(BinOp::And, c, t)), f)
+                } else {
+                    Expr::IfElse(c, t, f)
+                }
+            }
+            value => value,
+        }
+    }
+
+    // `a, b = f()`: how many of the instructions after the call at `at` only assign its `count`
+    // results, from `reg` up, to variables and fields from before it, and to what
+    fn spread(&mut self, at: usize, reg: u8, count: u8) -> Option<Vec<Expr>> {
+        use Op::*;
+        if self.nested > 0 || self.chunk.laid_out || !self.proto.locals.is_empty() {
+            return None;
+        }
+        let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns[k].pc)).copied().unwrap_or(0);
+        let most = (self.from.min(at)..=at).map(line).max()?;
+        let end = at + 1 + count as usize;
+        if end > self.insns.len() || !between(&self.jumps_from, at + 1, end).is_empty() || (at + 1..end).any(|k| line(k) > most) {
+            return None;
+        }
+        let live = self.live[end - 1];
+        let (first, last) = (self.insns[at + 1].pc, self.insns[end - 1].pc);
+        let entered = self.jumps.get(self.jumps.partition_point(|&(t, _)| t < first)).is_some_and(|&(t, _)| t <= last);
+        if entered || (reg..reg + count).any(|r| live.has(r)) {
+            return None;
+        }
+        let mut targets = Vec::new();
+        for (k, result) in (at + 1..end).zip(reg..) {
+            let i = self.insns[k];
+            let local = |r: u8| match self.slots[r as usize] {
+                Slot::Local(l) if r < reg => Some(Expr::Local(l)),
+                _ => None,
+            };
+            let target = match i.op {
+                MOVE if i.b == result && i.a < reg => match self.slots[i.a as usize] {
+                    // (see `assigns`)
+                    Slot::Local(l)
+                        if !self.by_value[l as usize]
+                            && (self.by_ref[l as usize] || !self.ever_by_ref[l as usize] && !self.loop_captures.iter().any(|v| v.contains(&i.a))) =>
+                    {
+                        Expr::Local(l)
+                    }
+                    _ => return None,
+                },
+                SETUPVAL if i.a == result => Expr::Upvalue(i.b),
+                SETTABLEKS if i.a == result => Expr::Index(Box::new(local(i.b)?), Box::new(Expr::String(self.proto.string(i.aux)?.to_vec()))),
+                SETTABLEN if i.a == result => Expr::Index(Box::new(local(i.b)?), Box::new(Expr::Number(i.c as f64 + 1.0))),
+                SETTABLE if i.a == result => Expr::Index(Box::new(local(i.b)?), Box::new(local(i.c)?)),
+                _ => return None,
+            };
+            if targets.contains(&target) {
+                return None;
+            }
+            targets.push(target);
+        }
+        // (what one target assigns another could read)
+        let read = |l: &Expr| targets.iter().any(|t| matches!(t, Expr::Index(a, b) if **a == *l || **b == *l));
+        if targets.iter().any(|t| matches!(t, Expr::Local(_)) && read(t)) {
+            return None;
+        }
+        self.kept = true;
+        self.keep.then_some(targets)
+    }
+
+    // variables declared without a value, whose registers the instructions after a call at `at`
+    // assign: they were there before its arguments
+    fn declare_targets(&mut self, at: usize, reg: u8, count: u8) -> Result<(), Error> {
+        if self.nested > 0 || self.chunk.laid_out || !self.proto.locals.is_empty() {
+            return Ok(());
+        }
+        let nil = |s: &Self, r: u8| match s.slots[r as usize] {
+            Slot::Pending(id) => Some(s.index_of(id)).filter(|&k| matches!(&s.pending[k], Pending { span: Span::One, value: Value::Expr(e), .. } if pure_constant(e))),
+            _ => None,
+        };
+        let targets = self.insns[(at + 1).min(self.insns.len())..].iter().take(count as usize).zip(reg..).filter(|(i, r)| i.op == Op::MOVE && i.b == *r && i.a < reg).map(|(i, _)| i.a).collect::<Vec<_>>();
+        let Some(last) = targets.iter().filter_map(|&r| nil(self, r)).max() else { return Ok(()) };
+        self.kept = true;
+        if !self.keep {
+            return Ok(());
+        }
+        if self.pending[..=last].iter().any(|p| p.span != Span::One) {
+            return Ok(());
+        }
+        let declared = targets.iter().copied().filter(|&r| nil(self, r).is_some()).collect::<Vec<_>>();
+        self.flush_oldest(last + 1)?;
+        for r in declared {
+            if let Slot::Local(l) = self.slots[r as usize] {
+                self.bare.push(l);
+            }
+        }
+        Ok(())
     }
 
     fn closure(&mut self, at: usize, target: u8, proto: usize) -> Result<usize, Error> {
@@ -1888,8 +2459,22 @@ impl Lifter<'_> {
             LOADK => self.write(a, self.constant(i.d() as u32)?)?,
             LOADKX => self.write(a, self.constant(i.aux)?)?,
             MOVE => {
+                let into = matches!(self.slots[a as usize], Slot::Local(_)) && a < b;
                 let value = self.take1(b)?;
-                self.write(a, value)?
+                let value = if into { self.worked_out_apart(value) } else { value };
+                // (what a new variable starts as is worked out in its own register: copied there,
+                // it's assigned to one that already was)
+                let assigned = match self.slots[a as usize] {
+                    // (from version 14 on, a new one can take the register of one that's done)
+                    Slot::Local(l) if into && self.nested == 0 && !self.chunk.laid_out && !matches!(value, Expr::Local(_)) && self.chunk.version < 14 => {
+                        self.kept |= self.assigns(a).is_none();
+                        self.keep
+                    }
+                    .then_some(l),
+                    _ => None,
+                };
+                self.bare.extend(assigned);
+                self.write(a, value)?;
             }
             GETGLOBAL => self.write(a, Expr::Global(self.name(i.aux)?))?,
             SETGLOBAL => {
@@ -1900,6 +2485,7 @@ impl Lifter<'_> {
             GETUPVAL => self.write(a, Expr::Upvalue(b))?,
             SETUPVAL => {
                 let value = self.take1(a)?;
+                let value = self.plainly(value, at);
                 self.emit(Stmt::Assign { targets: vec![Expr::Upvalue(b)], values: vec![value] })?
             }
             // closures stop sharing the locals from here up; the registers keep their values
@@ -2058,6 +2644,7 @@ impl Lifter<'_> {
                             return Err(self.unsupported("NAMECALL on a value list"));
                         }
                         pending.value = Value::Method(object, method);
+                        pending.to = at;
                         self.slots[a as usize + 1] = Slot::Pending(id);
                     }
                     // a local already sitting in the base register gets overwritten by the method
@@ -2075,7 +2662,7 @@ impl Lifter<'_> {
                         self.next_id += 1;
                         self.slots[a as usize] = Slot::Pending(id);
                         self.slots[a as usize + 1] = Slot::Pending(id);
-                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l), method), put: Put::Computed });
+                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l), method), put: Put::Computed, from: at, to: at, complete: usize::MAX });
                     }
                     _ => return Err(self.unsupported("NAMECALL on an object that is neither a local nor in its base")),
                 }
@@ -2088,7 +2675,8 @@ impl Lifter<'_> {
                 // a builtin the compiler can FASTCALL reads local arguments in place, after the
                 // others are evaluated; any other call copies them in order
                 let fast = self.fastcall.as_ref().is_some_and(|f| f.call_pc == self.pc);
-                self.args_in_order = !fast && method.is_some() || !fast && !self.maybe_builtin(a);
+                // (from version 14 on it copies those a closure shares, which are all it matters for)
+                self.args_in_order = !fast && (method.is_some() || !self.maybe_builtin(a)) || fast && self.chunk.version >= 14 && !self.chunk.laid_out && self.nested == 0;
                 let operands = self.take(&regs);
                 self.args_in_order = false;
                 let mut operands = operands?.into_iter();
@@ -2099,6 +2687,9 @@ impl Lifter<'_> {
                 }
                 let func = operands.next().unwrap();
                 let args = operands.map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?;
+                if c > 2 {
+                    self.declare_targets(at, a, c - 1)?;
+                }
                 let multret = c == 0 || c > 2;
                 let call = match (func, method) {
                     (Operand::Method(object, name), _) => Expr::MethodCall { object: Box::new(object), method: name, args, multret },
@@ -2112,7 +2703,14 @@ impl Lifter<'_> {
                     1 => self.emit(Stmt::Call(call))?,
                     2 => self.write(a, call)?,
                     0 => self.push(a, Span::All, Value::Expr(call))?,
-                    n => self.results(a, n - 1, call)?,
+                    n => match self.spread(at, a, n - 1) {
+                        Some(targets) => {
+                            self.bare.retain(|&l| !targets.contains(&Expr::Local(l)));
+                            self.emit(Stmt::Assign { targets, values: vec![call] })?;
+                            return Ok(n as usize);
+                        }
+                        None => self.results(a, n - 1, call)?,
+                    },
                 }
             }
             RETURN => {
@@ -2193,7 +2791,10 @@ impl Lifter<'_> {
                 };
                 self.write(a, Expr::Unary(op, Box::new(operand)))?
             }
-            NEWTABLE => self.new_table(a, Vec::new())?,
+            NEWTABLE => {
+                self.new_table(a, Vec::new())?;
+                self.note_constructor(at);
+            }
             DUPTABLE | CONSTRUCT => {
                 let template = if i.op == DUPTABLE { Some(i.d() as u32) } else { self.proto.templates.get(i.aux as usize).copied().flatten() };
                 let Some(Constant::Table(keys)) = template.and_then(|t| self.proto.constants.get(t as usize)) else {
@@ -2213,6 +2814,7 @@ impl Lifter<'_> {
                 if let Slot::Pending(id) = self.slots[a as usize] {
                     self.templates.push((id, order));
                 }
+                self.note_constructor(at);
             }
             SETLIST => self.set_list(a, b, c, i.aux)?,
             GETVARARGS => match b {
@@ -2308,6 +2910,7 @@ impl Lifter<'_> {
             }
             if self.slots[table_reg as usize] == Slot::Pending(table_id) && self.index_of(table_id) + 1 == self.pending.len() {
                 let index = self.index_of(table_id);
+                self.pending[index].to = self.at;
                 let Value::Table(fields, positional) = &mut self.pending[index].value else { unreachable!() };
                 for value in values {
                     *positional += 1;
@@ -2480,6 +3083,7 @@ impl Lifter<'_> {
     fn enter(&mut self, i: usize) -> Result<(), Error> {
         self.pc = self.insns[i].pc;
         self.at = i;
+        self.from = i;
         self.work += 1;
         if self.work > self.work_limit {
             return Err(self.unsupported("too much work"));
@@ -3154,6 +3758,20 @@ impl Lifter<'_> {
 
     fn finish_if(&mut self, (pre, cond): (Vec<Stmt>, Expr), then_index: usize, else_pc: usize, end: usize, exits: &[usize]) -> Result<usize, Error> {
         let start = self.snapshot();
+        // (the jump over an else is on the line of whatever came before it, a `continue` or `break`
+        // that was written is on its own)
+        if self.nested == 0 && self.loop_jump_before(else_pc) && self.idx(else_pc).is_ok_and(|k| k > then_index + 1 && self.on_a_line_of_its_own(k - 1)) {
+            self.kept = true;
+            if self.keep && !self.with_else.contains(&then_index) {
+                match self.finish_if_with((pre.clone(), cond.clone()), then_index, else_pc, end, exits, true) {
+                    Ok(next) => return Ok(next),
+                    Err(_) => {
+                        self.with_else.insert(then_index);
+                        self.restore(&start);
+                    }
+                }
+            }
+        }
         match self.finish_if_with((pre.clone(), cond.clone()), then_index, else_pc, end, exits, false) {
             // the then branch's last jump can be a `continue` or `break` rather than the jump
             // over an else: then what follows is no else, just the code after the `if`
@@ -3163,6 +3781,17 @@ impl Lifter<'_> {
             }
             other => other,
         }
+    }
+
+    // whether two lines or more lie between two instructions
+    fn has_lines_between(&self, a: usize, b: usize) -> bool {
+        let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns.get(k)?.pc)).copied();
+        !self.chunk.laid_out && line(a).is_some_and(|a| line(b).is_some_and(|b| b > a + 2))
+    }
+
+    fn on_a_line_of_its_own(&self, k: usize) -> bool {
+        let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns[k].pc));
+        !self.chunk.laid_out && line(k - 1).is_some_and(|before| line(k).is_some_and(|l| l > before))
     }
 
     // whether the instruction before else_pc jumps to the current loop's continue or break
@@ -3183,7 +3812,7 @@ impl Lifter<'_> {
         exits: &[usize],
         no_else: bool,
     ) -> Result<usize, Error> {
-        self.body.extend(pre);
+        self.body.extend(pre.iter().cloned());
         // `if c then break end` compiles to one jump to the loop's end when c holds
         if else_pc >= FAR {
             let stmts = match else_pc {
@@ -3198,6 +3827,22 @@ impl Lifter<'_> {
             return Ok(then_index);
         }
         let end_pc = exits[0];
+        // (`if c then continue end` and `if not c then` around the rest of the loop are one jump,
+        // but the lines of the former leave room for it)
+        if self.nested == 0
+            && !no_else
+            && pre.is_empty()
+            && else_pc == end_pc
+            && self.loops.last().is_some_and(|l| l.cont == end_pc)
+            && self.has_lines_between(then_index - 1, then_index)
+        {
+            self.kept = true;
+            if self.keep {
+                self.loops.last_mut().unwrap().continued = true;
+                self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: vec![Stmt::Continue], else_body: Vec::new(), after: After::Unknown });
+                return Ok(then_index);
+            }
+        }
         let first = then_index.saturating_sub(1);
         let normalize = |t: usize| self.normalize(t, first, end, exits);
         // then [then_index, then_end), else [else_range), and where they meet
@@ -3310,7 +3955,12 @@ impl Lifter<'_> {
                 Slot::Free
             };
         }
-        self.joins.pop();
+        let joined = self.joins.pop().map(|j| j.regs).unwrap_or_default();
+        for r in joined {
+            if let Slot::Local(l) = self.slots[r as usize] {
+                self.bare.retain(|&b| b != l);
+            }
+        }
         let after = if else_range.is_none() && then_returns { self.after(then_index, then_end) } else { After::Unknown };
         self.body.push(Stmt::If { cond: tidy_condition(cond), then_body, else_body, after });
         Ok(join)
@@ -3371,8 +4021,12 @@ impl Lifter<'_> {
     // no statements on the way, is an expression. Each path is lifted in a fork of the state;
     // anything that doesn't fit puts everything back and the caller makes an `if` of it.
     fn value_region(&mut self, first: usize, end: usize) -> Result<Option<usize>, Error> {
+        let from = self.from.min(first);
         let insn = self.insns[first];
         let Some(mut join) = insn.target() else { return Ok(None) };
+        if let Some(at) = self.returned_choice(first, join) {
+            join = at;
+        }
         let mut k = first + 1;
         while k < self.insns.len() && self.insns[k].pc < join {
             let i = self.insns[k];
@@ -3459,6 +4113,20 @@ impl Lifter<'_> {
             self.assigned_at = first;
             return Ok(None);
         }
+        // a value that's tested in the result's own register, but never is the result, was in a
+        // variable: `x and y` would leave it there, and anything else is worked out above it
+        if own(&insn)
+            && !stays[0]
+            && self.nested == 0
+            && !self.chunk.laid_out
+            && let Slot::Pending(id) = self.slots[result as usize]
+            && self.pending[..=self.index_of(id)].iter().all(|p| p.span == Span::One)
+        {
+            self.kept = true;
+            if self.keep {
+                self.flush_oldest(self.index_of(id) + 1)?;
+            }
+        }
         // a value still pending in the result register that the region never reads is
         // settled before it starts (it still has to be evaluated, just not in here), and before
         // the target is chosen: settling a pending assignment leaves the local in the register
@@ -3471,6 +4139,16 @@ impl Lifter<'_> {
         // copy of the local's current value stands in the register; its value is assigned
         // after. Not for a local some closure can assign mid-region.
         let mut target = None;
+        if let Slot::Local(l) = self.slots[result as usize]
+            && self.nested == 0
+            && (self.bare.contains(&l) || self.is_else_apart(first, join_index))
+        {
+            self.kept = true;
+            if self.keep {
+                self.assigned_at = first;
+                return Ok(None);
+            }
+        }
         if let Slot::Local(l) = self.slots[result as usize] {
             // an open capture would see a write the region makes before running more code; a
             // write that is each path's last step (`x = a < b`) it can't tell apart
@@ -3588,7 +4266,14 @@ impl Lifter<'_> {
                         self.slots[result as usize] = Slot::Local(l);
                         self.write(result, expr)?;
                     }
-                    None => self.push(result, Span::One, Value::Expr(expr))?,
+                    None => {
+                        if let Some(form) = self.region_form.take() {
+                            self.exact.push((self.next_id, expr.clone(), form));
+                        }
+                        self.push(result, Span::One, Value::Expr(expr))?;
+                        let pushed = self.pending.last_mut().unwrap();
+                        (pushed.from, pushed.to) = (from.min(pushed.from), join_index - 1);
+                    }
                 }
                 Ok(Some(join_index))
             }
@@ -3604,6 +4289,59 @@ impl Lifter<'_> {
                 Ok(None)
             }
         }
+    }
+
+    // `return if c then a else b` and `if c then return a end return b` are the same but for where
+    // c is worked out, above the register the choice goes to or in it, and the lines. When the
+    // test at `first` starts the former, the pc of its last RETURN
+    fn returned_choice(&mut self, first: usize, other: usize) -> Option<usize> {
+        if self.chunk.laid_out || self.nested > 0 {
+            return None;
+        }
+        let other = self.idx(other).ok()?;
+        let ends = |k: usize| self.insns.get(k).filter(|i| i.op == Op::RETURN && i.b == 2);
+        let result = ends(other.checked_sub(1)?)?.a;
+        if other < first + 3 || self.slots[result as usize] != Slot::Free {
+            return None;
+        }
+        let mut end = other;
+        let mut reach = other;
+        loop {
+            let i = self.insns.get(end)?;
+            if is_test(i.op) {
+                reach = reach.max(self.idx(i.target()?).ok().filter(|&t| t > end)?);
+            } else if ends(end).is_some_and(|i| i.a == result) {
+                if end >= reach {
+                    break;
+                }
+            } else if !is_expression(i) {
+                return None;
+            }
+            end += 1;
+        }
+        let live = self.live[first];
+        let tested = liveness::reads(&self.insns[first]).iter().filter(|&r| r >= result && !live.has(r) && matches!(self.slots[r as usize], Slot::Pending(_))).min();
+        let chosen = match tested {
+            Some(r) => r > result,
+            None => {
+                let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns[k].pc)).copied();
+                let (test, a, b) = (line(first)?, line(other - 1)?, line(other)?);
+                test == a && a == b || test + 1 == a && a + 1 == b && !(other..end).any(|k| is_test(self.insns[k].op))
+            }
+        };
+        if !chosen {
+            return None;
+        }
+        self.kept = true;
+        self.keep.then(|| self.insns[end].pc)
+    }
+
+    // whether there's room for an `else` between the two values the region at `first` chooses from:
+    // they're a statement's then
+    fn is_else_apart(&self, first: usize, join: usize) -> bool {
+        let line = |k: usize| self.proto.lines.as_ref().and_then(|l| l.get(self.insns[k].pc)).copied().unwrap_or(0);
+        let over = (first + 1..join).find(|&k| self.insns[k].op == Op::JUMP && self.insns[k].target() == Some(self.pc_at(join)));
+        !self.chunk.laid_out && over.is_some_and(|k| line(k) > line(first) && line(k + 1) > line(k) + 1)
     }
 
     fn value_paths(&mut self, first: usize, join: usize, result: u8) -> Result<Option<Expr>, Error> {
@@ -3629,8 +4367,21 @@ impl Lifter<'_> {
         self.rewind(&fork)?;
         self.add_captured(&fall_captured);
         self.add_captured(&jump_captured);
-        let tree = Tree::Test { pred: test.pred, jump_when: test.jump_when, subject: test.subject, fall: Box::new(fall), jump: Box::new(jump) };
-        let Some(expr) = build_value(tree) else { return Ok(None) };
+        let compared = self.insns[first + 1].op == Op::LOADB && self.insns[first + 1].c != 0;
+        let tree = Tree::Test { pred: test.pred, jump_when: test.jump_when, subject: test.subject, compared, start: first, fall: Box::new(fall), jump: Box::new(jump) };
+        // (rewriting can copy code, so there only what it says counts)
+        let exact = if self.nested == 0 && !self.chunk.laid_out { build_exact(&tree).filter(|v| !matches!(&v.expr, Expr::Tested(_))) } else { None };
+        let Some(mut expr) = build_value(tree) else { return Ok(None) };
+        self.region_form = None;
+        if let Some(exact) = exact {
+            if exact.expr != expr {
+                self.kept = true;
+                if self.keep {
+                    expr = exact.expr.clone();
+                }
+            }
+            self.region_form = Some(exact);
+        }
         // the result register's old value, if the region started from one, is part of it now
         if let Some(id) = old {
             self.pending.retain(|p| p.id != id);
@@ -3650,18 +4401,23 @@ impl Lifter<'_> {
         old: Option<u64>,
         budget: &mut usize,
     ) -> Result<Tree, Error> {
+        let mut start = i;
+        while let Some(insn) = self.insns.get(start).filter(|i| matches!(i.op, Op::JUMP | Op::JUMPX) && i.pc < join) {
+            start = self.idx(insn.target().unwrap())?;
+        }
+        let first_id = self.next_id;
         loop {
             *budget = budget.checked_sub(1).ok_or_else(|| self.unsupported("value region too large"))?;
             let insn = *self.insns.get(i).ok_or_else(|| self.unsupported("value region runs off the end"))?;
             if insn.pc == join {
-                return self.region_value(result, base, old).map(Tree::Value);
+                return self.path_value(result, base, old, start, first_id);
             }
             if insn.pc > join {
                 return Err(self.unsupported("value path past its join"));
             }
             if self.join_return(&insn, join) {
                 self.enter(i)?;
-                return self.region_value(result, base, old).map(Tree::Value);
+                return self.path_value(result, base, old, start, first_id);
             }
             self.enter(i)?;
             // (a hoisted literal adds a name but no statement here)
@@ -3722,7 +4478,8 @@ impl Lifter<'_> {
                 self.rewind(&here)?;
                 self.add_captured(&fall_captured);
                 self.add_captured(&jump_captured);
-                return Ok(Tree::Test { pred: test.pred, jump_when: test.jump_when, subject: test.subject, fall: Box::new(fall), jump: Box::new(jump) });
+                let compared = self.insns.get(i + 1).is_some_and(|n| n.op == Op::LOADB && n.c != 0);
+                return Ok(Tree::Test { pred: test.pred, jump_when: test.jump_when, subject: test.subject, compared, start, fall: Box::new(fall), jump: Box::new(jump) });
             }
             match insn.op {
                 Op::JUMP | Op::JUMPX => i = self.idx(insn.target().unwrap())?,
@@ -3736,6 +4493,14 @@ impl Lifter<'_> {
                 return Err(self.unsupported("statement inside an expression"));
             }
         }
+    }
+
+    // what a path through a region that started at `start` gives
+    fn path_value(&mut self, result: u8, base: &[u64], old: Option<u64>, start: usize, first_id: u64) -> Result<Tree, Error> {
+        let id = if let Slot::Pending(id) = self.slots[result as usize] { id } else { u64::MAX };
+        let e = self.region_value(result, base, old)?;
+        let exact = self.exact.iter().rev().find(|(i, shown, _)| *i == id && *shown == e).map(|(_, _, x)| Box::new(Exact { start, before: id < first_id, ..x.clone() }));
+        Ok(Tree::Value(e, start, id < first_id, exact))
     }
 
     // whether insn is a copy of the RETURN at a value region's join: returning there is the
@@ -4239,7 +5004,8 @@ fn trailing_until(body: &mut Vec<Stmt>) -> Option<Expr> {
 
 fn count_nots(e: &Expr) -> usize {
     match e {
-        Expr::Unary(UnOp::Not, a) => 1 + count_nots(a),
+        // (`x ~= y` has none)
+        Expr::Unary(UnOp::Not, a) => !matches!(**a, Expr::Binary(BinOp::Eq | BinOp::Ne, ..)) as usize + count_nots(a),
         Expr::Binary(BinOp::And | BinOp::Or, a, b) => count_nots(a) + count_nots(b),
         _ => 0,
     }
@@ -4255,7 +5021,7 @@ fn tidy_condition(e: Expr) -> Expr {
                 let flipped = if op == BinOp::And { BinOp::Or } else { BinOp::And };
                 let pushed = drop_literal_truth(flipped, tidy_condition(negate(*a.clone())), tidy_condition(negate(*b.clone())));
                 let kept = Expr::Unary(UnOp::Not, Box::new(drop_literal_truth(op, tidy_condition(*a), tidy_condition(*b))));
-                if count_nots(&pushed) < count_nots(&kept) { pushed } else { kept }
+                if count_nots(&pushed) <= count_nots(&kept) { pushed } else { kept }
             }
             other => Expr::Unary(UnOp::Not, Box::new(tidy_condition(other))),
         },
@@ -4271,6 +5037,12 @@ fn drop_literal_truth(op: BinOp, a: Expr, b: Expr) -> Expr {
         (BinOp::And, Some(true)) | (BinOp::Or, Some(false)) => a,
         _ => Expr::Binary(op, Box::new(a), Box::new(b)),
     }
+}
+
+fn mentions(e: &Expr, l: u32) -> bool {
+    let mut refs = Vec::new();
+    expr_refs(e, &mut refs);
+    refs.contains(&l)
 }
 
 fn literal_truth(e: &Expr) -> Option<bool> {
@@ -4404,10 +5176,109 @@ fn declared_deep(stmt: &Stmt, out: &mut Vec<u32>) {
     }
 }
 
+// A value as the compiler wrote its code: values are the same when it's the same code, not just
+// the same text, and a value is `x and y` when x's was there before the test
+#[derive(Clone)]
+struct Exact {
+    expr: Expr,
+    start: usize,
+    before: bool,
+    form: Form,
+}
+
+#[derive(Clone)]
+enum Form {
+    Plain,
+    // `if c then a else b`
+    If(Expr, Box<Exact>, Box<Exact>),
+    // `c and a`, `c or a`
+    And(Expr, Box<Exact>),
+    Or(Expr, Box<Exact>),
+}
+
+impl Exact {
+    fn is(&self, other: &Exact) -> bool {
+        self.start == other.start && self.expr == other.expr
+    }
+
+    fn joined(op: BinOp, c: Expr, a: Exact, start: usize) -> Exact {
+        let expr = chain(op, c.clone(), a.expr.clone());
+        let form = if op == BinOp::And { Form::And(c, Box::new(a)) } else { Form::Or(c, Box::new(a)) };
+        Exact { expr, start, before: false, form }
+    }
+
+    fn choice(p: Expr, t: Exact, f: Exact, start: usize) -> Exact {
+        let same = |a: &Exact, b: &Exact| a.is(b);
+        match (&t.form, &f.form) {
+            (_, Form::And(q, t1)) if same(t1, &t) => return Exact::joined(BinOp::And, chain(BinOp::Or, p, q.clone()), t, start),
+            (Form::If(q, t1, f1), _) if same(f1, &f) => return Exact::choice(chain(BinOp::And, p, q.clone()), (**t1).clone(), f, start),
+            (Form::If(q, f1, t1), _) if same(f1, &f) => return Exact::choice(chain(BinOp::And, p, negate_or(q.clone())), (**t1).clone(), f, start),
+            (_, Form::If(q, t1, f1)) if same(t1, &t) => return Exact::choice(chain(BinOp::Or, p, q.clone()), t, (**f1).clone(), start),
+            (_, Form::If(q, f1, t1)) if same(t1, &t) => return Exact::choice(chain(BinOp::Or, p, negate(q.clone())), t, (**f1).clone(), start),
+            (Form::Or(x, y), _) if same(y, &f) => return Exact::joined(BinOp::Or, Expr::Binary(BinOp::And, Box::new(p), Box::new(x.clone())), f, start),
+            _ => {}
+        }
+        if p.is_boolean() {
+            if f.before && f.expr == Expr::Bool(false) {
+                return Exact::joined(BinOp::And, p, t, start);
+            }
+            if t.before && t.expr == Expr::Bool(true) {
+                return Exact::joined(BinOp::Or, p, f, start);
+            }
+            if t.before && t.expr == Expr::Bool(false) {
+                return Exact::joined(BinOp::And, negate(p), f, start);
+            }
+            if f.before && f.expr == Expr::Bool(true) {
+                return Exact::joined(BinOp::Or, negate(p), t, start);
+            }
+        }
+        // (the first value's code comes first)
+        let (p, t, f) = if f.start < t.start { (negate(p), f, t) } else { (p, t, f) };
+        let expr = Expr::IfElse(Box::new(tidy_condition(p.clone())), Box::new(t.expr.clone()), Box::new(f.expr.clone()));
+        Exact { expr, start, before: false, form: Form::If(p, Box::new(t), Box::new(f)) }
+    }
+}
+
+fn build_exact(tree: &Tree) -> Option<Exact> {
+    match tree {
+        Tree::Value(e, start, before, exact) => Some(match exact {
+            Some(x) => (**x).clone(),
+            None => Exact { expr: e.clone(), start: *start, before: *before, form: Form::Plain },
+        }),
+        Tree::Test { pred, jump_when, subject, compared, start, fall, jump } => {
+            let (t, f) = if *jump_when { (jump, fall) } else { (fall, jump) };
+            let (t, f) = (build_exact(t)?, build_exact(f)?);
+            if let Some(id) = *subject {
+                if t.expr == Expr::Tested(id) && !f.expr.contains_tested(id) {
+                    return Some(Exact::joined(BinOp::Or, pred.clone(), f, *start));
+                }
+                if f.expr == Expr::Tested(id) && !t.expr.contains_tested(id) {
+                    return Some(Exact::joined(BinOp::And, pred.clone(), t, *start));
+                }
+                if t.expr.contains_tested(id) || f.expr.contains_tested(id) {
+                    return None;
+                }
+            }
+            // (a comparison's own `true` and `false`, one skipping the other)
+            if *compared && pred.is_boolean() {
+                let expr = match (&t.expr, &f.expr) {
+                    (Expr::Bool(true), Expr::Bool(false)) => Some(pred.clone()),
+                    (Expr::Bool(false), Expr::Bool(true)) => Some(Expr::Unary(UnOp::Not, Box::new(pred.clone()))),
+                    _ => None,
+                };
+                if let Some(expr) = expr {
+                    return Some(Exact { expr, start: *start, before: false, form: Form::Plain });
+                }
+            }
+            Some(Exact::choice(pred.clone(), t, f, *start))
+        }
+    }
+}
+
 fn build_value(tree: Tree) -> Option<Expr> {
     match tree {
-        Tree::Value(e) => Some(e),
-        Tree::Test { pred, jump_when, subject, fall, jump } => {
+        Tree::Value(e, ..) => Some(e),
+        Tree::Test { pred, jump_when, subject, fall, jump, .. } => {
             let (t, f) = if jump_when { (jump, fall) } else { (fall, jump) };
             let (t, f) = (build_value(*t)?, build_value(*f)?);
             if let Some(id) = subject {
@@ -4421,7 +5292,11 @@ fn build_value(tree: Tree) -> Option<Expr> {
                     return None;
                 }
             }
-            Some(simplify_choice(pred, t, f))
+            // (a choice jumps over its first value when the test fails)
+            match simplify_choice(pred.clone(), t.clone(), f.clone()) {
+                Expr::IfElse(p, a, b) if jump_when && *p == pred && *a == t && *b == f => Some(simplify_choice(negate(pred), f, t)),
+                e => Some(e),
+            }
         }
     }
 }
@@ -4465,8 +5340,8 @@ pub(crate) fn simplify_choice(p: Expr, t: Expr, f: Expr) -> Expr {
 // again are copied into every branch, so this undoes the copies.
 fn merge(p: Expr, t: Expr, f: Expr) -> Option<Expr> {
     Some(match (t, f) {
-        // `if p then t else q and t` with q true or false is `(p or q) and t`
-        (t, Expr::Binary(BinOp::And, q, t1)) if *t1 == t && q.is_boolean() => {
+        // `if p then t else q and t` is `(p or q) and t`
+        (t, Expr::Binary(BinOp::And, q, t1)) if *t1 == t => {
             Expr::Binary(BinOp::And, Box::new(chain(BinOp::Or, p, *q)), Box::new(t))
         }
         (Expr::IfElse(q, t, f1), f) if *f1 == f => simplify_choice(chain(BinOp::And, p, *q), *t, f),
@@ -4764,10 +5639,12 @@ impl Lifter<'_> {
         // (anywhere in a run: the caller's own code around an inlined call keeps the callee's
         // line until the next statement)
         let run_end = run.end;
+        let again = |callee: usize| self.nested > 0 || self.first_found.is_none_or(|found| found.iter().any(|f| f.at == at && f.callee == callee));
         if at == run.start {
             inline::RUNS_TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let callees = ctx.callees[self.proto_id].get(&at).cloned().unwrap_or_default();
+        let mut callees = ctx.callees[self.proto_id].get(&at).cloned().unwrap_or_default();
+        callees.retain(|&c| again(c));
         if ctx.trace {
             eprintln!("   try f{} at {at} (pc {}) nested {} callees {:?} run {}..{}", self.proto_id, self.insns[at].pc, self.nested, callees, run.start, run.end);
         }
@@ -5466,8 +6343,26 @@ impl Lifter<'_> {
         // argument, see `kept` in `sandbox`: its later reads are the call's result.)
         let after = self.live_in.get(end).copied().unwrap_or_default();
         let ignore = sub.targets.iter().copied().chain(regs.iter().copied().filter(|&r| !after.has(r))).collect::<Vec<_>>();
-        let operands = self
-            .take_ignoring(&regs, &ignore)?
+        // (the results' registers are set aside first, the arguments' above them: one below was in
+        // a variable, and so was one that's still taken after the call)
+        if self.nested == 0 && !self.chunk.laid_out && self.proto.locals.is_empty() {
+            let fresh = sub.targets.first().filter(|&&t| !matches!(self.slots[t as usize], Slot::Local(_)));
+            let pending = |r: u8| match self.slots[r as usize] {
+                Slot::Pending(id) => Some(self.index_of(id)).filter(|&k| self.pending[k].span == Span::One),
+                _ => None,
+            };
+            let local = regs.iter().filter(|&&r| fresh.is_some_and(|&t| r < t) || sub.targets.is_empty() && self.still_taken(r)).filter_map(|&r| pending(r)).max();
+            if let Some(index) = local.filter(|&index| !self.inside_an_expression(index)) {
+                self.kept = true;
+                if self.keep {
+                    self.flush_keeping(index + 1, &regs)?;
+                }
+            }
+        }
+        self.taking_arguments = true;
+        let operands = self.take_ignoring(&regs, &ignore);
+        self.taking_arguments = false;
+        let operands = operands?
             .into_iter()
             .map(|o| self.plain(o))
             .collect::<Result<Vec<_>, _>>()?;

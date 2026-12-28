@@ -1,8 +1,5 @@
 local function helper(p1)
-	if p1 > 1 then
-		return p1 + 1
-	end
-	return p1
+	return if p1 > 1 then p1 + 1 else p1
 end
 local v2 = {[1] = helper, [2] = helper(1) + helper(2)}
 local function depth(p3)

@@ -1,5 +1,4 @@
-local v1 = 1
-local v2 = 2
+local v1, v2 = 1, 2
 v1 = (v1 * 2 + v2) % 65521
 v2 = bit32.bxor(v1, v2 + 0)
 v1 = (v1 * 3 + v2) % 65521

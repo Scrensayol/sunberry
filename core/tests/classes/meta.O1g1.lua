@@ -29,8 +29,7 @@ local class Vec
 		return Vec(-self.x, -self.y)
 	end
 end
-local v5 = Vec(1, 2)
-local v6 = Vec(3, 4)
+local v5, v6 = Vec(1, 2), Vec(3, 4)
 local v7 = v5 + v6
 print(v7.x, v7.y, #v7, v7(1), v7(2), v7(3))
 print(v5 == Vec(1, 2), v5 == v6, v5 < v6, (-v5).y)

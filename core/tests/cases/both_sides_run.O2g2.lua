@@ -1,10 +1,7 @@
 local log = {}
 local function name(kind)
 	log[#log + 1] = kind
-	if kind == "none" then
-		return nil
-	end
-	return kind
+	return if kind == "none" then nil else kind
 end
 local source = {get = name}
 local function shown(first)

@@ -108,6 +108,8 @@ pub enum UnOp {
     Not,
     Neg,
     Len,
+    // does nothing: `x = x + 1` as the source had it, not `x += 1`. Only ever what is assigned
+    Plain,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -236,6 +238,8 @@ pub struct Function {
     // the register each local lived in and what put its value there (empty when that says nothing
     // about the source)
     pub regs: Vec<(u8, Put)>,
+    // locals declared in one statement with the one before them: `local a, b = x, y`
+    pub beside: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
