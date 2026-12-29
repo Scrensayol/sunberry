@@ -128,6 +128,12 @@ pub fn number(n: f64) -> String {
     }
 }
 
+// 4294967295 as 0xFFFFFFFF, which is the same number to Luau. 86400 says more as it is
+fn hex(n: f64) -> Option<String> {
+    let whole = n == n.trunc() && (65536.0..=9007199254740992.0).contains(&n.abs()) && n % 100.0 != 0.0;
+    whole.then(|| format!("{}0x{:X}", if n < 0.0 { "-" } else { "" }, n.abs() as u64))
+}
+
 // How the source is written, where Luau has more than one way to say the same thing: none of these
 // change what a script does. The default is what reads best
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +162,13 @@ pub struct Style {
     pub blank_lines: bool,
     // where a function was and what it uses from outside, above its code (see about.rs)
     pub function_comments: bool,
+    // how long a line may get, indentation included (a tab counts as 4), where it can be broken.
+    // 0 for the usual: some 100 characters of code
+    pub width: u16,
+    // tables with more than a few fields on one line too, while they fit
+    pub short_tables: bool,
+    // whole numbers from 65536 on in hexadecimal, unless they're round in decimal
+    pub hex: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +195,9 @@ impl Default for Style {
             indent: 0,
             blank_lines: false,
             function_comments: false,
+            width: 0,
+            short_tables: false,
+            hex: false,
         }
     }
 }
@@ -433,6 +449,8 @@ struct Printer<'a> {
     // name (see `can_hide`), and how many times that was asked
     hides: HashSet<(usize, u32)>,
     asked: usize,
+    // how much is on the line before the expression being printed, for `Style::width`
+    lead: usize,
 }
 
 // Globals whose fields Roblox's compiler never imports (its mutable globals), and Enum, whose
@@ -506,7 +524,7 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
         })
         .collect();
     let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
-    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashMap::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), hides: HashSet::new(), asked: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashMap::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), hides: HashSet::new(), asked: 0, lead: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -848,7 +866,36 @@ impl Printer<'_> {
         self.block(body, indent, out);
     }
 
+    // how much of an expression fits on a line at this level. `usual`: without a width to keep to
+    fn room(&self, indent: usize, usual: usize) -> usize {
+        if self.style.width == 0 { usual } else { self.left(indent, self.style.width) }
+    }
+
+    fn left(&self, indent: usize, width: u16) -> usize {
+        let tab = if self.style.indent == 0 { 4 } else { self.style.indent.into() };
+        usize::from(width).saturating_sub(indent * tab + self.lead).max(20)
+    }
+
+    // about how long `local a, b = ` gets. (They get their names after their values are printed)
+    fn declaring(&self, locals: &[u32]) -> usize {
+        let names = &self.functions[self.scopes.last().unwrap().proto].names;
+        locals.iter().map(|&l| names.get(l as usize).and_then(Option::as_ref).map_or(4, Vec::len) + 2).sum::<usize>() + 7
+    }
+
     fn stmt(&mut self, stmt: &Stmt, indent: usize) -> String {
+        let lead = match stmt {
+            _ if self.style.width == 0 && !self.style.short_tables => 0,
+            Stmt::Local { locals, .. } => self.declaring(locals),
+            Stmt::Return(_) => "return ".len(),
+            _ => 0,
+        };
+        let before = std::mem::replace(&mut self.lead, lead);
+        let text = self.stmt_on(stmt, indent);
+        self.lead = before;
+        text
+    }
+
+    fn stmt_on(&mut self, stmt: &Stmt, indent: usize) -> String {
         if let Stmt::Assign { targets, values } = stmt
             && let ([Expr::Index(table, key)], [value]) = (&targets[..], &values[..])
             && **key == Expr::String(b"__index".to_vec())
@@ -919,6 +966,7 @@ impl Printer<'_> {
                     && let Some(symbol) = compound_symbol(*op, right) =>
             {
                 let target = self.expr(target, indent);
+                self.lead = target.len() + symbol.len() + 3;
                 format!("{target} {symbol}= {}", self.expr(right, indent))
             }
             Stmt::Assign { targets, values } if targets.len() == 1 && values.len() == 1 && is_chain(plainly(&values[0])) => {
@@ -927,6 +975,7 @@ impl Printer<'_> {
             }
             Stmt::Assign { targets, values } => {
                 let targets = targets.iter().map(|t| self.expr(t, indent)).collect::<Vec<_>>();
+                self.lead = targets.iter().map(|t| t.len() + 2).sum::<usize>() + 1;
                 let values = self.list_for(values, targets.len(), indent);
                 format!("{} = {values}", targets.join(", "))
             }
@@ -1174,7 +1223,7 @@ impl Printer<'_> {
         match expr {
             Expr::Nil => "nil".into(),
             Expr::Bool(b) => b.to_string(),
-            Expr::Number(n) => number(*n),
+            Expr::Number(n) => hex(*n).filter(|_| self.style.hex).unwrap_or_else(|| number(*n)),
             Expr::String(s) | Expr::RuntimeKey(s) => self.string(s),
             Expr::Vector(v) => format!("{}({}, {}, {})", self.vector_ctor, number(v[0]), number(v[1]), number(v[2])),
             Expr::VarArg { .. } => "...".into(),
@@ -1211,6 +1260,8 @@ impl Printer<'_> {
             }
             Expr::MethodCall { object, method, args, multret } if let Some(parts) = self.interpolation(object, method, args, *multret) => {
                 let mut out = String::from("`");
+                // (not broken in there)
+                let width = std::mem::take(&mut self.style.width);
                 for (i, part) in parts.iter().enumerate() {
                     escape_into(part, '`', self.style.unicode, &mut out);
                     if let Some(arg) = args.get(i) {
@@ -1223,6 +1274,7 @@ impl Printer<'_> {
                     }
                 }
                 out.push('`');
+                self.style.width = width;
                 out
             }
             Expr::MethodCall { object, method, args, .. } => self.method_call(object, method, args, indent),
@@ -1245,6 +1297,10 @@ impl Printer<'_> {
                 // `a and (b and c)` is `a and b and c`: same value, same order of evaluation
                 let same = matches!(op, BinOp::And | BinOp::Or) && matches!(right.as_ref(), Expr::Binary(o, ..) if o == op);
                 let right = self.operand(right, rp < p || (rp == p && (!right_assoc || compare) && !same), indent);
+                let breaks = self.style.width > 0 && !compare && !matches!(op, BinOp::And | BinOp::Or);
+                if breaks && !fits(&[&left, symbol, &right], " ", self.room(indent, 0)) {
+                    return format!("{left}\n{}{symbol} {right}", "\t".repeat(indent + 1));
+                }
                 format!("{left} {symbol} {right}")
             }
             // `a ~= b` is defined as `not (a == b)`, metamethods included (unlike `<`, where
@@ -1291,13 +1347,13 @@ impl Printer<'_> {
                 let parts = heads.iter().zip(&branches).map(|(head, (.., text))| format!("{head} {text}")).collect::<Vec<_>>();
                 // a nested if-expression spread over lines reads best with every branch around it on its own line
                 let nested = branches.iter().any(|(_, value, text)| matches!(value, Expr::IfElse(..)) && text.contains('\n'));
-                if !nested && fits(&parts.iter().map(String::as_str).collect::<Vec<_>>(), " ", 100) {
+                if !nested && fits(&parts.iter().map(String::as_str).collect::<Vec<_>>(), " ", self.room(indent, 100)) {
                     return parts.join(" ");
                 }
                 // a value too long to follow its condition goes on a line of its own below it
                 let mut lines = Vec::new();
                 for (head, (.., text)) in heads.iter().zip(&branches) {
-                    if fits(&[head, text], " ", 120) {
+                    if fits(&[head, text], " ", self.room(indent + 1, 120)) {
                         lines.push(format!("{head} {text}"));
                     } else {
                         lines.push(format!("{head}\n{}{}", "\t".repeat(indent + 2), deeper(text)));
@@ -1319,7 +1375,8 @@ impl Printer<'_> {
         let (p, _, symbol) = binary_precedence(*op);
         let texts = parts.iter().map(|part| self.operand(part, precedence(part) <= p, indent + 1)).collect::<Vec<_>>();
         let line = texts.join(&format!(" {symbol} "));
-        if prefix + line.len() <= 120 || line.contains('\n') {
+        self.lead = 0;
+        if prefix + line.len() <= self.room(indent, 120) || line.contains('\n') {
             return line;
         }
         texts.join(&format!("\n{}{symbol} ", "\t".repeat(indent + 1)))
@@ -1330,7 +1387,7 @@ impl Printer<'_> {
     fn condition(&mut self, cond: &Expr, indent: usize) -> String {
         let line = self.operand(cond, precedence(cond) == IF_ELSE, indent);
         let Expr::Binary(op @ (BinOp::And | BinOp::Or), ..) = cond else { return line };
-        if line.len() <= 100 || line.contains('\n') {
+        if line.len() <= self.room(indent, 108) - 8 || line.contains('\n') {
             return line;
         }
         // `(a or b) or c` and `a or (b or c)` both read as `a or b or c`
@@ -1369,7 +1426,7 @@ impl Printer<'_> {
             .collect::<Vec<_>>();
         let list = items.join(", ");
         let open = format!("{func}(");
-        if args.len() < 2 || fits(&[&open, &list, ")"], "", 120) || func.contains('\n') {
+        if args.len() < 2 || fits(&[&open, &list, ")"], "", self.room(indent, 120)) || func.contains('\n') {
             return format!("{func}({list})");
         }
         // printed once: printing a closure again would name its locals again
@@ -1383,19 +1440,28 @@ impl Printer<'_> {
             return "{}".into();
         }
         let last = fields.len() - 1;
-        let parts = fields
-            .iter()
-            .enumerate()
-            .map(|(i, field)| match field {
-                Field::Positional(v) if i == last => self.expr_last(v, indent + 1),
-                Field::Positional(v) => self.expr(v, indent + 1),
-                Field::Keyed(Expr::String(k), v) if is_identifier(k) && !matches!(v, Expr::Closure(c) if self.anonymous[c.proto]) => {
-                    format!("{} = {}", String::from_utf8_lossy(k), self.expr(v, indent + 1))
+        let before = std::mem::take(&mut self.lead);
+        let mut parts = Vec::with_capacity(fields.len());
+        for (i, field) in fields.iter().enumerate() {
+            self.lead = 0;
+            let key = match field {
+                Field::Positional(v) => {
+                    parts.push(if i == last { self.expr_last(v, indent + 1) } else { self.expr(v, indent + 1) });
+                    continue;
                 }
-                Field::Keyed(k, v) => format!("[{}] = {}", self.expr(k, indent + 1), self.expr(v, indent + 1)),
-            })
-            .collect::<Vec<_>>();
-        let inline = parts.len() <= 4 && parts.iter().all(|p| !p.contains('\n')) && parts.iter().map(String::len).sum::<usize>() < 80;
+                Field::Keyed(Expr::String(k), v) if is_identifier(k) && !matches!(v, Expr::Closure(c) if self.anonymous[c.proto]) => String::from_utf8_lossy(k).into_owned(),
+                Field::Keyed(k, _) => format!("[{}]", self.expr(k, indent + 1)),
+            };
+            let Field::Keyed(_, value) = field else { unreachable!() };
+            self.lead = key.len() + 3;
+            parts.push(format!("{key} = {}", self.expr(value, indent + 1)));
+        }
+        self.lead = before;
+        let long = parts.iter().map(String::len).sum::<usize>();
+        let room = self.left(indent, if self.style.width == 0 { 100 } else { self.style.width });
+        // (a few fields don't count what's between them: that's how it always was)
+        let few = parts.len() <= 4 && long < 80 && (self.style.width == 0 || long + 2 * parts.len() <= room);
+        let inline = (few || self.style.short_tables && long + 2 * parts.len() <= room) && parts.iter().all(|p| !p.contains('\n'));
         if inline {
             format!("{{{}}}", parts.join(", "))
         } else {

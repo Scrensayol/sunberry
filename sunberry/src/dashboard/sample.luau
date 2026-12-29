@@ -2,6 +2,7 @@
 -- sample.luauc is this at -O1 -g1 -t1.
 local Players = game:GetService("Players")
 local MAX_VISITS = 5
+local LOOK = { Color = 16760576, Outline = 1973790, Transparency = 0.25, Size = 24, Bold = true }
 
 local Greeter = {}
 Greeter.__index = Greeter
@@ -23,10 +24,15 @@ function Greeter:greet(player, times: number, done: (number) -> ())
 	done(self.visits)
 end
 
+function Greeter:show(player)
+	game:GetService("ReplicatedStorage").Remotes.ShowGreeting:FireClient(player, self.greeting .. ", " .. player.DisplayName, LOOK)
+end
+
 local mainGreeter = Greeter.new("Olá")
 Players.PlayerAdded:Connect(function(player)
 	local leader_stats = player:WaitForChild("leaderstats")
 	mainGreeter:greet(player, leader_stats.Visits.Value, print)
+	mainGreeter:show(player)
 end)
 
 return Greeter

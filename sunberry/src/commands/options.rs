@@ -27,6 +27,11 @@ pub struct Options {
     pub indent: u8,
     pub blank_lines: bool,
     pub function_comments: bool,
+    /// how long a line may get, 0 for the usual
+    pub width: u16,
+    pub short_tables: bool,
+    /// big whole numbers as 0xFFFFFFFF
+    pub hex: bool,
     /// a line at the top with the script's name, the result and the time it took
     pub header: bool,
     /// the server's when left out
@@ -68,6 +73,9 @@ impl Default for Options {
             indent: style.indent,
             blank_lines: style.blank_lines,
             function_comments: style.function_comments,
+            width: style.width,
+            short_tables: style.short_tables,
+            hex: style.hex,
             header: false,
             core: None,
             fallback: true,
@@ -96,6 +104,9 @@ impl Options {
             indent: self.indent.min(8),
             blank_lines: self.blank_lines,
             function_comments: self.function_comments,
+            width: if self.width == 0 { 0 } else { self.width.clamp(40, 1000) },
+            short_tables: self.short_tables,
+            hex: self.hex,
         }
     }
 

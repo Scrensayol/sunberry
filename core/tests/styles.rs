@@ -41,6 +41,18 @@ fn function_comments() {
 }
 
 #[test]
+fn width_tables_and_hex() {
+    let source = |style| case("loop_exits.O1g1", style);
+    let longest = |t: &str| t.lines().map(|l| l.replace('\t', "    ").len()).max().unwrap();
+    let (usual, narrow) = (source(Style::default()), source(Style { width: 50, ..Style::default() }));
+    assert!(longest(&narrow) < longest(&usual) && narrow.lines().count() > usual.lines().count());
+    assert!(source(Style { short_tables: true, ..Style::default() }).lines().count() < usual.lines().count());
+    let hex = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sunberry/src/dashboard/sample.luauc")).unwrap();
+    let hex = decompile_with(&hex, 1, Naming { style: Style { hex: true, ..Style::default() }, ..Default::default() }).unwrap();
+    assert!(hex.contains("Color = 0xFFBF00,") && hex.contains("Size = 24,"), "{hex}");
+}
+
+#[test]
 fn every_case_in_every_style() {
     let plain = Style::default();
     let styles = [
@@ -49,10 +61,12 @@ fn every_case_in_every_style() {
         Style { methods: false, types: false, unicode: false, single_quotes: true, ..plain },
         Style { indent: 4, blank_lines: true, function_comments: true, ..plain },
         Style { loose_types: true, ..plain },
+        Style { width: 60, hex: true, ..plain },
+        Style { short_tables: true, ..plain },
     ];
     let mut cases = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter_map(|f| f.strip_suffix(".luauc").map(String::from)).collect::<Vec<_>>();
     cases.sort();
-    let mut changed = [0; 5];
+    let mut changed = [0; 7];
     for name in &cases {
         let before = std::panic::catch_unwind(|| case(name, plain));
         let Ok(before) = before else { continue };
@@ -65,8 +79,12 @@ fn every_case_in_every_style() {
         // only comments, blank lines and indentation differ
         let code = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("-- ")).map(String::from).collect::<Vec<_>>();
         assert_eq!(code(&laid_out), code(&before), "{name}");
+        // broken in other places, but the same words
+        let words = |t: &str| t.split_whitespace().collect::<String>().replace(",}", "}");
+        assert_eq!(words(&case(name, styles[6])), words(&before), "{name}");
+        assert_eq!(words(&case(name, Style { width: 60, ..plain })), words(&before), "{name}");
         assert!(case(name, styles[2]).is_ascii(), "{name}");
     }
     // (few cases are compiled with types)
-    assert!(changed[..4].iter().all(|&n| n > 5) && changed[4] > 0, "{changed:?} of {}", cases.len());
+    assert!(changed[..4].iter().all(|&n| n > 5) && changed[4..].iter().all(|&n| n > 0), "{changed:?} of {}", cases.len());
 }
