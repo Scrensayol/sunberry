@@ -22,14 +22,12 @@ local function show(n, unit, flag)
 	local b = mode(flag)
 	print(a, b, changed(flag), passed(flag))
 end
-local a = days(2, "week")
-local b = MODE.closed
-print(a, b, CHANGED.high, PASSED.high)
+show(2, "week", true)
 CHANGED.high = 5
 touch(PASSED)
+local a = days(3, "year")
+local b = mode()
+print(a, b, changed(), passed())
 local a2 = days(3, "year")
-local b2 = MODE.open
-print(a2, b2, CHANGED.low, PASSED.low)
-local a3 = days(3, "year")
-local b3 = MODE.closed
-print(a3, b3, CHANGED.high, PASSED.high)
+local b2 = mode(true)
+print(a2, b2, changed(true), passed(true))

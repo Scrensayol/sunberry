@@ -248,6 +248,9 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     let mut span = vec![0u32; n];
     // where a function that ends in an inlined call still has lines its own code doesn't show
     let mut hidden = vec![0..0; n];
+    // the functions whose first instruction is on each line, where that isn't one of their own:
+    // another function was pasted in there, and a copy of theirs starts with its line too
+    let mut pasted_first = HashMap::<u32, Vec<usize>>::default();
     for (q, proto) in chunk.protos.iter().enumerate() {
         let Some(lines) = &proto.lines else { continue };
         if proto.is_vararg || proto.code.is_empty() {
@@ -282,8 +285,12 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         let mut own = insns.iter().map(|i| lines[i.pc]).filter(|&l| l >= first && l <= last).collect::<Vec<_>>();
         own.sort_unstable();
         own.dedup();
+        let starts_own = own.contains(&lines[0]);
         for l in own {
             by_line.entry(l).or_default().push(q);
+        }
+        if q != chunk.main && !starts_own {
+            pasted_first.entry(lines[0]).or_default().push(q);
         }
     }
     for list in by_line.values_mut() {
@@ -322,6 +329,11 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
                     while i < insns.len() && !breaks_run(&insns, i) && before.iter().any(|&q| hidden[q].contains(&lines[insns[i].pc])) {
                         i += 1;
                     }
+                    // (tried after the ones the run starts in, the longest first)
+                    let cand = at.get_mut(&start).unwrap();
+                    let mut more = pasted_first.get(&lines[insns[start].pc]).into_iter().flatten().copied().filter(|q| *q != c && !ancestors.contains(q) && !cand.contains(q)).collect::<Vec<_>>();
+                    more.sort_by_key(|&q| (std::cmp::Reverse(chunk.protos[q].code.len()), q));
+                    cand.extend(more);
                     list.push(Run { start, end: i });
                 } else {
                     i += 1;
@@ -791,6 +803,9 @@ pub struct Sub {
     pub values: Vec<Expr>,
     pub many: bool,
     pub targets: Vec<u8>,
+    // values the region computed and left in registers nothing reads after: the callee's
+    // return values, when the call's result is not used (register, value)
+    pub dropped: Vec<(u8, Expr)>,
     // locals holding what was in registers when the region started: register, and whether
     // it was a temporary (an argument evaluated for this call) rather than a local
     pub start: HashMap<u32, (u8, bool)>,
@@ -937,44 +952,17 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
             return None;
         }
     }
-    let matched = sub.returns || match body.split_last() {
-        // straight to one `return` at the end: its values are the result registers'
-        Some((Stmt::Return(vals), prefix)) => {
-            m.stmts(prefix, stmts) && {
-                if n == 0 {
-                    vals.iter().all(|v| m.pure(v))
-                } else if sub.many {
-                    vals.len() == 1 && vals[0].expands() && m.expr(&vals[0], &values[0])
-                } else {
-                    m.result_list(vals, values)
-                }
-            }
+    let mut matched = sub.returns || match_value_body(&mut m, body, stmts, values, n, sub);
+    if !matched && !sub.returns
+        && let Some((body2, mutated2)) = forwarded_body(ctx, callee, alt, raw)
+    {
+        let mut m2 = matcher();
+        m2.mutated = mutated2;
+        if match_value_body(&mut m2, &body2, stmts, values, n, sub) {
+            m = m2;
+            matched = true;
         }
-        // the returns at the ends of branches: one value built the way the lifter builds it,
-        // or each branch assigning the results
-        Some((last @ Stmt::If { .. }, prefix)) if returns_everywhere(last) => {
-            let value = (n == 1 && !sub.many).then(|| value_of(last)).flatten();
-            let as_value = value.is_some_and(|v| m.stmts(prefix, stmts) && m.expr(&v, &values[0]));
-            as_value || {
-                m = matcher();
-                let mut stmts = stmts.clone();
-                let mut results = Vec::new();
-                for v in values {
-                    let Expr::Local(r) = v else { return None };
-                    // the variable the branches assign, declared before them
-                    let Some(at) = stmts.iter().position(|s| matches!(s, Stmt::Local { locals, values } if values.is_empty() && locals[..] == [*r])) else {
-                        return None;
-                    };
-                    stmts.remove(at);
-                    results.push(v.clone());
-                }
-                m.results = Some(results);
-                !sub.many && m.stmts(body, &stmts)
-            }
-        }
-        // no `return` at all: the results are nil
-        _ => m.stmts(body, stmts) && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil))),
-    };
+    }
     if !matched {
         if why {
             eprintln!("   (no match; binds {:?})", m.binds);
@@ -999,7 +987,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
     // region's later reads of it don't see
     for (i, bind) in m.binds.iter().enumerate() {
         if let Bind::Reg(r) = bind
-            && !mutated[i]
+            && !m.mutated[i]
             && sub.start.iter().any(|(l, &(reg, _))| reg == *r && assigned(&ctx.raw, &sub.stmts, &Expr::Local(*l)))
         {
             return None;
@@ -1008,13 +996,124 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
     // a parameter the callee assigns has a register of its own
     for (i, bind) in m.binds.iter().enumerate() {
         if let Bind::Reg(r) = bind
-            && mutated[i]
+            && m.mutated[i]
             && m.binds.iter().enumerate().any(|(j, b)| j != i && *b == Bind::Reg(*r))
         {
             return None;
         }
     }
     Some(Plan { binds: m.binds })
+}
+
+// the values a callee with no control flow of its own returns, against the subject's
+fn match_value_body(m: &mut Matcher, body: &[Stmt], stmts: &[Stmt], values: &[Expr], n: usize, sub: &Sub) -> bool {
+    match body.split_last() {
+        // straight to one `return` at the end: its values are the result registers'
+        Some((Stmt::Return(vals), prefix)) => {
+            m.stmts(prefix, stmts) && {
+                if n == 0 {
+                    if sub.dropped.is_empty() {
+                        vals.iter().all(|v| m.pure(v))
+                    } else {
+                        let dropped = sub.dropped.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>();
+                        m.result_list(vals, &dropped)
+                    }
+                } else if !sub.dropped.is_empty() {
+                    false
+                } else if sub.many {
+                    vals.len() == 1 && vals[0].expands() && m.expr(&vals[0], &values[0])
+                } else {
+                    m.result_list(vals, values)
+                }
+            }
+        }
+        // the returns at the ends of branches: one value built the way the lifter builds it,
+        // or each branch assigning the results
+        Some((last @ Stmt::If { .. }, prefix)) if returns_everywhere(last) && (sub.dropped.is_empty() || sub.returns) => {
+            let value = (n == 1 && !sub.many).then(|| value_of(last)).flatten();
+            let as_value = value.is_some_and(|v| m.stmts(prefix, stmts) && m.expr(&v, &values[0]));
+            as_value || {
+                m.binds.fill(Bind::Unbound);
+                m.map.clear();
+                m.taken.clear();
+                m.results = None;
+                m.returns = false;
+                m.folded.clear();
+                let mut stmts = stmts.to_vec();
+                let mut results = Vec::new();
+                for v in values {
+                    let Expr::Local(r) = v else { return false };
+                    // the variable the branches assign, declared before them
+                    let Some(at) = stmts.iter().position(|s| matches!(s, Stmt::Local { locals, values } if values.is_empty() && locals[..] == [*r])) else {
+                        return false;
+                    };
+                    stmts.remove(at);
+                    results.push(v.clone());
+                }
+                m.results = Some(results);
+                !sub.many && m.stmts(body, &stmts)
+            }
+        }
+        // no `return` at all: the results are nil
+        _ => {
+            sub.dropped.is_empty()
+                && m.stmts(body, stmts)
+                && (n == 0 || (!sub.many && values.iter().all(|v| *v == Expr::Nil)))
+        }
+    }
+}
+
+// The callee's body as its copy may have been optimized from a folded condition: the return
+// at the end moved into the branches before it, and an assignment to a parameter right before
+// that parameter is returned written as that return's value. (The parameter must not be
+// captured: then its assignment could be seen.)
+fn forwarded_body(ctx: &Ctx, callee: usize, alt: Option<usize>, raw: &Raw) -> Option<(Vec<Stmt>, Vec<bool>)> {
+    if !raw.params.iter().any(|p| assigns_directly(&raw.body, &Expr::Local(*p))) || !ends_in_return(&raw.body) {
+        return None;
+    }
+    let body = if ctx.makes_of(callee, alt).is_empty() { raw.body.clone() } else { named(&raw.body, None).0 };
+    if !ends_in_return(&body) {
+        return None;
+    }
+    let mut captured = vec![false; raw.params.len()];
+    visit_closures(&body, &mut |c, _| {
+        for cap in &c.captures {
+            if let Capture::Local(l) = cap
+                && let Some(i) = raw.params.iter().position(|p| p == l)
+            {
+                captured[i] = true;
+            }
+        }
+    });
+    fn forward(stmts: &mut Vec<Stmt>, params: &[u32], captured: &[bool]) -> bool {
+        let mut changed = false;
+        for s in stmts.iter_mut() {
+            for b in s.bodies_mut() {
+                changed |= forward(b, params, captured);
+            }
+        }
+        let n = stmts.len();
+        if n >= 2
+            && let (Stmt::Assign { targets, values }, Stmt::Return(vals)) = (&stmts[n - 2], &stmts[n - 1])
+            && let ([Expr::Local(p)], [e]) = (&targets[..], &values[..])
+            && let [Expr::Local(q)] = &vals[..]
+            && p == q
+            && let Some(i) = params.iter().position(|x| x == p)
+            && !captured[i]
+        {
+            let e = e.clone();
+            stmts.truncate(n - 2);
+            stmts.push(Stmt::Return(vec![e]));
+            changed = true;
+        }
+        changed
+    }
+    let mut body = sink(normalize(&body));
+    if !forward(&mut body, &raw.params, &captured) {
+        return None;
+    }
+    let mutated = raw.params.iter().map(|&p| assigned(&ctx.raw, &body, &Expr::Local(p))).collect();
+    Some((body, mutated))
 }
 
 // Statements, and the values they end with, where a closure called right away is in a local first
@@ -1447,6 +1546,114 @@ impl Matcher<'_> {
         })
     }
 
+    // the literal constants `e` compares parameter `i` with, either way round
+    fn compared_with(&self, e: &Expr, i: usize, out: &mut Vec<Expr>) {
+        let is_param = |x: &Expr| matches!(x, Expr::Local(l) if self.params.get(i) == Some(l));
+        match e {
+            Expr::Binary(BinOp::Eq | BinOp::Ne, a, b) => {
+                if is_param(a) && literal(b) && !out.contains(b) {
+                    out.push((**b).clone());
+                }
+                if is_param(b) && literal(a) && !out.contains(a) {
+                    out.push((**a).clone());
+                }
+                self.compared_with(a, i, out);
+                self.compared_with(b, i, out);
+            }
+            Expr::Binary(_, a, b) | Expr::Index(a, b) => {
+                self.compared_with(a, i, out);
+                self.compared_with(b, i, out);
+            }
+            Expr::Unary(_, a) => self.compared_with(a, i, out),
+            Expr::IfElse(a, b, c) => {
+                self.compared_with(a, i, out);
+                self.compared_with(b, i, out);
+                self.compared_with(c, i, out);
+            }
+            _ => {}
+        }
+    }
+
+    // what an unbound parameter in a condition could be: the constants it is compared with,
+    // and values that make it true or false when tested by itself
+    fn param_options(&self, cond: &Expr, i: usize) -> Vec<Expr> {
+        let mut out = Vec::new();
+        self.compared_with(cond, i, &mut out);
+        let mut push = |e: Expr| {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        };
+        if self.flags.get(i) == Some(&true) {
+            push(Expr::Bool(false));
+        } else {
+            push(Expr::Nil);
+        }
+        push(Expr::Bool(true));
+        out
+    }
+
+    // bindings of the unbound parameters `cond` reads that make it a value `eval` can work out
+    fn condition_assignments(&self, cond: &Expr) -> Vec<Vec<(usize, Expr)>> {
+        let mut uses = Vec::new();
+        visit_params(cond, &self.params, &mut uses);
+        if uses.iter().any(|&i| self.mutated[i] || matches!(self.binds[i], Bind::Reg(_))) {
+            return Vec::new();
+        }
+        let free: Vec<usize> = uses.iter().copied().filter(|&i| self.binds[i] == Bind::Unbound).collect();
+        if free.is_empty() {
+            return vec![Vec::new()];
+        }
+        let options: Vec<Vec<Expr>> = free.iter().map(|&i| self.param_options(cond, i)).collect();
+        let mut total = 1usize;
+        for o in &options {
+            total = total.saturating_mul(o.len());
+        }
+        if total > 64 {
+            let mut out = Vec::new();
+            for truthy_guess in [false, true] {
+                let mut combo = Vec::new();
+                for &i in &free {
+                    let falsy = if self.flags.get(i) == Some(&true) { Expr::Bool(false) } else { Expr::Nil };
+                    combo.push((i, if truthy_guess { Expr::Bool(true) } else { falsy }));
+                }
+                out.push(combo);
+            }
+            return out;
+        }
+        let mut out = vec![Vec::new()];
+        for (idx, &i) in free.iter().enumerate() {
+            let mut next = Vec::new();
+            for base in &out {
+                for opt in &options[idx] {
+                    let mut combo = base.clone();
+                    combo.push((i, opt.clone()));
+                    next.push(combo);
+                }
+            }
+            out = next;
+        }
+        out
+    }
+
+    // an `if c then t else f` in the pattern, folded to a branch whose condition is settled
+    fn choice(&mut self, cond: &Expr, t: &Expr, f: &Expr, s: &Expr) -> bool {
+        let saved = self.binds.clone();
+        for assigns in self.condition_assignments(cond) {
+            self.binds = saved.clone();
+            for (i, v) in &assigns {
+                self.binds[*i] = Bind::Const(v.clone());
+            }
+            let Some(v) = self.eval(cond) else { continue };
+            let branch = if truthy(&v) { t } else { f };
+            if self.expr(branch, s) {
+                return true;
+            }
+        }
+        self.binds = saved;
+        false
+    }
+
     fn expr(&mut self, p: &Expr, s: &Expr) -> bool {
         if let Expr::Local(pl) = p
             && let Some(i) = self.params.iter().position(|x| x == pl)
@@ -1455,7 +1662,20 @@ impl Matcher<'_> {
         }
         // a part folded to a constant: only a constant pattern can match it
         if literal(s) && !literal(p) {
+            // (not by guessing which way a choice went: some way gives nearly any constant)
             return self.eval(p).is_some_and(|v| same_literal(&v, s)) || self.solve(p, s);
+        }
+        if let Expr::IfElse(c, a, b) = p {
+            let saved = self.binds.clone();
+            if let Expr::IfElse(d, e, f) = s
+                && self.expr(c, d)
+                && self.expr(a, e)
+                && self.expr(b, f)
+            {
+                return true;
+            }
+            self.binds = saved;
+            return self.choice(c, a, b, s);
         }
         // folded in the callee, still a read in the copy
         if literal(p)
@@ -1485,7 +1705,22 @@ impl Matcher<'_> {
                 Expr::MethodCall { object: o, method: x, args: a, multret: m },
                 Expr::MethodCall { object: p, method: y, args: b, multret: n },
             ) => m == n && x == y && self.expr(o, p) && self.list(a, b),
-            (Expr::Binary(o1, a, b), Expr::Binary(o2, c, d)) => o1 == o2 && self.expr(a, c) && self.expr(b, d),
+            (Expr::Binary(o1, a, b), Expr::Binary(o2, c, d)) => {
+                if o1 != o2 {
+                    return false;
+                }
+                // (a side that binds an unbound parameter first lets the other side, folded
+                // like `#p` against a constant, be worked out)
+                let open = |m: &Self, e: &Expr| match e {
+                    Expr::Local(l) => m.params.iter().position(|p| p == l).is_some_and(|i| m.binds[i] == Bind::Unbound),
+                    _ => false,
+                };
+                if !open(self, a) && open(self, b) {
+                    self.expr(b, d) && self.expr(a, c)
+                } else {
+                    self.expr(a, c) && self.expr(b, d)
+                }
+            }
             (Expr::Unary(o1, a), Expr::Unary(o2, b)) => o1 == o2 && self.expr(a, b),
             (Expr::IfElse(a, b, c), Expr::IfElse(d, e, f)) => self.expr(a, d) && self.expr(b, e) && self.expr(c, f),
             (Expr::Table(a), Expr::Table(b)) => {
@@ -1626,15 +1861,10 @@ impl Matcher<'_> {
         }
         let Some(k) = (0..a.len()).find(|&k| matches!(&a[k], Stmt::If { cond, .. } if self.foldable(cond))) else { return false };
         let Stmt::If { cond, then_body, else_body, .. } = &a[k] else { unreachable!() };
-        for truthy_guess in [false, true] {
+        for assigns in self.condition_assignments(cond) {
             let saved = (self.binds.clone(), self.map.clone(), self.taken.clone());
-            let mut uses = Vec::new();
-            visit_params(cond, &self.params, &mut uses);
-            for &i in &uses {
-                if self.binds[i] == Bind::Unbound {
-                    let falsy = if self.flags.get(i) == Some(&true) { Expr::Bool(false) } else { Expr::Nil };
-                    self.binds[i] = Bind::Const(if truthy_guess { Expr::Bool(true) } else { falsy });
-                }
+            for (i, v) in &assigns {
+                self.binds[*i] = Bind::Const(v.clone());
             }
             if let Some(v) = self.eval(cond) {
                 let branch = if truthy(&v) { then_body } else { else_body };

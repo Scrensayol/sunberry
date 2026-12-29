@@ -89,6 +89,9 @@ struct Lifter<'a> {
     // before that statement, not just before what comes next
     emitted_id: u64,
     body: Vec<Stmt>,
+    // statements taken off the end of `body` by an inlined call's optimization (see
+    // `call_inlined`), with the position they were at
+    popped: Vec<(usize, Stmt)>,
     names: Vec<Option<Vec<u8>>>,
     regs: Vec<(u8, Put)>,
     // the compiler's type info, and what it says about each local
@@ -286,6 +289,9 @@ struct Snapshot {
     // where lifting was: liveness questions are asked about the current instruction
     pc: usize,
     at: usize,
+    // statements taken off the end of `body`, with where they were: a snapshot can put
+    // back the last one when an inlined call that used it is taken back
+    popped: usize,
 }
 
 struct Test {
@@ -498,6 +504,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         next_id: 0,
         emitted_id: 0,
         body: Vec::new(),
+        popped: Vec::new(),
         names: Vec::new(),
         regs: Vec::new(),
         info: proto.types(chunk.types_version),
@@ -3143,6 +3150,7 @@ impl Lifter<'_> {
             hoisted: self.hoisted.len(),
             pc: self.pc,
             at: self.at,
+            popped: self.popped.len(),
         }
     }
 
@@ -3151,6 +3159,12 @@ impl Lifter<'_> {
         self.pending.clone_from(&s.pending);
         self.next_id = s.next_id;
         self.emitted_id = s.emitted_id;
+        if self.popped.len() > s.popped {
+            let (index, stmt) = self.popped[s.popped].clone();
+            self.body.truncate(index);
+            self.body.push(stmt);
+        }
+        self.popped.truncate(s.popped);
         self.body.truncate(s.body);
         self.names.truncate(s.names);
         self.regs.truncate(s.names);
@@ -5672,36 +5686,93 @@ impl Lifter<'_> {
         let mut why: Option<&'static str> = None;
         // (a failed attempt leaves nothing behind, not even the closure it named made a local)
         let outer = self.snapshot();
+        let extra_len = self.extra.len();
+        let found_len = self.found.len();
+        let kept_before = self.kept;
         let mut plain = Regions::default();
+        // a copy is as long as the longest of the callees that matches it: one helper whose
+        // body starts with another that was pasted into it needs to be tried before the one
+        // its first instructions come from
+        let mut best: Option<(usize, usize, Option<usize>, usize)> = None;
+        let budget0 = self.nested_budget;
+        let mut found_any = false;
         // the first bodies first, exactly as before
-        for &callee in &callees {
+        for (ci, &callee) in callees.iter().enumerate() {
             if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+                continue;
+            }
+            let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
+            if best.as_ref().is_some_and(|b| b.0 >= most - at) {
                 continue;
             }
             self.restore(&outer);
+            self.extra.truncate(extra_len);
+            self.found.truncate(found_len);
+            self.kept = kept_before;
+            let budget_before = self.nested_budget;
             if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, None, &mut plain, &mut why)? {
-                return Ok(Some(n));
-            }
-        }
-        self.restore(&outer);
-        // then, only where none of them matched, the bodies later lifts gave the same functions
-        // with their own inlined calls made back into calls
-        let budget = self.nested_budget;
-        let mut alt_why: Option<&'static str> = None;
-        for &callee in &callees {
-            if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
-                continue;
-            }
-            // (the latest first: it has the most calls back)
-            for alt in (0..ctx.alts[callee].len()).rev() {
-                self.restore(&outer);
-                if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, Some(alt), &mut plain, &mut alt_why)? {
+                found_any = true;
+                let better = best.as_ref().is_none_or(|b| n > b.0);
+                if better {
+                    best = Some((n, callee, None, budget_before));
+                }
+                // nothing after this can take more of the run: keep the call already made
+                let rest = callees.iter().skip(ci + 1).any(|&q| {
+                    if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == q) {
+                        return false;
+                    }
+                    let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[q].code.len() + 8);
+                    most - at > best.as_ref().map_or(0, |b| b.0)
+                });
+                if better && !rest {
                     return Ok(Some(n));
                 }
             }
         }
         self.restore(&outer);
-        self.nested_budget = budget;
+        self.extra.truncate(extra_len);
+        self.found.truncate(found_len);
+        self.kept = kept_before;
+        let budget = self.nested_budget;
+        // then, only where none of them matched, the bodies later lifts gave the same functions
+        // with their own inlined calls made back into calls
+        let mut alt_why: Option<&'static str> = None;
+        if !found_any {
+            for &callee in &callees {
+                if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+                    continue;
+                }
+                // (the latest first: it has the most calls back)
+                for alt in (0..ctx.alts[callee].len()).rev() {
+                    self.restore(&outer);
+                    self.extra.truncate(extra_len);
+                    self.found.truncate(found_len);
+                    self.kept = kept_before;
+                    let budget_before = self.nested_budget;
+                    if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, Some(alt), &mut plain, &mut alt_why)? {
+                        if best.as_ref().is_none_or(|b| n > b.0) {
+                            best = Some((n, callee, Some(alt), budget_before));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, callee, alt, budget_before)) = best {
+            self.restore(&outer);
+            self.extra.truncate(extra_len);
+            self.found.truncate(found_len);
+            self.kept = kept_before;
+            self.nested_budget = budget_before;
+            if let Some(n) = self.try_callee(ctx, at, limit, run_end, callee, alt, &mut plain, &mut why)? {
+                return Ok(Some(n));
+            }
+            return Ok(None);
+        }
+        self.restore(&outer);
+        self.extra.truncate(extra_len);
+        self.found.truncate(found_len);
+        self.kept = kept_before;
+        self.nested_budget = if found_any { budget0 } else { budget };
         if ctx.trace {
             eprintln!("   try f{} at {at}: {}", self.proto_id, why.unwrap_or("nothing matched"));
         }
@@ -6207,7 +6278,7 @@ impl Lifter<'_> {
                     }
                 };
                 if self.pending.is_empty() && stmts.iter().any(|s| !s.bodies().is_empty()) && variants.iter().all(|v| v.stmts != stmts) {
-                    variants.push(Sub { stmts, values: Vec::new(), many: false, targets: targets.clone(), start: start.clone(), returns: true });
+                    variants.push(Sub { stmts, values: Vec::new(), many: false, targets: targets.clone(), dropped: Vec::new(), start: start.clone(), returns: true });
                 }
             }
             self.ret = outer_ret;
@@ -6257,11 +6328,34 @@ impl Lifter<'_> {
                 Slot::Free => return Ok(None),
             }
         }
-        // anything else the region computed and left behind isn't the callee's
-        if self.pending.iter().any(|p| !used.contains(&p.id)) {
-            return Ok(None);
+        // anything else the region computed and left behind: a value nothing reads is still
+        // the callee's return value when the call's result isn't used (`dropped`), a
+        // value list or method can't be left behind like that
+        let mut dropped = Vec::new();
+        for p in &self.pending {
+            if used.contains(&p.id) {
+                continue;
+            }
+            match (&p.span, &p.value) {
+                (Span::One, Value::Expr(e)) => dropped.push((p.reg, e.clone())),
+                (Span::One, Value::Table(fields, ..)) => dropped.push((p.reg, table(fields.clone()))),
+                _ => return Ok(None),
+            }
         }
+        dropped.sort_by_key(|(r, _)| *r);
         let mut variants = Vec::new();
+        // a call returning several values where only some are read after it: its results
+        // landed in consecutive registers, so the call has to write all of them
+        if !dropped.is_empty() && !targets.is_empty() && !many && values.len() == targets.len() {
+            let mut both = targets.iter().copied().zip(values.iter().cloned()).collect::<Vec<_>>();
+            both.extend(dropped.iter().cloned());
+            both.sort_by_key(|(r, _)| *r);
+            let regs = both.iter().map(|(r, _)| *r).collect::<Vec<_>>();
+            if together(&regs) {
+                let vals = both.into_iter().map(|(_, e)| e).collect::<Vec<_>>();
+                variants.push(Sub { stmts: stmts.clone(), values: vals, many: false, targets: regs, dropped: Vec::new(), start: start.clone(), returns: false });
+            }
+        }
         // a result the region never wrote (see `kept`), when it wrote none of its own
         // (the newest value first: arguments are evaluated just before the body)
         if targets.is_empty() && self.pending.is_empty() {
@@ -6272,7 +6366,7 @@ impl Lifter<'_> {
             // (the variable just assigned last: a value made after that statement is newer)
             kept.sort_unstable_by_key(|&(l, r)| (assigned_last == Some(l), std::cmp::Reverse((l, r))));
             for (l, r) in kept {
-                variants.push(Sub { stmts: stmts.clone(), values: vec![Expr::Local(l)], many: false, targets: vec![r], start: start.clone(), returns: false });
+                variants.push(Sub { stmts: stmts.clone(), values: vec![Expr::Local(l)], many: false, targets: vec![r], dropped: Vec::new(), start: start.clone(), returns: false });
             }
         }
         // as results: each one is an assignment at the very end
@@ -6294,7 +6388,7 @@ impl Lifter<'_> {
                 }
             }
             if ok {
-                variants.push(Sub { stmts, values, many, targets: targets.clone(), start: start.clone(), returns: false });
+                variants.push(Sub { stmts, values, many, targets: targets.clone(), dropped: dropped.clone(), start: start.clone(), returns: false });
             }
         }
         // as the callee's own assignments: not results at all
@@ -6303,7 +6397,7 @@ impl Lifter<'_> {
             let targets2 = targets.iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| *r).collect::<Vec<_>>();
             if together(&targets2) {
                 let values2 = values.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| v.clone()).collect();
-                variants.push(Sub { stmts, values: values2, many, targets: targets2, start, returns: false });
+                variants.push(Sub { stmts, values: values2, many, targets: targets2, dropped, start, returns: false });
             }
         }
         Ok(Some(variants))
@@ -6414,7 +6508,9 @@ impl Lifter<'_> {
             && args.iter().all(|a| pure_constant(a) || matches!(a, Expr::Local(_)))
         {
             let value = value.clone();
-            self.body.pop();
+            if let Some(stmt) = self.body.pop() {
+                self.popped.push((self.body.len(), stmt));
+            }
             for a in &mut args {
                 if *a == Expr::Local(l) {
                     *a = value.clone();

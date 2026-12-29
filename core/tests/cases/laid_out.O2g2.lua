@@ -61,7 +61,7 @@ out2 ..= "!"
 print(out2)
 print("none")
 print("else", "other")
-print("a")
+guards("a")
 print("b")
 guards()
 print("small", "big", "negative")

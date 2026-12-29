@@ -10,8 +10,7 @@ function T:m(x)
 end
 local function f0(x, y)
 	if x > 0 then
-		local v1 = y
-		local v2 = y + 1
+		local v1, v2 = two(y)
 		return v1
 	end
 	return x

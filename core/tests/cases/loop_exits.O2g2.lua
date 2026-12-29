@@ -10,13 +10,9 @@ end
 local function pick(tips)
 	local index
 	for i, tip in tips do
-		if tip.show then
-			local id = tip.id
-			local e = ({[2] = {seen = true}})[id]
-			if e == nil or e.seen == nil then
-				index = i
-				break
-			end
+		if tip.show and not seen(tip.id) then
+			index = i
+			break
 		end
 	end
 	if index == nil then

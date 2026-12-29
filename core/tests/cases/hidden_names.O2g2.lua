@@ -36,10 +36,6 @@ end
 local v1 = print
 local v2 = made(1)
 local v3 = outer()
-local first = made(1)
-local function made(x)
-	return x + 5
-end
-local v4 = first
+local v4 = both()
 local v5 = 11
 v1(v2, v3, v4, last(5))

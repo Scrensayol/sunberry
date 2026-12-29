@@ -22,14 +22,12 @@ local function show(p11, p12, p13)
 	local v15 = mode(p13)
 	print(v14, v15, changed(p13), passed(p13))
 end
-local v16 = days(2, "week")
-local closed = v2.closed
-print(v16, closed, v3.high, v4.high)
+show(2, "week", true)
 v3.high = 5
 touch(v4)
-local v17 = days(3, "year")
+local v16 = days(3, "year")
 local open = v2.open
-print(v17, open, v3.low, v4.low)
-local v18 = days(3, "year")
-local closed2 = v2.closed
-print(v18, closed2, v3.high, v4.high)
+print(v16, open, changed(), passed())
+local v17 = days(3, "year")
+local closed = v2.closed
+print(v17, closed, changed(true), passed(true))

@@ -11,16 +11,11 @@ local function report(amount, where, p3)
 end
 local v4 = {amount = 3, where = "here"}
 local function finish()
-	table.insert(v1, "report")
-	v2 += 3
-	table.insert(v1, "here")
+	report(3, "here", "done")
 	report()
 	report()
 end
-local amount, where = v4.amount, v4.where
-table.insert(v1, "report")
-v2 += amount
-table.insert(v1, where)
+report(v4.amount, v4.where, "done")
 report(v4.amount, v4.where)
 report(v4.amount, v4.where)
 print(v2, table.concat(v1, ","))
