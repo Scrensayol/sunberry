@@ -4,11 +4,14 @@
 // they were.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Error,
     net::{IpAddr, SocketAddr},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -36,8 +39,7 @@ const AT_ONCE: usize = 32;
 const SIGN_INS: u32 = 12;
 // bodies being read, from everyone together
 const READING: usize = 32;
-// scripts of one account being decompiled, and how many more can wait
-const RUNNING: usize = 2;
+// how many more of one account's scripts can wait
 const WAITING: usize = 64;
 
 /// Who a request is from
@@ -67,11 +69,42 @@ impl Seen {
 }
 
 struct Turns {
+    at_once: usize,
     running: Arc<Semaphore>,
     places: Arc<Semaphore>,
+    // when the last minute's scripts came
+    came: VecDeque<Instant>,
+}
+
+/// Why a script isn't decompiled now
+#[derive(Debug, PartialEq)]
+pub enum Busy {
+    /// too many are waiting already
+    Full,
+    /// that was enough for this minute: how many seconds until the next one
+    Wait(u64),
+}
+
+/// Counts something for as long as this is around
+pub struct Counted<'a>(&'a AtomicUsize);
+
+impl Counted<'_> {
+    pub fn one(count: &AtomicUsize) -> Counted<'_> {
+        count.fetch_add(1, Ordering::Relaxed);
+        Counted(count)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub struct Front {
+    /// scripts waiting for their account's turn, and requests that were turned away
+    pub waiting: AtomicUsize,
+    pub refused: AtomicUsize,
     // whether to believe who the tunnel says it is
     tunnel: bool,
     pub captcha: Option<Captcha>,
@@ -84,6 +117,8 @@ pub struct Front {
 impl Front {
     pub fn new(tunnel: bool, captcha: Option<&Path>) -> Result<Front, Error> {
         Ok(Front {
+            waiting: AtomicUsize::new(0),
+            refused: AtomicUsize::new(0),
             tunnel,
             captcha: captcha.map(Captcha::read).transpose()?,
             seen: Mutex::default(),
@@ -120,15 +155,36 @@ impl Front {
     }
 
     /// This account's turn to decompile something. It waits for the ones before it, unless there are
-    /// too many already
-    pub async fn turn(&self, account: &str) -> Option<OwnedSemaphorePermit> {
-        let (running, places) = {
+    /// too many already. 0 is no limit
+    pub async fn turn(&self, account: &str, at_once: u32, per_minute: u32) -> Result<OwnedSemaphorePermit, Busy> {
+        let at_once = if at_once == 0 { Semaphore::MAX_PERMITS / 2 } else { at_once as usize };
+        let (running, _place) = {
             let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-            let t = turns.entry(account.into()).or_insert_with(|| Turns { running: Arc::new(Semaphore::new(RUNNING)), places: Arc::new(Semaphore::new(RUNNING + WAITING)) });
-            (t.running.clone(), t.places.clone())
+            let new = || Turns { at_once, running: Arc::new(Semaphore::new(at_once)), places: Arc::new(Semaphore::new(at_once + WAITING)), came: VecDeque::new() };
+            let t = turns.entry(account.into()).or_insert_with(new);
+            if t.at_once != at_once {
+                // (the ones that are running or waiting finish under the old limit)
+                *t = Turns { came: std::mem::take(&mut t.came), ..new() };
+            }
+            while t.came.front().is_some_and(|c| c.elapsed() >= MINUTE) {
+                t.came.pop_front();
+            }
+            if per_minute > 0 && t.came.len() >= per_minute as usize {
+                let next = t.came[t.came.len() - per_minute as usize];
+                self.refused.fetch_add(1, Ordering::Relaxed);
+                return Err(Busy::Wait(MINUTE.saturating_sub(next.elapsed()).as_secs() + 1));
+            }
+            let Ok(place) = t.places.clone().try_acquire_owned() else {
+                self.refused.fetch_add(1, Ordering::Relaxed);
+                return Err(Busy::Full);
+            };
+            if per_minute > 0 {
+                t.came.push_back(Instant::now());
+            }
+            (t.running.clone(), place)
         };
-        let _place = places.try_acquire_owned().ok()?;
-        running.acquire_owned().await.ok()
+        let _waiting = Counted::one(&self.waiting);
+        running.acquire_owned().await.map_err(|_| Busy::Full)
     }
 
     /// Whether whoever is signing in may go on
@@ -189,10 +245,11 @@ pub async fn guard(State(front): State<Arc<Front>>, ConnectInfo(from): ConnectIn
     request.extensions_mut().insert(visitor);
     let path = request.uri().path();
     // (the page and its files are the same few bytes for everyone, and Cloudflare serves those)
-    if !visitor.outside || path.starts_with("/dashboard") {
+    if !visitor.outside || path.starts_with("/dashboard") || matches!(path, "/login" | "/join" | "/standby") {
         return next.run(request).await;
     }
     let Some(_place) = front.admit(visitor.ip, path == "/api/sign-in") else {
+        front.refused.fetch_add(1, Ordering::Relaxed);
         return no(StatusCode::TOO_MANY_REQUESTS, "Too many requests. Wait a minute.");
     };
     // the whole body before anything is done with it, so a slow one holds nothing else up
@@ -257,11 +314,23 @@ mod tests {
         tokio::runtime::Builder::new_multi_thread().enable_time().build().unwrap().block_on(async {
             let front = front(true);
             let soon = Duration::from_millis(50);
-            let (a, _b) = (front.turn("a").await.unwrap(), front.turn("a").await.unwrap());
-            assert!(tokio::time::timeout(soon, front.turn("a")).await.is_err());
-            assert!(tokio::time::timeout(soon, front.turn("b")).await.is_ok());
+            let turn = |who: &'static str| front.turn(who, 2, 0);
+            let (a, _b) = (turn("a").await.unwrap(), turn("a").await.unwrap());
+            assert!(tokio::time::timeout(soon, turn("a")).await.is_err());
+            assert_eq!(front.waiting.load(Ordering::Relaxed), 0);
+            assert!(tokio::time::timeout(soon, turn("b")).await.is_ok());
             drop(a);
-            assert!(tokio::time::timeout(soon, front.turn("a")).await.is_ok_and(|t| t.is_some()));
+            assert!(tokio::time::timeout(soon, turn("a")).await.is_ok_and(|t| t.is_ok()));
+            // a new limit counts from the next one on
+            let _more = (front.turn("a", 3, 0).await.unwrap(), front.turn("a", 3, 0).await.unwrap(), front.turn("a", 3, 0).await.unwrap());
+            assert!(tokio::time::timeout(soon, front.turn("a", 3, 0)).await.is_err());
+            assert!(tokio::time::timeout(soon, front.turn("a", 0, 0)).await.is_ok());
+            // and so many a minute
+            for _ in 0..3 {
+                assert!(front.turn("c", 2, 3).await.is_ok());
+            }
+            assert!(matches!(front.turn("c", 2, 3).await, Err(Busy::Wait(1..=60))));
+            assert!(front.turn("c", 2, 4).await.is_ok() && front.turn("d", 2, 3).await.is_ok());
         });
     }
 

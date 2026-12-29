@@ -52,7 +52,7 @@ pub struct Own {
     pub provider: Provider,
     pub model: String,
     pub key: String,
-    /// only the master can set this one: it's an address the server connects to
+    /// only masters can set this one: it's an address the server connects to
     #[serde(default)]
     pub url: Option<String>,
 }

@@ -37,7 +37,9 @@ fn run() -> Result<(), std::io::Error> {
             let dir = data.unwrap_or_else(commands::default_dir);
             match what {
                 Users::List => commands::list(&dir)?,
-                Users::Invite { name } => commands::invite(&dir, &name)?,
+                Users::Invite { name, master } => commands::invite(&dir, &name, master)?,
+                Users::Promote { name } => commands::set_master(&dir, &name, true)?,
+                Users::Demote { name } => commands::set_master(&dir, &name, false)?,
                 Users::Remove { name } => commands::remove(&dir, &name)?,
                 Users::Reset { name } => commands::reset(&dir, &name)?,
             }

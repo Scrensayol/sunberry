@@ -159,20 +159,27 @@ sunberry serve --dashboard
 
 The first time, this asks in the terminal whether people sign in with a username and password or with just a key, and makes your master account or master key. Then open `http://localhost:3000/dashboard` to see what's been decompiled, search and read the scripts, or drop new ones on the page.
 
-From then on, only people you let in can use the server. The master makes activation keys to sign up with (or, without passwords, a key for each person) on the People page or in the terminal:
+From then on, only people you let in can use the server. A master makes a link to sign up with (or, without passwords, a key for each person) on the People page, or does it in the terminal:
 
 ```bash
 sunberry users invite mila
 sunberry users list
 sunberry users remove mila
-sunberry users reset mila    # a new password or key, also for the master
+sunberry users reset mila      # a new password or key, also for a master
+sunberry users promote mila    # make them a master too, demote undoes it
 ```
 
-Everyone sees their own scripts, and the master sees all of them. For the executor, make an API key on the Account page and copy the script that comes with it.
+Everyone sees their own scripts, and masters see all of them. There can be as many masters as you like, and there's always at least one. For the executor, make an API key on the Account page and copy the script that comes with it.
 
 Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, comments and so on. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
 
-The Settings page is only for the master and applies to everyone: whether script names are logged, how long the log is kept, daily limits, and pausing the server.
+The Settings page is only for masters and applies to everyone: whether script names are logged, how long the log is kept, pausing the server, and how many scripts each person can send a day, a minute and at the same time. The People page can give someone limits of their own. Masters have none.
+
+Masters also see how the server is doing on the Server page: processor, memory, temperature (on Linux), what's running and what was refused. The same page makes links for standby screens, which show the totals full screen on an old tablet or a spare monitor. Such a link can't open anything else, and you can remove it.
+
+With "Public stats" on in the settings, `GET /api/stats` gives anyone the totals as JSON, without names of people or scripts. It's off by default.
+
+The Appearance page has themes, one you can make yourself, and can switch them by the time of day or with your system. Each device remembers its own.
 
 If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
 
@@ -184,7 +191,7 @@ With a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/conn
 sunberry serve --dashboard --cloudflare --captcha captcha.keys
 ```
 
-`--cloudflare` limits how much each visitor can ask for, and lets each account decompile two scripts at a time (the master has no limit). `--captcha` adds a [Turnstile](https://developers.cloudflare.com/turnstile/) captcha to signing in: put its site key on the first line of the file and its secret key on the second. People on your own network, who don't come through the tunnel, get neither.
+`--cloudflare` limits how much each visitor can ask for. `--captcha` adds a [Turnstile](https://developers.cloudflare.com/turnstile/) captcha to signing in: put its site key on the first line of the file and its secret key on the second. People on your own network, who don't come through the tunnel, get neither.
 
 ### Just a key, no dashboard
 

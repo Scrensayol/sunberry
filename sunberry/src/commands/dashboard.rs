@@ -99,6 +99,28 @@ pub struct History {
     started: u64,
 }
 
+/// What the log adds up to
+#[derive(Default, Serialize)]
+pub struct Totals {
+    pub active: usize,
+    /// how long the server has been running, in seconds
+    pub up: u64,
+    pub minute: usize,
+    pub day: usize,
+    pub week: usize,
+    /// everything the log still has, and its lines
+    pub logged: usize,
+    pub lines: usize,
+    /// of the last day's
+    pub exact: usize,
+    pub old: usize,
+    pub refused: usize,
+    pub typical_ms: Option<f64>,
+    /// the last 24 hours, the oldest first
+    pub hours: Vec<usize>,
+    pub last: Option<u64>,
+}
+
 // a decompile that's running, for as long as this is around
 pub struct Running<'a>(&'a AtomicUsize);
 
@@ -256,6 +278,34 @@ impl History {
         state.sources.iter().find(|s| s.id == id).map(|s| (s.text.clone(), entry.named))
     }
 
+    /// Everyone's together, without a name in it: for the standby screen and /api/stats
+    pub fn totals(&self) -> Totals {
+        let (state, now) = (self.lock(), now());
+        let mut t = Totals { active: self.active.load(Ordering::Relaxed), up: now.saturating_sub(self.started), hours: vec![0; 24], ..Totals::default() };
+        let mut took = vec![];
+        for e in state.entries.iter().rev() {
+            let ago = now.saturating_sub(e.time);
+            t.logged += 1;
+            t.lines += e.lines;
+            t.week += usize::from(ago < 7 * 86400);
+            t.minute += usize::from(ago < 60);
+            if ago < 86400 {
+                t.day += 1;
+                t.hours[23 - (ago / 3600) as usize] += 1;
+                took.push(e.ms);
+                match e.outcome {
+                    Outcome::Exact => t.exact += 1,
+                    Outcome::Old => t.old += 1,
+                    Outcome::Refused => t.refused += 1,
+                }
+            }
+        }
+        took.sort_by(f64::total_cmp);
+        t.typical_ms = took.get(took.len() / 2).copied();
+        t.last = state.entries.back().map(|e| e.time);
+        t
+    }
+
     pub fn on_disk(&self) -> bool {
         self.lock().file.is_some()
     }
@@ -334,10 +384,14 @@ impl State {
 /// A script that shows what the options do
 pub const SAMPLE: &[u8] = include_bytes!("../dashboard/sample.luauc");
 
-type File_ = (StatusCode, [(header::HeaderName, &'static str); 4], &'static [u8]);
+const PAGES: [&str; 9] = ["scripts", "decompile", "options", "people", "settings", "account", "server", "appearance", "overview"];
+
+type File_ = (StatusCode, [(header::HeaderName, &'static str); 5], &'static [u8]);
 
 /// The page and what it loads. `captcha`: whether the sign-in page shows one of Cloudflare's
 pub fn page(path: &str, captcha: bool) -> File_ {
+    // (pages of the dashboard have addresses of their own, and are all the same file)
+    let path = if PAGES.contains(&path) || path.starts_with("script/") { "" } else { path };
     macro_rules! files {
         ($($name:literal => $file:literal, $kind:literal;)*) => {
             match path {
@@ -350,6 +404,10 @@ pub fn page(path: &str, captcha: bool) -> File_ {
         "" => "index.html", "text/html; charset=utf-8";
         "app.css" => "app.css", "text/css; charset=utf-8";
         "app.js" => "app.js", "text/javascript; charset=utf-8";
+        "theme.js" => "theme.js", "text/javascript; charset=utf-8";
+        "standby" => "standby.html", "text/html; charset=utf-8";
+        "standby.js" => "standby.js", "text/javascript; charset=utf-8";
+        "standby.css" => "standby.css", "text/css; charset=utf-8";
         "charts.js" => "charts.js", "text/javascript; charset=utf-8";
         "luau.js" => "luau.js", "text/javascript; charset=utf-8";
         "sealed.js" => "sealed.js", "text/javascript; charset=utf-8";
@@ -369,6 +427,7 @@ pub fn page(path: &str, captcha: bool) -> File_ {
         (header::CONTENT_TYPE, kind),
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
         // (a new version of sunberry brings a new page)
         (header::CACHE_CONTROL, "no-cache"),
     ];
@@ -467,6 +526,31 @@ mod tests {
         assert_eq!(history.source(1, Some("a")).unwrap(), ("-- named\nlocal n = 1\nprint(n)".into(), 1));
         let state = history.lock();
         assert_eq!((state.entries[0].lines, state.kept), (3, 29 + 16));
+    }
+
+    #[test]
+    fn totals_name_nobody() {
+        let history = History::new(None).unwrap();
+        assert!(history.totals().typical_ms.is_none());
+        for (i, text) in ["a", "a\nb", "a\nb\nc"].iter().enumerate() {
+            history.record(Some("secret"), 1, Duration::from_millis(i as u64 + 1), &done(text), "luna", false, &Settings::default(), None);
+        }
+        for (entry, ago) in history.lock().entries.iter_mut().zip([8 * 86400, 2 * 3600 + 5, 0]) {
+            entry.time -= ago;
+        }
+        let t = history.totals();
+        assert_eq!((t.minute, t.day, t.week, t.logged, t.lines, t.exact, t.typical_ms), (1, 2, 2, 3, 6, 2, Some(3.0)));
+        assert_eq!((t.hours[21], t.hours[23], t.hours.iter().sum::<usize>()), (1, 1, 2));
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(!text.contains("secret") && !text.contains("luna"));
+    }
+
+    #[test]
+    fn every_page_has_an_address() {
+        let index = page("", false);
+        assert!(PAGES.iter().chain(&["script/12"]).all(|p| page(p, false) == index) && index.0 == StatusCode::OK);
+        assert_eq!(page("nothing", false).0, StatusCode::NOT_FOUND);
+        assert_ne!(page("standby", false).2, index.2);
     }
 
     #[test]

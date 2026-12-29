@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Instant,
 };
 
@@ -24,11 +24,12 @@ use tracing::info;
 
 use crate::commands::{
     Core, Decompiled, Outcome, Renamer,
-    accounts::{self, Account, Accounts, Mode, NamesFrom, Settings, hex},
+    accounts::{self, Account, Accounts, Limits, Mode, NamesFrom, Settings, hex},
     ai::{Own, Provider},
     dashboard::{self, History, Sent},
     decompile_no_io,
-    front::{self, Front, Visitor},
+    front::{self, Busy, Front, Visitor},
+    machine::Machine,
     options::Options as Wanted,
     picture::{self, Picture},
     sealed::{Id, Key, Lock, Opened, Refused},
@@ -88,6 +89,8 @@ struct Server {
     asking: Semaphore,
     // what the dashboard shows, when there is one
     history: Option<Arc<History>>,
+    // how the computer is doing, for the same
+    machine: Option<Arc<Machine>>,
     front: Arc<Front>,
 }
 
@@ -154,6 +157,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         naming: Mutex::default(),
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
+        machine: history.is_some().then(Machine::watch),
         history,
         front: front.clone(),
     });
@@ -172,6 +176,12 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
             .route("/dashboard", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
             .route("/dashboard/", get(|| async { Redirect::permanent("/dashboard") }))
             .route("/dashboard/{file}", get(|Path(file): Path<String>, State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page(&file, server.asks(who)) }))
+            .route("/dashboard/script/{id}", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
+            .route("/login", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
+            .route("/join", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
+            .route("/standby", get(|| async { dashboard::page("standby", false) }))
+            .route("/api/standby", post(standby))
+            .route("/api/stats", get(stats))
             .route("/api/hello", get(hello))
             .route("/api/sign-in", post(sign_in).layer(DefaultBodyLimit::max(16 << 10)))
             .route("/api/dashboard", post(ask));
@@ -316,6 +326,34 @@ async fn sign_in(State(server): State<Arc<Server>>, Extension(from): Extension<V
     seal(&opened.key, &opened.salt, &reply(entered))
 }
 
+// What a screen on the wall shows. Its key is good for this and nothing else
+async fn standby(State(server): State<Arc<Server>>, body: Bytes) -> Answer {
+    let refused = || no(StatusCode::UNAUTHORIZED, "This screen's link doesn't work anymore.");
+    let (Access::Accounts(accounts), Ok(message)) = (&server.access, BASE64_STANDARD.decode(body.trim_ascii())) else { return refused() };
+    let book = accounts.book();
+    match server.lock.open(&message, |id| Some((book.screen(id)?, ()))) {
+        Ok(opened) => seal(&opened.key, &opened.salt, &reply(server.screen())),
+        Err(Refused::Stale(key, salt, why)) => seal(&key, &salt, &json!({ "error": why }).to_string()),
+        Err(Refused::Forged) => refused(),
+    }
+}
+
+// The totals, for anyone, when a master turned that on: numbers only, never whose or which scripts
+async fn stats(State(server): State<Arc<Server>>) -> Response {
+    let (Access::Accounts(accounts), Some(history)) = (&server.access, &server.history) else { return no(StatusCode::NOT_FOUND, "nothing here").into_response() };
+    if !accounts.book().settings.public_stats {
+        return no(StatusCode::NOT_FOUND, "nothing here").into_response();
+    }
+    let t = history.totals();
+    let share = (t.day > 0).then(|| (t.exact as f64 / t.day as f64 * 1000.0).round() / 1000.0);
+    let body = json!({
+        "version": env!("CARGO_PKG_VERSION"), "up_seconds": t.up, "running": t.active,
+        "scripts": { "day": t.day, "week": t.week, "logged": t.logged }, "lines_logged": t.lines, "exact_share_day": share, "typical_ms_day": t.typical_ms,
+    });
+    let headers = [(header::CONTENT_TYPE, "application/json"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::CACHE_CONTROL, "public, max-age=30")];
+    (headers, body.to_string()).into_response()
+}
+
 fn reply(answer: Result<Value, String>) -> String {
     match answer {
         Ok(value) => json!({ "ok": value }),
@@ -349,9 +387,18 @@ enum Ask {
     SetAi { provider: Provider, model: String, key: Option<String>, url: Option<String> },
     DropAi,
     TryAi,
-    // only for the master:
+    // only for masters:
     People,
-    Invite { label: String },
+    Invite { label: String, #[serde(default)] master: bool },
+    SetMaster { id: String, master: bool },
+    SetLimits { id: String, limits: Limits },
+    /// how the server and its computer are doing
+    Machine,
+    /// what a standby screen shows, and the links for those
+    Standby,
+    Screens,
+    NewScreen { label: String },
+    DropScreen { id: String },
     Uninvite { id: String },
     Remove { id: String },
     Settings,
@@ -417,13 +464,29 @@ impl Server {
         let Some(Query(query)) = query else { return "-- sunberry: options that don't read\n".into() };
         // (whoever runs the server doesn't wait behind themselves)
         let _turn = match who.account.as_ref().filter(|a| !a.master) {
-            Some(account) => match self.front.turn(&account.id).await {
-                Some(turn) => Some(turn),
-                None => return "-- sunberry: you're sending too many scripts at once. Try this one again in a moment\n".into(),
+            Some(account) => match self.turn(account).await {
+                Ok(turn) => Some(turn),
+                Err(Busy::Full) => return "-- sunberry: you're sending too many scripts at once. Try this one again in a moment\n".into(),
+                Err(Busy::Wait(seconds)) => return format!("-- sunberry: that's enough scripts for this minute. Try this one again in {seconds} s\n"),
             },
             None => None,
         };
         self.either(query, Bytes::copy_from_slice(&request[at + 1..]), who).await
+    }
+
+    async fn turn(&self, account: &Account) -> Result<tokio::sync::OwnedSemaphorePermit, Busy> {
+        let Access::Accounts(accounts) = &self.access else { return Err(Busy::Full) };
+        let (all, own) = (accounts.book().settings.clone(), account.limits);
+        self.front.turn(&account.id, own.at_once.unwrap_or(all.at_once), own.per_minute.unwrap_or(all.per_minute)).await
+    }
+
+    fn screen(&self) -> Result<Value, String> {
+        let (Some(history), Some(machine)) = (&self.history, &self.machine) else { return Err("There's no dashboard here.".into()) };
+        Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "now": super::sealed::now(), "totals": history.totals(), "machine": machine.now(), "waiting": self.waiting() }))
+    }
+
+    fn waiting(&self) -> usize {
+        self.front.waiting.load(Ordering::Relaxed)
     }
 
     // whether this visitor gets a captcha on the sign-in page
@@ -497,9 +560,13 @@ impl Server {
         let book = accounts.book();
         let only = (!me.master).then_some(me.id.as_str());
         let failed = |e: std::io::Error| e.to_string();
-        let master_only = matches!(ask, Ask::People | Ask::Invite { .. } | Ask::Uninvite { .. } | Ask::Remove { .. } | Ask::Settings | Ask::SetSettings { .. } | Ask::Clear);
+        let master_only = matches!(
+            ask,
+            Ask::People | Ask::Invite { .. } | Ask::Uninvite { .. } | Ask::Remove { .. } | Ask::SetMaster { .. } | Ask::SetLimits { .. } | Ask::Settings | Ask::SetSettings { .. } | Ask::Clear
+                | Ask::Machine | Ask::Standby | Ask::Screens | Ask::NewScreen { .. } | Ask::DropScreen { .. }
+        );
         if master_only && !me.master {
-            return Err("Only the master can do that.".into());
+            return Err("Only masters can do that.".into());
         }
         if book.mode == Mode::Keys && matches!(ask, Ask::Keys | Ask::NewKey { .. } | Ask::DropKey { .. } | Ask::Password { .. }) {
             return Err("There's one key for each person here.".into());
@@ -590,11 +657,11 @@ impl Server {
             }
             Ask::SetAi { provider, model, key, url } => {
                 if !book.settings.own_ai && !me.master {
-                    return Err("The master turned this off.".into());
+                    return Err("That's turned off here.".into());
                 }
                 let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
                 if url.is_some() && !me.master {
-                    return Err("Only the master can set another address.".into());
+                    return Err("Only masters can set another address.".into());
                 }
                 // (a key that's there already is only kept for where it was meant for)
                 let kept = me.ai.as_ref().filter(|a| a.provider == provider && a.url == url).map(|a| a.key.clone());
@@ -610,7 +677,7 @@ impl Server {
             }
             Ask::TryAi => {
                 if !book.settings.own_ai && !me.master {
-                    return Err("The master turned this off.".into());
+                    return Err("That's turned off here.".into());
                 }
                 let ai = me.ai.as_ref().ok_or("There's no key to try.")?.ai();
                 let _turn = self.asking.acquire().await.map_err(|e| e.to_string())?;
@@ -638,12 +705,31 @@ impl Server {
             Ask::People => {
                 let people = book.accounts.iter().map(|a| {
                     let keys = book.keys.iter().filter(|k| k.account == a.id).count();
-                    json!({ "id": a.id, "name": a.name, "master": a.master, "created": a.created, "keys": keys })
+                    json!({ "id": a.id, "name": a.name, "master": a.master, "created": a.created, "keys": keys, "limits": a.limits })
                 });
-                let invites = book.invites.iter().map(|i| json!({ "id": i.id, "label": i.label, "created": i.created }));
-                Ok(json!({ "people": people.collect::<Vec<_>>(), "invites": invites.collect::<Vec<_>>() }))
+                let invites = book.invites.iter().map(|i| json!({ "id": i.id, "label": i.label, "created": i.created, "master": i.master }));
+                Ok(json!({ "people": people.collect::<Vec<_>>(), "invites": invites.collect::<Vec<_>>(), "settings": book.settings }))
             }
-            Ask::Invite { label } => accounts.change(|b| b.invite(&label)).map(Value::from).map_err(failed),
+            Ask::Invite { label, master } => accounts.change(|b| b.invite(&label, master)).map(Value::from).map_err(failed),
+            Ask::SetMaster { id, master } => {
+                accounts.change(|b| b.set_master(&id, master)).map_err(failed)?;
+                Ok(json!({}))
+            }
+            Ask::SetLimits { id, limits } => {
+                accounts.change(|b| { b.account_mut(&id)?.limits = limits; Ok(()) }).map_err(failed)?;
+                Ok(json!({}))
+            }
+            Ask::Machine => {
+                let machine = self.machine.as_ref().ok_or("There's no dashboard here.")?;
+                Ok(json!({ "machine": machine.now(), "readings": machine.readings(), "totals": history.totals(), "waiting": self.waiting(), "turned_away": self.front.refused.load(Ordering::Relaxed) }))
+            }
+            Ask::Standby => self.screen(),
+            Ask::Screens => Ok(book.screens.iter().map(|s| json!({ "id": s.id, "label": s.label, "created": s.created })).collect()),
+            Ask::NewScreen { label } => accounts.change(|b| b.add_screen(&label)).map(Value::from).map_err(failed),
+            Ask::DropScreen { id } => {
+                accounts.change(|b| { b.screens.retain(|s| s.id != id); Ok(()) }).map_err(failed)?;
+                Ok(json!({}))
+            }
             Ask::Uninvite { id } => {
                 accounts.change(|b| { b.invites.retain(|i| i.id != id); Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
@@ -753,8 +839,9 @@ impl Server {
             if settings.paused {
                 return "-- sunberry: this server is paused\n".into();
             }
-            if settings.daily > 0 && history.today(&account.id) >= settings.daily as usize {
-                return format!("-- sunberry: that's your {} scripts for today\n", settings.daily);
+            let daily = account.limits.daily.unwrap_or(settings.daily);
+            if daily > 0 && history.today(&account.id) >= daily as usize {
+                return format!("-- sunberry: that's your {daily} scripts for today\n");
             }
         }
         if body.len() > (settings.max_mb as usize) << 20 {

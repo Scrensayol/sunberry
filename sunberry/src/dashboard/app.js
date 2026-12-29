@@ -46,9 +46,9 @@ async function enter(what, apiKey) {
 // ---- what's known ----
 
 const OUTCOMES = {
-  exact: { name: "Exact", color: "#9ef0f0", about: "From the new core, which refuses what it can't do exactly" },
-  old: { name: "Old core", color: "#08bdba", about: "From the original core: readable, but may not be exact" },
-  refused: { name: "Refused", color: "#007d79", about: "The bytecode is broken, so there's no source" },
+  exact: { name: "Exact", color: "var(--c1)", about: "From the new core, which refuses what it can't do exactly" },
+  old: { name: "Old core", color: "var(--c3)", about: "From the original core: readable, but may not be exact" },
+  refused: { name: "Refused", color: "var(--c5)", about: "The bytecode is broken, so there's no source" },
 };
 let all = [], info = null, boot = null, sourceFrom = null, skew = 0, timer = 0, failing = false;
 
@@ -73,7 +73,7 @@ async function tick() {
     const fresh = await refresh();
     status(info.active ? "busy" : "on", info.active ? "Decompiling " + info.active : "Listening");
     const count = all.length ? amount(all.length) : "";
-    if (count && $("count").textContent && $("count").textContent !== count) move($("count"), [{ transform: "scale(1)" }, { transform: "scale(1.18)", background: "#009d9a" }, { transform: "scale(1)" }], 400);
+    if (count && $("count").textContent && $("count").textContent !== count) move($("count"), [{ transform: "scale(1)" }, { transform: "scale(1.18)", background: "var(--c4)" }, { transform: "scale(1)" }], 400);
     $("count").textContent = count;
     $("foot").textContent = "sunberry " + info.version;
     $("people").hidden = $("settings").hidden = !info.me.master;
@@ -125,7 +125,7 @@ function save(name, text, kind) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 const icon = (d) => el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d }));
-const ICON = { save: "M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11", copy: "M5.5 5.5h8v8h-8zM3 10.5H2.5v-8h8V3", table: "M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9", add: "M8 3v10M3 8h10", name: "M10.5 3l2.5 2.5L5.5 13H3v-2.5z", back: "M9.5 3.5L5 8l4.5 4.5" };
+const ICON = { save: "M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11", copy: "M5.5 5.5h8v8h-8zM3 10.5H2.5v-8h8V3", table: "M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9", add: "M8 3v10M3 8h10", name: "M10.5 3l2.5 2.5L5.5 13H3v-2.5z", back: "M9.5 3.5L5 8l4.5 4.5", screen: "M2 3h12v8H2zM6 13.5h4" };
 
 function choose(label, value, options, change) {
   const select = el("select", { "aria-label": label, onchange: () => change(select.value) }, options.map(([v, name]) => el("option", { value: v }, name)));
@@ -190,7 +190,7 @@ function overview() {
     if (before) change = (list.length - before) / before;
   }
   const head = [el("div", null, el("div", { class: "figure", "data-count": list.length }, amount(list.length)), el("div", { class: "caption" }, list.length === 1 ? "Script" : "Scripts"))];
-  if (change !== null) head.push(el("div", null, el("div", { class: "figure lesser" }, el("svg", { viewBox: "0 0 14 12", "aria-hidden": "true" }, el("path", { d: change < 0 ? "M0 1h14L7 11z" : "M0 11h14L7 1z", fill: "#08bdba" })), change >= 2 ? "×" + (change + 1).toFixed(change < 9 ? 1 : 0) : percent(Math.abs(change))), el("div", { class: "caption" }, (change >= 2 ? "Compared with" : change < 0 ? "Fewer than" : "More than") + " the " + RANGES[show.range][0].toLowerCase().replace("last ", "") + " before")));
+  if (change !== null) head.push(el("div", null, el("div", { class: "figure lesser" }, el("svg", { viewBox: "0 0 14 12", "aria-hidden": "true" }, el("path", { d: change < 0 ? "M0 1h14L7 11z" : "M0 11h14L7 1z", fill: "var(--c3)" })), change >= 2 ? "×" + (change + 1).toFixed(change < 9 ? 1 : 0) : percent(Math.abs(change))), el("div", { class: "caption" }, (change >= 2 ? "Compared with" : change < 0 ? "Fewer than" : "More than") + " the " + RANGES[show.range][0].toLowerCase().replace("last ", "") + " before")));
   if (list.length) {
     const times = list.map((e) => e.ms).sort((a, b) => a - b);
     head.push(el("div", null, el("div", { class: "figure lesser" }, took(times[Math.floor(times.length / 2)])), el("div", { class: "caption" }, "For a typical one")));
@@ -207,7 +207,7 @@ function overview() {
     [["Result", "Scripts"], ...results.map((r) => [r.name, whole.format(r.value)])], legend(results, (p) => amount(p.value)));
 
   const speeds = [["Under 1 ms", 1], ["1 to 5 ms", 5], ["5 to 25 ms", 25], ["25 to 250 ms", 250], ["Over 250 ms", Infinity]];
-  const colors = ["#9ef0f0", "#3ddbd9", "#08bdba", "#009d9a", "#007d79"];
+  const colors = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
   const speed = speeds.map(([name, to], i) => ({ name, color: colors[i], value: list.filter((e) => e.ms < to && e.ms >= (i ? speeds[i - 1][1] : 0)).length }));
   const bars = card("speed", "How long they took", "w4", el("div", { class: "chart" }, Charts.bars(speed, ["script", "scripts"])), [["Time", "Scripts"], ...speed.map((s) => [s.name, whole.format(s.value)])], legend(speed, (p) => amount(p.value)));
 
@@ -220,7 +220,7 @@ function overview() {
 
   const save_ = el("button", { class: "button", disabled: !list.length, onclick: () => exportList(list) }, "Export", icon(ICON.save));
   return [
-    el("div", { class: "head" }, el("h1", null, "Overview"), el("a", { href: "#server" }, "Connect an executor"), save_),
+    el("div", { class: "head" }, el("h1", null, "Overview"), el("a", { href: "/dashboard/server" }, "Connect an executor"), save_),
     el("div", { class: "filters" },
       choose("Time", show.range, Object.entries(RANGES).map(([k, r]) => [k, r[0]]), (v) => { show.range = v; render(true); }),
       choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; render(true); }),
@@ -278,8 +278,8 @@ async function take(files) {
   await tick();
   const newest = all[all.length - 1];
   if (!newest || newest.id === before) { toast(said(last), true); return; }
-  if (files.length === 1 && newest.here) location.hash = "#script/" + newest.id;
-  else { toast(plural(files.length, "script") + " decompiled"); location.hash = "#scripts"; }
+  if (files.length === 1 && newest.here) go("/dashboard/script/" + newest.id);
+  else { toast(plural(files.length, "script") + " decompiled"); go("/dashboard/scripts"); }
 }
 
 function decompilePage() {
@@ -312,14 +312,14 @@ function scripts() {
   const pages = Math.max(1, Math.ceil(list.length / table.per));
   table.page = Math.min(table.page, pages - 1);
   const from = table.page * table.per, rows = list.slice(from, from + table.per);
-  const heads = COLUMNS.filter((c) => many || c[0] !== "who").map(([id, name, number]) => el("th", { class: number ? "num" : "", "aria-sort": by === id ? (table.down ? "descending" : "ascending") : null }, el("button", { onclick: () => { if (table.by === id) table.down = !table.down; else { table.by = id; table.down = !["name", "outcome", "who"].includes(id); } table.page = 0; render(true); } }, name + (by === id ? (table.down ? " ↓" : " ↑") : ""))));
+  const heads = COLUMNS.filter((c) => many || c[0] !== "who").map(([id, name, number]) => el("th", { class: "c-" + id + (number ? " num" : ""), "aria-sort": by === id ? (table.down ? "descending" : "ascending") : null }, el("button", { onclick: () => { if (table.by === id) table.down = !table.down; else { table.by = id; table.down = !["name", "outcome", "who"].includes(id); } table.page = 0; render(true); } }, name + (by === id ? (table.down ? " ↓" : " ↑") : ""))));
   const body = rows.map((e) => {
-    const kept = sourceFrom !== null && e.id >= sourceFrom, go = () => (location.hash = "#script/" + e.id);
+    const kept = sourceFrom !== null && e.id >= sourceFrom, open_ = () => go("/dashboard/script/" + e.id);
     const row = e.id > newestSeen ? "new " : "";
-    return el("tr", kept ? { class: row + "open", onclick: go } : { class: row, title: "Its source isn't kept anymore" },
-      el("td", { class: "name", title: e.name }, kept ? el("a", { href: "#script/" + e.id, onclick: (x) => x.stopPropagation() }, e.name) : e.name),
+    return el("tr", kept ? { class: row + "open", onclick: open_ } : { class: row, title: "Its source isn't kept anymore" },
+      el("td", { class: "name", title: e.name }, kept ? el("a", { href: "/dashboard/script/" + e.id }, e.name) : e.name),
       el("td", null, el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name)), many ? el("td", null, person(e.account, whose(e))) : null,
-      el("td", { class: "num" }, whole.format(e.lines)), el("td", { class: "num" }, size(e.bytesIn)), el("td", { class: "num" }, took(e.ms)), el("td", { class: "num" }, when(e.time)));
+      el("td", { class: "num c-lines" }, whole.format(e.lines)), el("td", { class: "num c-bytesIn" }, size(e.bytesIn)), el("td", { class: "num c-ms" }, took(e.ms)), el("td", { class: "num" }, when(e.time)));
   });
   newestSeen = all.length ? all[all.length - 1].id : 0;
   const turn = (n, label, text) => el("button", { "aria-label": label, disabled: n < 0 ? table.page === 0 : table.page >= pages - 1, onclick: () => { table.page += n; render(true); scrollTo(0, 0); } }, text);
@@ -329,15 +329,15 @@ function scripts() {
       choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; table.page = 0; render(true); }),
       choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"]], (v) => { show.from = v; table.page = 0; render(true); }), whoFilter()),
     list.length
-      ? el("div", null, el("div", { class: "scroll", style: "background:var(--layer)" }, el("table", null, el("thead", null, el("tr", null, heads)), el("tbody", null, body))),
+      ? el("div", { class: "scripts" }, el("div", { class: "scroll", style: "background:var(--layer)" }, el("table", null, el("thead", null, el("tr", null, heads)), el("tbody", null, body))),
           el("div", { class: "pager" }, whole.format(from + 1) + " to " + whole.format(from + rows.length) + " of " + whole.format(list.length), turn(-1, "Previous page", "‹"), turn(1, "Next page", "›")))
-      : el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, all.length ? "Nothing matches that." : ["Nothing decompiled yet. ", el("a", { href: "#server" }, "Connect an executor"), " or ", el("a", { href: "#decompile" }, "drop a script"), "."])),
+      : el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, all.length ? "Nothing matches that." : ["Nothing decompiled yet. ", el("a", { href: "/dashboard/server" }, "Connect an executor"), " or ", el("a", { href: "/dashboard/decompile" }, "drop a script"), "."])),
   ];
 }
 
 async function scriptPage(id) {
   const e = all.find((x) => x.id === id);
-  const back = el("a", { href: "#scripts", class: "button quiet small" }, icon(ICON.back), "Scripts");
+  const back = el("a", { href: "/dashboard/scripts", class: "button quiet small" }, icon(ICON.back), "Scripts");
   const title = el("div", { class: "head" }, el("h1", null, e ? e.name : "Script"), back);
   let text, naming, can;
   try { ({ text, naming, can_name: can } = await ask("source", { id })); }
@@ -396,13 +396,45 @@ async function scriptPage(id) {
 
 // ---- server ----
 
-function server() {
-  const facts = [["Version", info.version], ["Running for", lasting(Math.max(0, Date.now() / 1000 + skew - info.started))], ["People sign in with", info.mode === "keys" ? "A key" : "A password"], ["Names from", info.model || (info.asked_model ? info.asked_model + ", when asked" : "No model")], ["Logged", plural(all.length, "script")]];
+const gigabytes = (n) => (n / 2 ** 30).toFixed(1) + " GB";
+function gauges({ machine: m, readings, totals: t, waiting, turned_away }) {
+  const gauge = (title, value, about, at, most, words) => el("section", { class: "card gauge" }, el("header", null, el("h2", null, title)), el("div", { class: "figure" }, value), el("div", { class: "caption" }, about), el("div", { class: "chart" }, Charts.line(readings.map((r) => [r[0], r[at]]), most, words)));
+  const hot = Math.max(80, ...readings.map((r) => r[3] || 0));
+  const list = [
+    m.cpu === null ? null : gauge("Processor", Math.round(m.cpu) + "%", plural(m.cores, "core") + ", the last 30 minutes", 1, 100, (v) => Math.round(v) + "%"),
+    m.memory === null ? null : gauge("Memory", gigabytes(m.memory), "of " + gigabytes(m.memory_total) + (m.own_memory ? ", " + size(m.own_memory) + " of it sunberry" : ""), 2, m.memory_total, gigabytes),
+    m.heat === null ? null : gauge("Temperature", Math.round(m.heat) + " °C", m.heat >= 80 ? "Hot: it may slow itself down" : "The processor's", 3, hot, (v) => Math.round(v) + " °C")].filter(Boolean);
+  const facts = [["Running now", waiting ? t.active + ", " + waiting + " waiting" : t.active], ["In the last minute", plural(t.minute, "script")], ["In 24 hours", plural(t.day, "script")], ["Refused in 24 hours", amount(t.refused)], ["Turned away by limits", amount(turned_away)]];
+  return [list.length ? el("div", { class: "gauges" }, list) : null, el("dl", { class: "facts stats" }, facts.map(([k, v]) => el("div", null, el("dt", null, k), el("dd", null, v))))].filter(Boolean);
+}
+
+async function server() {
+  const facts = [["Version", info.version], ["Running for", lasting(Math.max(0, Date.now() / 1000 + skew - info.started))]];
+  if (info.model || info.asked_model) facts.push(["Names from", info.model || info.asked_model + ", when asked"]);
   const connect = el("section", { class: "card w12" }, el("header", null, el("h2", null, "Connect an executor"), el("button", { class: "button quiet small", onclick: () => copyClient("sb1_...") }, "Copy script", icon(ICON.copy))),
-    el("p", null, "The script replaces ", el("code", null, "decompile"), " in the executor with this server, encrypted both ways. ", info.mode === "keys" ? "Put your key in at the top." : ["It needs an API key: ", el("a", { href: "#account" }, "make one"), " and you get the script with the key already in it."]));
-  const options = [["sunberry users invite", "Let someone in from the terminal. list, remove and reset are there too"], ["--data <dir>", "Keep the accounts and the history in another folder"], ["--rename <model>", "Name leftover variables with Fae, on the server itself"], ["--ai <provider>", "Name them with a provider's model and your API key"], ["--port <port>", "Listen somewhere other than 3000"]];
-  return [el("div", { class: "head" }, el("h1", null, "Server")), el("dl", { class: "facts" }, facts.map(([k, v]) => el("div", null, el("dt", null, k), el("dd", null, v)))),
-    el("div", { class: "grid" }, connect, el("section", { class: "card w12" }, el("header", null, el("h2", null, "In the terminal")), el("div", { class: "scroll" }, el("table", null, el("tbody", null, options.map(([o, about]) => el("tr", null, el("td", { class: "mono", style: "color:var(--text)" }, o), el("td", { style: "white-space:normal;padding:8px 16px" }, about)))))))) ];
+    el("p", null, "The script replaces ", el("code", null, "decompile"), " in the executor with this server, encrypted both ways. ", info.mode === "keys" ? "Put your key in at the top." : ["It needs an API key: ", el("a", { href: "/dashboard/account" }, "make one"), " and you get the script with the key already in it."]));
+  const head = [el("div", { class: "head" }, el("h1", null, "Server"), info.me.master ? el("a", { class: "button quiet", href: "/standby" }, "Standby screen", icon(ICON.screen)) : null), el("dl", { class: "facts" }, facts.map(([k, v]) => el("div", null, el("dt", null, k), el("dd", null, v))))];
+  if (!info.me.master) return [...head, el("div", { class: "grid" }, connect)];
+
+  const [doing, screens] = await Promise.all([ask("machine"), ask("screens")]);
+  const live = el("div", { class: "grid", style: "margin-bottom:24px" }, gauges(doing));
+  (async function follow() {
+    for (;;) {
+      await new Promise((done) => setTimeout(done, 5000));
+      if (!live.isConnected) return;
+      // (not while someone is pointing at a chart)
+      if (document.hidden || !$("tip").hidden) continue;
+      try { live.replaceChildren(...gauges(await ask("machine"))); } catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); }
+    }
+  })();
+  const label = el("input", { type: "text", id: "screen", maxlength: 60, autocomplete: "off", placeholder: "The old tablet" });
+  const standby = el("section", { class: "card w12" }, el("header", null, el("h2", null, "Standby screens")), el("p", { class: "more" }, "A link that shows these numbers full screen, for a spare tablet or laptop. It can't see scripts, names or anything else."),
+    el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act(async () => { const secret = await ask("newscreen", { label: label.value }); fresh = { title: "Your standby link", about: "Open it on that device. It's only shown now.", secret: location.origin + "/standby#" + secret }; }); } },
+      el("div", { class: "field" }, el("label", { for: "screen" }, "Which device is it for?"), label), el("button", { class: "button", type: "submit" }, "Make a link", icon(ICON.add))),
+    screens.length ? el("div", { style: "margin-top:24px" }, plainTable(["For", "Made", ""], screens.map((s) => [s.label || "(no note)", day(s.created), sure("Remove", () => ask("dropscreen", { id: s.id }))]))) : null);
+  const options = [["sunberry users invite", "Let someone in from the terminal. list, remove, reset, promote and demote are there too"], ["--data <dir>", "Keep the accounts and the history in another folder"], ["--rename <model>", "Name leftover variables with Fae, on the server itself"], ["--ai <provider>", "Name them with a provider's model and your API key"], ["--port <port>", "Listen somewhere other than 3000"]];
+  const terminal = el("section", { class: "card w12" }, el("header", null, el("h2", null, "In the terminal")), plainTable(["", ""], options.map(([o, about]) => [el("span", { class: "mono" }, o), el("span", { style: "white-space:normal" }, about)])));
+  return [...head, live, el("div", { class: "grid" }, secretCard(), connect, standby, terminal)];
 }
 
 async function copyClient(secret) {
@@ -438,31 +470,53 @@ function sure(text, work) {
   return button;
 }
 const plainTable = (heads, rows, none) => rows.length
-  ? el("div", { class: "scroll" }, el("table", null, el("thead", null, el("tr", null, heads.map((h) => el("th", { class: "plain" }, h)))), el("tbody", null, rows.map((r) => el("tr", null, r.map((c, i) => el("td", { class: i ? "" : "name" }, c)))))))
+  ? el("div", { class: "scroll cards" }, el("table", null, heads.some(Boolean) ? el("thead", null, el("tr", null, heads.map((h) => el("th", { class: "plain" }, h)))) : null, el("tbody", null, rows.map((r) => el("tr", null, r.map((c, i) => el("td", { class: i ? (heads[i] ? "" : "wide-cell") : "name", "data-of": i && heads[i] && heads[i] !== "Role" ? heads[i] : null }, c)))))))
   : el("p", { class: "empty" }, none);
 
+// what one person can send, where that's not what everyone can
+const LIMITS = {
+  daily: ["Scripts a day", [[0, "No limit"], [50, "50"], [250, "250"], [1000, "1,000"], [5000, "5,000"], [20000, "20,000"]]],
+  per_minute: ["Scripts a minute", [[0, "No limit"], [10, "10"], [30, "30"], [60, "60"], [120, "120"], [300, "300"], [600, "600"]]],
+  at_once: ["At the same time", [[1, "1"], [2, "2"], [4, "4"], [8, "8"], [0, "No limit"]]],
+};
+const own = (limits) => Object.values(limits).some((v) => v !== null);
+const worded = (list, value) => (list.find(([v]) => v === value) || [0, whole.format(value)])[1];
+function limitsOf(p, all_) {
+  const next = { ...p.limits };
+  const window_ = el("dialog", { class: "crop wide-crop", "aria-label": "Limits for " + p.name }, el("h2", null, "Limits for " + p.name),
+    Object.entries(LIMITS).map(([id, [title, list]]) => {
+      const value = next[id], known = value === null || list.some(([v]) => v === value) ? list : [...list, [value, whole.format(value)]];
+      return row(title, null, choose(title, value === null ? "" : String(value), [["", "Like everyone (" + worded(list, all_[id]).toLowerCase() + ")"], ...known], (v) => { next[id] = v === "" ? null : Number(v); }));
+    }),
+    el("div", { class: "both", style: "margin-top:24px" }, el("button", { class: "button quiet", onclick: () => window_.close() }, "Cancel"), el("button", { class: "button", onclick: () => { window_.close(); act(() => ask("setlimits", { id: p.id, limits: next })); } }, "Save")));
+  window_.addEventListener("close", () => window_.remove());
+  document.body.append(window_); window_.showModal();
+}
+
 async function people() {
-  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "People")), el("p", null, "Only the master sees this.")];
-  const { people, invites } = await ask("people"), keys = info.mode === "keys";
+  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "People")), el("p", null, "Only masters see this.")];
+  const { people, invites, settings: all_ } = await ask("people"), keys = info.mode === "keys";
   const input = el("input", { type: "text", id: "for", maxlength: 60, autocomplete: "off", required: keys });
+  const role = choose("Role", "", [["", "User"], ["master", "Master"]], () => {}), masters = people.filter((p) => p.master).length;
   const counts = {};
   for (const e of all) counts[e.account] = (counts[e.account] || 0) + 1;
   return [el("div", { class: "head" }, el("h1", null, "People")), el("div", { class: "grid" }, secretCard(),
     el("section", { class: "card w12" }, el("header", null, el("h2", null, "Let someone in")),
-      el("p", { class: "more" }, keys ? "Makes them a key, to sign in here and to decompile with. They only see their own scripts." : "Makes an activation key they can sign up with, once. They only see their own scripts."),
+      el("p", { class: "more" }, keys ? "Makes them a key, to sign in here and to decompile with. A user only sees their own scripts, a master sees and changes everything." : "Makes an activation key they can sign up with, once. A user only sees their own scripts, a master sees and changes everything."),
       el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act(async () => {
-        const secret = await ask("invite", { label: input.value });
+        const secret = await ask("invite", { label: input.value, master: role.firstChild.value === "master" });
         const who = input.value.trim();
-        fresh = keys ? { title: "The key for " + who, about: "Send it to them somewhere private. It's only shown now.", secret, client: true } : { title: who ? "An activation key for " + who : "An activation key", about: "They open " + location.origin + "/dashboard and pick “Create an account”. It's only shown now.", secret };
-      }); } }, el("div", { class: "field" }, el("label", { for: "for" }, keys ? "Who is it for?" : "Who is it for? (only a note for you)"), input), el("button", { class: "button", type: "submit" }, keys ? "Make a key" : "Make an activation key", icon(ICON.add)))),
+        fresh = keys ? { title: "The key for " + who, about: "Send it to them somewhere private. It's only shown now.", secret, client: true } : { title: who ? "An activation key for " + who : "An activation key", about: "Send them this link somewhere private. It works once, and it's only shown now.", secret: location.origin + "/join#" + secret };
+      }); } }, el("div", { class: "field" }, el("label", { for: "for" }, keys ? "Who is it for?" : "Who is it for? (only a note for you)"), input), el("div", { class: "field", style: "flex:0 1 180px" }, el("span", { class: "label" }, "Role"), role), el("button", { class: "button", type: "submit" }, keys ? "Make a key" : "Make an activation key", icon(ICON.add)))),
     el("section", { class: "card w12" }, el("header", null, el("h2", null, "Everyone")), plainTable(["Name", "Role", keys ? null : "API keys", "Scripts", "Since", ""].filter((h) => h !== null),
-      people.map((p) => [person(p.id, p.name), p.master ? el("span", { class: "tag" }, "Master") : "User", keys ? null : whole.format(p.keys), whole.format(counts[p.id] || 0), day(p.created), p.master ? "" : sure("Remove", () => ask("remove", { id: p.id }))].filter((c) => c !== null)))),
-    keys ? null : el("section", { class: "card w12" }, el("header", null, el("h2", null, "Waiting to sign up")), plainTable(["For", "Made", ""], invites.map((i) => [i.label || "(no note)", day(i.created), sure("Cancel", () => ask("uninvite", { id: i.id }))]), "No activation keys waiting.")))];
+      people.map((p) => [person(p.id, p.name), p.master ? el("span", { class: "tag" }, "Master") : "User", keys ? null : whole.format(p.keys), whole.format(counts[p.id] || 0), day(p.created), el("div", { class: "acts" }, p.master ? null : el("button", { class: "link", onclick: () => limitsOf(p, all_) }, own(p.limits) ? "Limits (own)" : "Limits"),
+        p.master && masters < 2 ? null : [sure(p.master ? "Make a user" : "Make a master", () => ask("setmaster", { id: p.id, master: !p.master })), sure("Remove", () => ask("remove", { id: p.id }))])].filter((c) => c !== null)))),
+    keys ? null : el("section", { class: "card w12" }, el("header", null, el("h2", null, "Waiting to sign up")), plainTable(["For", "Made", ""], invites.map((i) => [[i.label || "(no note)", i.master ? [" ", el("span", { class: "tag" }, "Master")] : null].flat().filter(Boolean), day(i.created), sure("Cancel", () => ask("uninvite", { id: i.id }))]), "No activation keys waiting.")))];
 }
 
 async function account() {
   const head = el("div", { class: "head" }, pictureOf(), el("h1", null, info.me.name), info.me.master ? el("span", { class: "tag" }, "Master") : null, info.pictures[info.me.id] ? el("button", { class: "link", onclick: () => act(() => ask("setpicture", { png: null })) }, "Remove picture") : null, el("button", { class: "button quiet", onclick: async () => { try { await ask("signout"); } catch {} signIn(""); } }, "Sign out"));
-  if (info.mode === "keys") return [head, el("div", { class: "grid" }, el("section", { class: "card w12" }, el("header", null, el("h2", null, "Your key")), el("p", { class: "more" }, "The key you signed in with is also the one for your executor: ", el("a", { href: "#server" }, "connect it"), ". If it got out, ", info.me.master ? ["make a new one in the terminal with ", el("code", null, "sunberry users reset " + info.me.name)] : "ask whoever gave it to you for a new one", "."))) ];
+  if (info.mode === "keys") return [head, el("div", { class: "grid" }, el("section", { class: "card w12" }, el("header", null, el("h2", null, "Your key")), el("p", { class: "more" }, "The key you signed in with is also the one for your executor: ", el("a", { href: "/dashboard/server" }, "connect it"), ". If it got out, ", info.me.master ? ["make a new one in the terminal with ", el("code", null, "sunberry users reset " + info.me.name)] : "ask whoever gave it to you for a new one", "."))) ];
   const list = await ask("keys"), label = el("input", { type: "text", id: "label", maxlength: 60, autocomplete: "off", placeholder: "Volt on my PC" });
   const old = el("input", { type: "password", id: "old", autocomplete: "current-password", required: true }), next = el("input", { type: "password", id: "new", autocomplete: "new-password", required: true });
   return [head, el("div", { class: "grid" }, secretCard(),
@@ -559,10 +613,30 @@ function modelCard(now) {
   return card;
 }
 
+// ---- appearance, on this device ----
+
+function appearance() {
+  const now = Theme.look, change_ = (more) => { Theme.change(more); render(true); };
+  const tile = (id, on, pick) => {
+    const s = Theme.sample(id);
+    return el("button", { class: "theme", "aria-pressed": String(on), "aria-label": Theme.THEMES[id].name, onclick: pick }, el("div", { class: "look", style: "background:" + s.page }, el("i", { style: "background:" + s.layer }), el("i", { style: "background:" + s.layer }, [45, 80, 60, 100, 35].map((h) => el("b", { style: "height:" + h + "%;background:" + s.accent })))), el("span", null, Theme.THEMES[id].name));
+  };
+  const tiles = (which) => el("div", { class: "themes" }, Object.keys(Theme.THEMES).map((id) => tile(id, now[which] === id, () => change_({ [which]: id }))));
+  const card = (title, ...inside) => el("section", { class: "card w12" }, title ? el("header", null, el("h2", null, title)) : null, inside);
+  const time = (id, label) => el("input", { type: "time", "aria-label": label, value: now[id], onchange: (e) => { if (e.target.value) change_({ [id]: e.target.value }); } });
+  const hue = (id, label) => el("div", { class: "hue" }, el("input", { type: "color", id: "hue-" + id, value: now[id], oninput: (e) => Theme.change({ [id]: e.target.value }), onchange: () => render(true) }), el("label", { for: "hue-" + id }, label));
+  const used = now.by === "one" ? now.one === "custom" : now.light === "custom" || now.dark === "custom";
+  return [el("div", { class: "head" }, el("h1", null, "Appearance"), el("p", { class: "note" }, "For this device.")), el("div", { class: "grid" },
+    card(null, row("Which one", null, choose("Theme", now.by, [["one", "Always the same"], ["clock", "Changes with the time"], ["system", "Follows this device"]], (by) => change_({ by }))),
+      now.by === "clock" ? row("Daytime", null, el("div", { class: "times" }, time("from", "Daytime starts"), "to", time("to", "Daytime ends"))) : null),
+    now.by === "one" ? card(null, tiles("one")) : [card(now.by === "clock" ? "By day" : "When it's light", tiles("light")), card(now.by === "clock" ? "By night" : "When it's dark", tiles("dark"))],
+    used ? card("Your own", el("div", { class: "row" }, hue("page", "Background"), hue("accent", "Color"))) : null)];
+}
+
 // ---- settings, for everyone ----
 
 async function settings() {
-  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "Settings")), el("p", null, "Only the master sees this.")];
+  if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "Settings")), el("p", null, "Only masters see this.")];
   let now = await ask("settings");
   const set = (name, value) => change(() => ask("setsettings", { settings: { ...now.settings, [name]: value } }), (next) => { now = next; tick(); });
   const flip = (name, title, about) => row(title, about, toggle(now.settings[name], title, (on) => set(name, on)));
@@ -580,9 +654,13 @@ async function settings() {
       pick("keep_days", "Remove from the log", null, [[0, "Never"], [1, "After a day"], [7, "After 7 days"], [30, "After 30 days"], [90, "After 90 days"]]),
       row("Clear the log", "Everyone's, with the source", sure("Clear", async () => { await ask("clear"); toast("Cleared"); })))),
     el("div", { class: "stack w6" }, group("Limits",
-      flip("paused", "Pause for everyone else", "Only you can decompile"),
-      pick("daily", "Scripts a day, for each person", "You have no limit", [[0, "No limit"], [50, "50"], [250, "250"], [1000, "1,000"], [5000, "5,000"]]),
+      flip("paused", "Pause for everyone else", "Only masters can decompile"),
+      pick("daily", "Scripts a day, for each person", ["Masters have no limits. ", el("a", { href: "/dashboard/people" }, "Set someone their own")], LIMITS.daily[1]),
+      pick("per_minute", "Scripts a minute, for each person", null, LIMITS.per_minute[1]),
+      pick("at_once", "At the same time, for each person", "The rest wait for their turn", LIMITS.at_once[1]),
       pick("max_mb", "Biggest script", null, [[1, "1 MB"], [5, "5 MB"], [16, "16 MB"], [64, "64 MB"]])),
+    group("Public",
+      flip("public_stats", "Public stats", ["Anyone can read the totals at ", el("a", { href: "/api/stats", target: "_blank" }, "/api/stats"), ", never names"])),
     group("AI names",
       flip("own_ai", "People can use their own AI key"),
       now.model ? flip("share_model", "People can use the server's model", now.model) : null)))];
@@ -710,25 +788,30 @@ function captchaBox(site, answered) {
   const box = el("div", { class: "captcha" }), state = { box, answer: "", again() {} };
   captchaScript().then((t) => {
     if (!box.isConnected) return;
-    const id = t.render(box, { sitekey: site, theme: "dark", size: "flexible", action: "sign-in", callback: (a) => { state.answer = a; answered(); }, "expired-callback": () => { state.answer = ""; }, "error-callback": () => { state.answer = ""; } });
+    const id = t.render(box, { sitekey: site, theme: Theme.dark ? "dark" : "light", size: "flexible", action: "sign-in", callback: (a) => { state.answer = a; answered(); }, "expired-callback": () => { state.answer = ""; }, "error-callback": () => { state.answer = ""; } });
     // (an answer works once)
     state.again = () => { state.answer = ""; t.reset(id); };
   }, () => { box.textContent = "The captcha couldn't load. Something may be blocking challenges.cloudflare.com."; });
   return state;
 }
 
+let wanted = "/dashboard"; // where someone was going before they had to sign in
 async function signIn(why, joining) {
   clearTimeout(timer); drawing++;
   store.clear(); pictures.clear(); document.querySelector("dialog.crop")?.close();
   key = null; info = null; showMe(); all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
   document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
+  if (joining === undefined) joining = location.pathname === "/join";
+  if (location.pathname.startsWith("/dashboard")) wanted = location.pathname;
+  const invited = joining && location.hash.startsWith("#sba_") ? location.hash.slice(1) : "";
   let mode, site;
-  try { ({ mode, captcha: site } = await hello()); }
+  try { ({ mode, captcha: site } = await hello()); if (mode === "keys") joining = false; }
   catch (e) { main.replaceChildren(el("p", { class: "empty" }, "Can't reach the server. ", el("button", { class: "link", onclick: () => signIn("") }, "Try again"))); return; }
   const field = (id, label, type, more) => el("div", { class: "field" }, el("label", { for: id }, label), el("input", { id, type, required: true, spellcheck: "false", autocapitalize: "none", ...more }));
+  history.replaceState(null, "", joining ? "/join" + (invited && "#" + invited) : "/login");
   const keys = mode === "keys", stay = el("input", { type: "checkbox" }), wrong = el("p", { class: "wrong", role: "alert" }, why || "");
   const fields = keys ? [field("secret", "Key", "password", { placeholder: "sb1_...", autocomplete: "current-password" })]
-    : joining ? [field("invite", "Activation key", "text", { placeholder: "sba_...", autocomplete: "off" }), field("name", "Username", "text", { autocomplete: "username", maxlength: 32 }), field("password", "Password, at least 10 characters", "password", { autocomplete: "new-password" }), field("again", "Password again", "password", { autocomplete: "new-password" })]
+    : joining ? [field("invite", "Activation key", "text", { placeholder: "sba_...", autocomplete: "off", value: invited || null }), field("name", "Username", "text", { autocomplete: "username", maxlength: 32 }), field("password", "Password, at least 10 characters", "password", { autocomplete: "new-password" }), field("again", "Password again", "password", { autocomplete: "new-password" })]
     : [field("name", "Username", "text", { autocomplete: "username" }), field("password", "Password", "password", { autocomplete: "current-password" })];
   const captcha = site ? captchaBox(site, () => { if (wrong.textContent === UNANSWERED) wrong.textContent = ""; }) : null;
   const go = el("button", { class: "button", type: "submit" }, joining ? "Create account" : "Log in", el("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, el("path", { d: "M2 8h11M9 3.5L13.5 8 9 12.5" })));
@@ -764,12 +847,18 @@ async function signIn(why, joining) {
     el("form", { class: "form", onsubmit: submit }, fields, el("label", { class: "check" }, stay, "Stay signed in on this device"), captcha && captcha.box, wrong, go),
     keys ? null : el("div", { class: "other" }, joining ? "Have an account? " : "Have an activation key? ", el("button", { class: "link", onclick: () => signIn("", !joining) }, joining ? "Log in" : "Create an account"))),
     el("section", { class: "art", "aria-hidden": "true" }, sunArt(), el("p", null, "Bytecode in, source out."))));
-  main.querySelector("input").focus();
+  (invited ? $("name") : main.querySelector("input")).focus();
 }
 
 // ---- pages ----
 
-function route() { const [page, id] = location.hash.slice(1).split("/"); return { page: ["scripts", "decompile", "server", "script", "people", "account", "options", "settings"].includes(page) ? page : "overview", id: Number(id) }; }
+const PAGES = { overview: "Overview", scripts: "Scripts", decompile: "Decompile", server: "Server", people: "People", account: "Account", options: "Options", settings: "Settings", appearance: "Appearance" };
+function route() {
+  const [page, id] = location.pathname.split("/").slice(2);
+  return { page: page === "script" || Object.hasOwn(PAGES, page || "") ? page : "overview", id: Number(id) };
+}
+function go(path) { if (path !== location.pathname) history.pushState(null, "", path); arrived(); }
+function arrived() { fresh = null; $("side").classList.remove("show"); $("menu").setAttribute("aria-expanded", "false"); render(); }
 let drawing = 0;
 // counts up to a number that was just opened
 function countUp(node) {
@@ -788,9 +877,9 @@ async function render(stay) {
   const turn = ++drawing, { page, id } = route();
   Tip.hide();
   if (page !== "scripts" && page !== "script") $("search").value = "";
-  document.querySelectorAll(".side a, #me").forEach((a) => a.toggleAttribute("aria-current", a.hash === "#" + (page === "script" ? "scripts" : page)));
+  document.querySelectorAll(".side a, #me").forEach((a) => a.toggleAttribute("aria-current", a.pathname === (page === "overview" ? "/dashboard" : "/dashboard/" + (page === "script" ? "scripts" : page))));
   let made;
-  try { made = page === "script" ? await scriptPage(id) : await { overview, scripts, decompile: decompilePage, server, people, account, options, settings }[page](); }
+  try { made = page === "script" ? await scriptPage(id) : await { overview, scripts, decompile: decompilePage, server, people, account, options, settings, appearance }[page](); }
   catch (e) { if (turn !== drawing) return; if (e instanceof SignedOut) return signIn("You've been signed out."); made = [el("p", { class: "empty" }, e.message)]; }
   if (turn !== drawing) return;
   // (a redraw under someone's hands: leave the menu they have open, or put them back where they were)
@@ -799,7 +888,7 @@ async function render(stay) {
   main.classList.toggle("enter", !stay);
   main.replaceChildren(...made);
   if (label) main.querySelector('[aria-label="' + CSS.escape(label) + '"]')?.focus({ preventScroll: true });
-  document.title = (page === "script" ? main.querySelector("h1").textContent : { overview: "Overview", scripts: "Scripts", decompile: "Decompile", server: "Server", people: "People", account: "Account", options: "Options", settings: "Settings" }[page]) + " · sunberry";
+  document.title = (page === "script" ? main.querySelector("h1").textContent : PAGES[page]) + " · sunberry";
   if (fit(!stay)) return;
   if (!stay) main.querySelectorAll("[data-count]").forEach(countUp);
   if (!stay) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
@@ -814,9 +903,15 @@ function fit(entering) {
 }
 let resizing = 0;
 addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => fit(false), 80); });
-addEventListener("hashchange", () => { fresh = null; $("side").classList.remove("show"); $("menu").setAttribute("aria-expanded", "false"); render(); });
+addEventListener("popstate", () => { if (info) { if (location.pathname.startsWith("/dashboard")) arrived(); else history.replaceState(null, "", "/dashboard"), arrived(); } else signIn(""); });
+// links inside the dashboard don't load the page again
+document.addEventListener("click", (e) => {
+  const a = e.target.closest?.("a[href]");
+  if (!a || !info || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || a.target || a.download || a.origin !== location.origin || !/^\/dashboard(\/|$)/.test(a.pathname)) return;
+  e.preventDefault(); go(a.pathname);
+});
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", $("side").classList.toggle("show")));
-$("search").addEventListener("input", () => { table.page = 0; if (route().page !== "scripts") location.hash = "#scripts"; else render(true); });
+$("search").addEventListener("input", () => { table.page = 0; if (route().page !== "scripts") go("/dashboard/scripts"); else render(true); });
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") { $("side").classList.remove("show"); Tip.hide(); }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
@@ -826,11 +921,15 @@ addEventListener("keydown", (e) => {
 
 function begin() {
   document.body.classList.remove("out");
+  if (!location.pathname.startsWith("/dashboard")) { history.replaceState(null, "", wanted); wanted = "/dashboard"; }
   document.body.classList.add("arrive"); setTimeout(() => document.body.classList.remove("arrive"), 400);
   render(); tick(); }
 (async () => {
+  // (from when every page was at /dashboard#something)
+  const old = /^#(\w+(\/\d+)?)$/.exec(location.hash);
+  if (old && location.pathname === "/dashboard") history.replaceState(null, "", "/dashboard/" + old[1]);
   const kept = store.get();
-  if (!kept) return signIn("");
+  if (!kept || location.pathname === "/join") return signIn("");
   try { key = Sealed.unbase64(kept); await refresh(); begin(); }
   catch (e) { signIn(e instanceof SignedOut ? "You've been signed out." : e.message); }
 })();

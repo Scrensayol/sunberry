@@ -55,6 +55,17 @@ pub struct Account {
     pub ai: Option<Own>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// What one person can send, where that's different from everyone else. 0 is no limit
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    pub daily: Option<u32>,
+    pub per_minute: Option<u32>,
+    pub at_once: Option<u32>,
 }
 
 /// Who names the variables that are left
@@ -85,7 +96,13 @@ pub struct Settings {
     pub max_mb: u32,
     /// how many scripts a day each person can send, 0 for no limit
     pub daily: u32,
-    /// only the master can decompile for now
+    /// and how many a minute, 0 for no limit
+    pub per_minute: u32,
+    /// how many of theirs are decompiled at the same time. The rest wait
+    pub at_once: u32,
+    /// anyone can ask /api/stats for the totals
+    pub public_stats: bool,
+    /// only masters can decompile for now
     pub paused: bool,
     /// everyone can use the model the server was started with
     pub share_model: bool,
@@ -95,7 +112,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { log_names: true, keep_source: true, history: true, keep_days: 0, max_mb: 64, daily: 0, paused: false, share_model: true, own_ai: true }
+        Settings { log_names: true, keep_source: true, history: true, keep_days: 0, max_mb: 64, daily: 0, per_minute: 0, at_once: 2, public_stats: false, paused: false, share_model: true, own_ai: true }
     }
 }
 
@@ -114,6 +131,17 @@ pub struct Invite {
     hash: String,
     pub label: String,
     pub created: u64,
+    #[serde(default)]
+    pub master: bool,
+}
+
+/// A link for a screen on the wall: its key opens the standby page's numbers and nothing else
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Screen {
+    pub id: String,
+    secret: String,
+    pub label: String,
+    pub created: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,6 +152,8 @@ pub struct Book {
     pub accounts: Vec<Account>,
     pub keys: Vec<ApiKey>,
     pub invites: Vec<Invite>,
+    #[serde(default)]
+    pub screens: Vec<Screen>,
 }
 
 fn wrong(why: impl Into<String>) -> Error {
@@ -209,7 +239,7 @@ impl Book {
     fn add_account(&mut self, name: &str, master: bool, password: Option<String>) -> Result<String, Error> {
         self.free(name)?;
         let id = hex(&random::<6>()?);
-        self.accounts.push(Account { id: id.clone(), name: name.into(), master, password, created: now(), options: Options::default(), names: NamesFrom::default(), ai: None, picture: None });
+        self.accounts.push(Account { id: id.clone(), name: name.into(), master, password, created: now(), options: Options::default(), names: NamesFrom::default(), ai: None, picture: None, limits: Limits::default() });
         Ok(id)
     }
 
@@ -226,19 +256,19 @@ impl Book {
 
     /// Lets someone in: an activation key to sign up with, or in "keys" mode the key itself.
     /// Only ever shown now
-    pub fn invite(&mut self, name: &str) -> Result<String, Error> {
+    pub fn invite(&mut self, name: &str, master: bool) -> Result<String, Error> {
         let name = label(name);
         match self.mode {
             Mode::Keys => {
                 if name.is_empty() {
                     return Err(wrong("Say who the key is for."));
                 }
-                let id = self.add_account(&name, false, None)?;
+                let id = self.add_account(&name, master, None)?;
                 self.add_key(&id, &name)
             }
             Mode::Accounts => {
                 let secret = format!("{INVITE}{}", BASE64_URL_SAFE_NO_PAD.encode(random::<24>()?));
-                self.invites.push(Invite { id: hex(&random::<6>()?), hash: hex(&Sha256::digest(&secret)), label: name, created: now() });
+                self.invites.push(Invite { id: hex(&random::<6>()?), hash: hex(&Sha256::digest(&secret)), label: name, created: now(), master });
                 Ok(secret)
             }
         }
@@ -248,19 +278,54 @@ impl Book {
     pub fn join(&mut self, invite: &str, name: &str, hashed: String) -> Result<String, Error> {
         let hash = hex(&Sha256::digest(invite.trim()));
         let at = self.invites.iter().position(|i| same(i.hash.as_bytes(), hash.as_bytes())).ok_or_else(|| wrong("That activation key doesn't work. It may have been used already."))?;
-        let id = self.add_account(name, false, Some(hashed))?;
+        let id = self.add_account(name, self.invites[at].master, Some(hashed))?;
         self.invites.remove(at);
         Ok(id)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        let account = self.account(id).ok_or_else(|| wrong("There's no such account."))?;
-        if account.master {
-            return Err(wrong("The master account stays."));
-        }
+        self.another_master(id)?;
         self.accounts.retain(|a| a.id != id);
         self.keys.retain(|k| k.account != id);
         Ok(())
+    }
+
+    // there's always someone who can let people in
+    fn another_master(&self, id: &str) -> Result<(), Error> {
+        let account = self.account(id).ok_or_else(|| wrong("There's no such account."))?;
+        if account.master && !self.accounts.iter().any(|a| a.master && a.id != id) {
+            return Err(wrong("That's the only master. Make someone else one first."));
+        }
+        Ok(())
+    }
+
+    pub fn set_master(&mut self, id: &str, master: bool) -> Result<(), Error> {
+        if !master {
+            self.another_master(id)?;
+        }
+        let account = self.account_mut(id)?;
+        account.master = master;
+        // (an address of their own is something only masters can have the server connect to)
+        if !master && account.ai.as_ref().is_some_and(|a| a.url.is_some()) {
+            (account.ai, account.names) = (None, NamesFrom::default());
+        }
+        Ok(())
+    }
+
+    /// The key of a new screen, only ever shown now
+    pub fn add_screen(&mut self, name: &str) -> Result<String, Error> {
+        if self.screens.len() >= 50 {
+            return Err(wrong("That's a lot of screens. Remove one first."));
+        }
+        let key = Key::new()?;
+        let secret = key.text();
+        self.screens.push(Screen { id: hex(&key.id()), secret: secret.clone(), label: label(name), created: now() });
+        Ok(secret)
+    }
+
+    pub fn screen(&self, id: &[u8; 8]) -> Option<Key> {
+        let id = hex(id);
+        Key::parse(&self.screens.iter().find(|s| s.id == id)?.secret)
     }
 
     pub fn account_mut(&mut self, id: &str) -> Result<&mut Account, Error> {
@@ -432,7 +497,7 @@ pub fn setup(dir: &Path) -> Result<(), Error> {
             _ => println!("  Just 1 or 2."),
         }
     };
-    let mut book = Book { mode, settings: Settings::default(), accounts: vec![], keys: vec![], invites: vec![] };
+    let mut book = Book { mode, settings: Settings::default(), accounts: vec![], keys: vec![], invites: vec![], screens: vec![] };
     let mut master = None;
     match mode {
         Mode::Accounts => {
@@ -468,9 +533,9 @@ pub fn setup(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn invite(dir: &Path, name: &str) -> Result<(), Error> {
+pub fn invite(dir: &Path, name: &str, master: bool) -> Result<(), Error> {
     let accounts = Accounts::open(dir)?;
-    let secret = accounts.change(|book| book.invite(name))?;
+    let secret = accounts.change(|book| book.invite(name, master))?;
     match accounts.book().mode {
         Mode::Accounts => println!("An activation key, good for signing up once. It's only shown now:\n\n  {secret}\n"),
         Mode::Keys => println!("A key for {}, to sign in and decompile with. It's only shown now:\n\n  {secret}\n", label(name)),
@@ -485,7 +550,7 @@ pub fn list(dir: &Path) -> Result<(), Error> {
         println!("{:<32}  {:<6}  {keys} key{}", a.name, if a.master { "master" } else { "user" }, if keys == 1 { "" } else { "s" });
     }
     for i in &book.invites {
-        println!("{:<32}  waiting to sign up", if i.label.is_empty() { "(activation key)" } else { &i.label });
+        println!("{:<32}  waiting to sign up{}", if i.label.is_empty() { "(activation key)" } else { &i.label }, if i.master { " as a master" } else { "" });
     }
     Ok(())
 }
@@ -500,6 +565,15 @@ pub fn remove(dir: &Path, name: &str) -> Result<(), Error> {
         book.remove(&id)
     })?;
     println!("{name} is out, and so are their keys.");
+    Ok(())
+}
+
+pub fn set_master(dir: &Path, name: &str, master: bool) -> Result<(), Error> {
+    Accounts::open(dir)?.change(|book| {
+        let id = find(book, name)?.id;
+        book.set_master(&id, master)
+    })?;
+    println!("{name} is {} now.", if master { "a master" } else { "a user" });
     Ok(())
 }
 
@@ -538,7 +612,7 @@ mod tests {
     use super::*;
 
     fn book(mode: Mode) -> Book {
-        Book { mode, settings: Settings::default(), accounts: vec![], keys: vec![], invites: vec![] }
+        Book { mode, settings: Settings::default(), accounts: vec![], keys: vec![], invites: vec![], screens: vec![] }
     }
 
     fn folder() -> PathBuf {
@@ -551,7 +625,7 @@ mod tests {
     fn activation_keys_work_once() {
         let mut b = book(Mode::Accounts);
         b.add_account("luna", true, None).unwrap();
-        let key = b.invite("a friend").unwrap();
+        let key = b.invite("a friend", false).unwrap();
         assert!(b.join("sba_nope", "friend", String::new()).is_err());
         // (a taken name doesn't use it up)
         assert!(b.join(&key, "LUNA", String::new()).is_err());
@@ -564,12 +638,46 @@ mod tests {
     fn removing_someone_ends_their_keys() {
         let mut b = book(Mode::Keys);
         let master = b.add_account("master", true, None).unwrap();
-        let key = Key::parse(&b.invite("friend").unwrap()).unwrap();
+        let key = Key::parse(&b.invite("friend", false).unwrap()).unwrap();
         let id = b.key(&key.id()).unwrap().1.id.clone();
-        assert!(b.invite("Friend").is_err() && b.invite(" ").is_err());
+        assert!(b.invite("Friend", false).is_err() && b.invite(" ", false).is_err());
         assert!(b.remove(&master).is_err());
         b.remove(&id).unwrap();
         assert!(b.key(&key.id()).is_none());
+    }
+
+    #[test]
+    fn theres_always_a_master() {
+        let mut b = book(Mode::Accounts);
+        let one = b.add_account("one", true, None).unwrap();
+        assert!(b.set_master(&one, false).is_err() && b.remove(&one).is_err());
+        let key = b.invite("", true).unwrap();
+        let two = b.join(&key, "two", String::new()).unwrap();
+        assert!(b.account(&two).unwrap().master);
+        b.account_mut(&one).unwrap().ai = serde_json::from_value(serde_json::json!({ "provider": "openai", "model": "m", "key": "k", "url": "http://localhost:1" })).unwrap();
+        b.set_master(&one, false).unwrap();
+        assert!(b.account(&one).unwrap().ai.is_none());
+        assert!(b.remove(&two).is_err() && b.set_master("nobody", true).is_err());
+        b.set_master(&one, true).unwrap();
+        b.remove(&two).unwrap();
+    }
+
+    #[test]
+    fn a_screen_is_no_account() {
+        let mut b = book(Mode::Keys);
+        b.add_account("master", true, None).unwrap();
+        let key = Key::parse(&b.add_screen("the old tablet").unwrap()).unwrap();
+        assert!(b.screen(&key.id()).is_some() && b.key(&key.id()).is_none());
+        b.screens.clear();
+        assert!(b.screen(&key.id()).is_none());
+    }
+
+    #[test]
+    fn a_file_from_before_still_reads() {
+        let old = r#"{"mode":"accounts","settings":{"daily":50},"accounts":[{"id":"a","name":"luna","master":true,"password":null,"created":1}],"keys":[],"invites":[{"id":"i","hash":"h","label":"","created":1}]}"#;
+        let b: Book = serde_json::from_str(old).unwrap();
+        assert_eq!((b.settings.daily, b.settings.at_once, b.settings.per_minute, b.settings.public_stats), (50, 2, 0, false));
+        assert!(b.screens.is_empty() && !b.invites[0].master && b.accounts[0].limits == Limits::default());
     }
 
     #[test]
@@ -592,8 +700,8 @@ mod tests {
         assert!(server.sign_in("Luna", "correct horse").is_some_and(|a| a.master));
         assert!(server.sign_in("luna", "wrong horse").is_none() && server.sign_in("nobody", "correct horse").is_none());
         // what one does, the other sees, and neither undoes
-        terminal.change(|b| b.invite("one")).unwrap();
-        server.change(|b| b.invite("two")).unwrap();
+        terminal.change(|b| b.invite("one", false)).unwrap();
+        server.change(|b| b.invite("two", false)).unwrap();
         assert_eq!((server.book().invites.len(), terminal.book().invites.len()), (2, 2));
         assert!(server.change(|b| { b.invites.clear(); Err::<(), _>(wrong("no")) }).is_err());
         assert_eq!(server.book().invites.len(), 2);

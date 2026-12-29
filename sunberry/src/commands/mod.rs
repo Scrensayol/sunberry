@@ -12,11 +12,12 @@ pub enum Core {
 }
 
 mod accounts;
-pub use accounts::{default_dir, invite, list, remove, reset, setup};
+pub use accounts::{default_dir, invite, list, remove, reset, set_master, setup};
 mod ai;
 mod dashboard;
 mod decompile;
 mod front;
+mod machine;
 pub use decompile::*;
 mod options;
 mod picture;
@@ -91,7 +92,7 @@ pub enum Commands {
         luau: bool,
 
         /// Whether to allow decompiling Lua 5.1 bytecode
-        #[arg(short, long, default_value_t = false)]
+        #[arg(long, default_value_t = false)]
         lua51: bool,
 
         /// Which decompiler core to use for Luau when a request doesn't say (`?core=`)
@@ -168,11 +169,18 @@ pub enum Users {
         /// Who it's for
         #[arg(default_value = "")]
         name: String,
+        /// Let them in as another master, who sees everything and can let people in too
+        #[arg(long)]
+        master: bool,
     },
+    /// Make someone a master, who sees everything and can let people in
+    Promote { name: String },
+    /// Make a master a normal user again
+    Demote { name: String },
     /// Remove someone and all their keys
     Remove { name: String },
-    /// Give someone a new password or, when people sign in with keys, a new key. Works for the
-    /// master too
+    /// Give someone a new password or, when people sign in with keys, a new key. Works for
+    /// masters too
     Reset { name: String },
 }
 
@@ -181,4 +189,14 @@ pub enum Users {
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_options_dont_clash() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
+    }
 }
