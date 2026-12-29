@@ -133,6 +133,9 @@ pub struct Invite {
     pub created: u64,
     #[serde(default)]
     pub master: bool,
+    /// the master who made it, none from the terminal
+    #[serde(default)]
+    by: Option<String>,
 }
 
 /// A link for a screen on the wall: its key opens the standby page's numbers and nothing else
@@ -255,8 +258,8 @@ impl Book {
     }
 
     /// Lets someone in: an activation key to sign up with, or in "keys" mode the key itself.
-    /// Only ever shown now
-    pub fn invite(&mut self, name: &str, master: bool) -> Result<String, Error> {
+    /// Only ever shown now. `by`: the master who does
+    pub fn invite(&mut self, name: &str, master: bool, by: Option<&str>) -> Result<String, Error> {
         let name = label(name);
         match self.mode {
             Mode::Keys => {
@@ -268,7 +271,7 @@ impl Book {
             }
             Mode::Accounts => {
                 let secret = format!("{INVITE}{}", BASE64_URL_SAFE_NO_PAD.encode(random::<24>()?));
-                self.invites.push(Invite { id: hex(&random::<6>()?), hash: hex(&Sha256::digest(&secret)), label: name, created: now(), master });
+                self.invites.push(Invite { id: hex(&random::<6>()?), hash: hex(&Sha256::digest(&secret)), label: name, created: now(), master, by: by.map(Into::into) });
                 Ok(secret)
             }
         }
@@ -287,7 +290,13 @@ impl Book {
         self.another_master(id)?;
         self.accounts.retain(|a| a.id != id);
         self.keys.retain(|k| k.account != id);
+        self.uninvite(id);
         Ok(())
+    }
+
+    // what a master made to let people in goes with them
+    fn uninvite(&mut self, by: &str) {
+        self.invites.retain(|i| i.by.as_deref() != Some(by));
     }
 
     // there's always someone who can let people in
@@ -302,6 +311,7 @@ impl Book {
     pub fn set_master(&mut self, id: &str, master: bool) -> Result<(), Error> {
         if !master {
             self.another_master(id)?;
+            self.uninvite(id);
         }
         let account = self.account_mut(id)?;
         account.master = master;
@@ -536,7 +546,7 @@ pub fn setup(dir: &Path) -> Result<(), Error> {
 
 pub fn invite(dir: &Path, name: &str, master: bool) -> Result<(), Error> {
     let accounts = Accounts::open(dir)?;
-    let secret = accounts.change(|book| book.invite(name, master))?;
+    let secret = accounts.change(|book| book.invite(name, master, None))?;
     match accounts.book().mode {
         Mode::Accounts => println!("An activation key, good for signing up once. It's only shown now:\n\n  {secret}\n"),
         Mode::Keys => println!("A key for {}, to sign in and decompile with. It's only shown now:\n\n  {secret}\n", label(name)),
@@ -626,7 +636,7 @@ mod tests {
     fn activation_keys_work_once() {
         let mut b = book(Mode::Accounts);
         b.add_account("luna", true, None).unwrap();
-        let key = b.invite("a friend", false).unwrap();
+        let key = b.invite("a friend", false, None).unwrap();
         assert!(b.join("sba_nope", "friend", String::new()).is_err());
         // (a taken name doesn't use it up)
         assert!(b.join(&key, "LUNA", String::new()).is_err());
@@ -639,9 +649,9 @@ mod tests {
     fn removing_someone_ends_their_keys() {
         let mut b = book(Mode::Keys);
         let master = b.add_account("master", true, None).unwrap();
-        let key = Key::parse(&b.invite("friend", false).unwrap()).unwrap();
+        let key = Key::parse(&b.invite("friend", false, None).unwrap()).unwrap();
         let id = b.key(&key.id()).unwrap().1.id.clone();
-        assert!(b.invite("Friend", false).is_err() && b.invite(" ", false).is_err());
+        assert!(b.invite("Friend", false, None).is_err() && b.invite(" ", false, None).is_err());
         assert!(b.remove(&master).is_err());
         b.remove(&id).unwrap();
         assert!(b.key(&key.id()).is_none());
@@ -652,7 +662,7 @@ mod tests {
         let mut b = book(Mode::Accounts);
         let one = b.add_account("one", true, None).unwrap();
         assert!(b.set_master(&one, false).is_err() && b.remove(&one).is_err());
-        let key = b.invite("", true).unwrap();
+        let key = b.invite("", true, None).unwrap();
         let two = b.join(&key, "two", String::new()).unwrap();
         assert!(b.account(&two).unwrap().master);
         b.account_mut(&one).unwrap().ai = serde_json::from_value(serde_json::json!({ "provider": "openai", "model": "m", "key": "k", "url": "http://localhost:1" })).unwrap();
@@ -661,6 +671,13 @@ mod tests {
         assert!(b.remove(&two).is_err() && b.set_master("nobody", true).is_err());
         b.set_master(&one, true).unwrap();
         b.remove(&two).unwrap();
+        // (their invites go with them, and nobody else's)
+        for by in [Some(one.as_str()), Some("other"), None] {
+            b.invite("", true, by).unwrap();
+        }
+        b.add_account("three", true, None).unwrap();
+        b.set_master(&one, false).unwrap();
+        assert_eq!(b.invites.iter().map(|i| i.by.as_deref()).collect::<Vec<_>>(), [Some("other"), None]);
     }
 
     #[test]
@@ -701,8 +718,8 @@ mod tests {
         assert!(server.sign_in("Luna", "correct horse").is_some_and(|a| a.0.master));
         assert!(server.sign_in("luna", "wrong horse").is_none() && server.sign_in("nobody", "correct horse").is_none());
         // what one does, the other sees, and neither undoes
-        terminal.change(|b| b.invite("one", false)).unwrap();
-        server.change(|b| b.invite("two", false)).unwrap();
+        terminal.change(|b| b.invite("one", false, None)).unwrap();
+        server.change(|b| b.invite("two", false, None)).unwrap();
         assert_eq!((server.book().invites.len(), terminal.book().invites.len()), (2, 2));
         assert!(server.change(|b| { b.invites.clear(); Err::<(), _>(wrong("no")) }).is_err());
         assert_eq!(server.book().invites.len(), 2);

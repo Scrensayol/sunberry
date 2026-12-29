@@ -474,7 +474,10 @@ impl Server {
     fn open(&self, body: &[u8]) -> Result<Opened<Caller>, Answer> {
         let opened = BASE64_STANDARD.decode(body.trim_ascii()).map_err(|_| Refused::Forged).and_then(|b| self.lock.open(&b, |id| self.caller(id)));
         match opened {
-            Ok(opened) => {
+            Ok(mut opened) => {
+                // (once more: opening a big one takes a moment, and they may have been removed since)
+                let Some((_, who)) = self.caller(&opened.key.id()) else { return Err(no(StatusCode::UNAUTHORIZED, "wrong key")) };
+                opened.who = who;
                 if let Some(session) = &opened.who.session {
                     self.sessions.used(session);
                 }
@@ -768,7 +771,7 @@ impl Server {
                 let invites = book.invites.iter().map(|i| json!({ "id": i.id, "label": i.label, "created": i.created, "master": i.master }));
                 Ok(json!({ "people": people.collect::<Vec<_>>(), "invites": invites.collect::<Vec<_>>(), "settings": book.settings }))
             }
-            Ask::Invite { label, master } => self.change(accounts, &session, master_only, |b| b.invite(&label, master)).map(Value::from).map_err(failed),
+            Ask::Invite { label, master } => self.change(accounts, &session, master_only, |b| b.invite(&label, master, Some(&me.id))).map(Value::from).map_err(failed),
             Ask::SetMaster { id, master } => {
                 self.change(accounts, &session, master_only, |b| b.set_master(&id, master)).map_err(failed)?;
                 Ok(json!({}))
