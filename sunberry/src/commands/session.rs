@@ -30,6 +30,8 @@ const CIPHERTEXT: usize = 1088;
 // how long a session lasts without being used, and with "stay signed in"
 const IDLE: Duration = Duration::from_secs(12 * 3600);
 const STAY: Duration = Duration::from_secs(30 * 86400);
+// how many one account can have
+const EACH: usize = 100;
 // wrong tries from one address before it has to wait
 const TRIES: u32 = 10;
 const WAIT: Duration = Duration::from_secs(300);
@@ -97,6 +99,11 @@ impl Sessions {
     pub fn start(&self, key: Key, account: &str, proof: String, stay: bool) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|_, s| !s.over());
+        // (someone signing in all the time ends their own oldest)
+        while open.values().filter(|s| s.account == account).count() >= EACH {
+            let Some(oldest) = open.iter().filter(|(_, s)| s.account == account).min_by_key(|(_, s)| s.used).map(|(id, _)| *id) else { break };
+            open.remove(&oldest);
+        }
         open.insert(key.id(), Session { key, account: account.into(), proof, stay, used: Instant::now() });
     }
 

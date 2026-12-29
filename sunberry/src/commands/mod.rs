@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 pub enum Core {
     /// the original decompiler, from shiny and medal
     Old,
@@ -28,6 +29,8 @@ pub use sealed::new_key;
 mod serve;
 mod session;
 pub use serve::*;
+mod worker;
+pub use worker::{STACK, work};
 
 /// Text without line breaks, control characters, and the invisible ones that make a name look like
 /// another (Unicode's Cc and Cf)
@@ -151,6 +154,15 @@ pub enum Commands {
         #[arg(long, value_name = "LINES", requires = "rename", num_args = 0..=1, default_missing_value = "1000")]
         rename_when_asked: Option<usize>,
 
+        /// Give up on a script that takes longer than this
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        longest: u64,
+
+        /// Give up on a script that needs more memory than this, in MB (only on Linux) [default: a
+        /// quarter of what the computer has, at least 512 and at most 4096]
+        #[arg(long, value_name = "MB", value_parser = clap::value_parser!(u64).range(64..=1048576))]
+        most_memory: Option<u64>,
+
         #[command(flatten)]
         renamer: Renamer,
     },
@@ -171,6 +183,10 @@ pub enum Commands {
         #[command(subcommand)]
         what: Users,
     },
+
+    /// What the server decompiles with
+    #[command(hide = true)]
+    Worker,
 
     /// Make a key for `serve --key-file`
     Key {

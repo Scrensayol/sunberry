@@ -419,13 +419,14 @@ impl Accounts {
         Ok(out)
     }
 
-    /// The account this name and password are for. Slow on purpose
-    pub fn sign_in(&self, name: &str, password: &str) -> Option<Account> {
+    /// The account this name and password are for, and what a session rests on that starts with
+    /// them: the password may be another one by the time this is done. Slow on purpose
+    pub fn sign_in(&self, name: &str, password: &str) -> Option<(Account, String)> {
         let book = self.book();
         let account = book.named(name.trim());
         let kept = account.and_then(|a| a.password.as_deref());
         let right = check_password(password, kept.unwrap_or(&self.nobody));
-        account.filter(|_| right && kept.is_some()).cloned()
+        Some((account.filter(|_| right)?.clone(), kept?.to_string()))
     }
 
     pub fn right_password(&self, id: &str, password: &str) -> bool {
@@ -697,7 +698,7 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(Accounts::file(&dir)).unwrap().permissions()) & 0o777, 0o600);
         let (server, terminal) = (Accounts::open(&dir).unwrap(), Accounts::open(&dir).unwrap());
-        assert!(server.sign_in("Luna", "correct horse").is_some_and(|a| a.master));
+        assert!(server.sign_in("Luna", "correct horse").is_some_and(|a| a.0.master));
         assert!(server.sign_in("luna", "wrong horse").is_none() && server.sign_in("nobody", "correct horse").is_none());
         // what one does, the other sees, and neither undoes
         terminal.change(|b| b.invite("one", false)).unwrap();

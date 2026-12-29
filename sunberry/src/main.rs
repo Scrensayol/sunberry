@@ -20,6 +20,11 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<(), std::io::Error> {
     // Run the requested command
     let cli = Cli::parse();
+    // deeply nested code takes a deep stack, also on the threads that share the work
+    if matches!(cli.command, commands::Commands::Decompile { .. } | commands::Commands::Worker) && std::env::var_os("RUST_MIN_STACK").is_none() {
+        // SAFETY: there are no other threads yet
+        unsafe { std::env::set_var("RUST_MIN_STACK", commands::STACK.to_string()) };
+    }
     match cli.command {
         commands::Commands::Decompile {
             input,
@@ -31,7 +36,15 @@ fn run() -> Result<(), std::io::Error> {
             strict,
             options,
             renamer,
-        } => decompile(&input, &output, encode_key, lua51, name, core, strict, options.as_deref(), &renamer)?,
+        } => {
+            let work = move || decompile(&input, &output, encode_key, lua51, name, core, strict, options.as_deref(), &renamer);
+            match std::thread::spawn(work).join() {
+                Ok(done) => done?,
+                // (it said why already)
+                Err(_) => std::process::exit(101),
+            }
+        }
+        commands::Commands::Worker => commands::work()?,
         commands::Commands::Setup { data } => commands::setup(&data.unwrap_or_else(commands::default_dir))?,
         commands::Commands::Users { data, what } => {
             let dir = data.unwrap_or_else(commands::default_dir);
@@ -48,7 +61,7 @@ fn run() -> Result<(), std::io::Error> {
         commands::Commands::Disasm { input, encode_key } => commands::disasm(&input, encode_key)?,
         // only the server needs the async runtime and the logger: starting them for a
         // one-shot decompile costs more CPU than the decompile itself on a small script
-        commands::Commands::Serve { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, renamer } => {
+        commands::Commands::Serve { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, renamer } => {
             let subscriber = tracing_subscriber::fmt()
                 .compact()
                 .with_file(true)
@@ -58,7 +71,7 @@ fn run() -> Result<(), std::io::Error> {
                 .finish();
             tracing::subscriber::set_global_default(subscriber)
                 .expect("failed to set global tracing subscriber");
-            tokio::runtime::Runtime::new()?.block_on(serve(Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, renamer }))?
+            tokio::runtime::Runtime::new()?.block_on(serve(Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, renamer }))?
         }
     }
 

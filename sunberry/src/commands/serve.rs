@@ -1,9 +1,9 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -27,13 +27,14 @@ use crate::commands::{
     accounts::{self, Account, Accounts, Limits, Mode, NamesFrom, Settings, hex},
     ai::{Own, Provider},
     dashboard::{self, History, Sent},
-    decompile_no_io,
-    front::{self, Busy, Front, Visitor},
+    decompile::{self, Job, decompile_no_io},
+    front::{self, Front, Most, Visitor},
     machine::Machine,
     options::Options as Wanted,
     picture::{self, Picture},
     sealed::{Id, Key, Lock, Opened, Refused},
     session::Sessions,
+    worker::Workers,
 };
 
 // the biggest scripts are a few MB, and base64 adds a third
@@ -50,6 +51,8 @@ pub struct Options {
     pub cloudflare: bool,
     pub captcha: Option<PathBuf>,
     pub rename_when_asked: Option<usize>,
+    pub longest: u64,
+    pub most_memory: Option<u64>,
     pub renamer: Renamer,
 }
 
@@ -83,6 +86,7 @@ struct Server {
     when_asked: Option<usize>,
     // what's being named because of that, by the script's number on the dashboard
     naming: Mutex<HashMap<u64, Naming>>,
+    workers: Arc<Workers>,
     // how many scripts can be named at a time
     renaming: Semaphore,
     // the same for people's own providers
@@ -111,7 +115,7 @@ enum At {
 type Answer = (StatusCode, String);
 
 pub async fn serve(options: Options) -> Result<(), std::io::Error> {
-    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, mut renamer } = options;
+    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, mut renamer } = options;
     renamer.most_lines = rename_when_asked;
     let front = Arc::new(Front::new(cloudflare, captcha.as_deref())?);
     renamer.ai.check()?;
@@ -155,12 +159,15 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         renamer,
         when_asked: rename_when_asked,
         naming: Mutex::default(),
+        workers: Arc::new(Workers::new(Duration::from_secs(longest), most_memory)),
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         machine: history.is_some().then(Machine::watch),
         history,
         front: front.clone(),
     });
+    let knows = Arc::downgrade(&server);
+    front.knows(move |id| knows.upgrade().is_some_and(|s| matches!(s.access, Access::Anyone) || s.caller(id).is_some()));
 
     // Build our application with a route
     let mut app = Router::new().route("/", get(ok)).route("/api/decompile", post(decompile_api));
@@ -184,7 +191,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
             .route("/api/stats", get(stats))
             .route("/api/hello", get(hello))
             .route("/api/sign-in", post(sign_in).layer(DefaultBodyLimit::max(16 << 10)))
-            .route("/api/dashboard", post(ask));
+            .route("/api/dashboard", post(ask).layer(DefaultBodyLimit::max(front::MAX_ASK)));
     }
     let app = app.with_state(server);
 
@@ -271,6 +278,8 @@ async fn decompile_api(State(server): State<Arc<Server>>, Query(query): Query<Lu
         Ok(opened) => opened,
         Err(answer) => return answer,
     };
+    // (it's in there twice now, and may have to wait)
+    drop(body);
     let text = server.request(&opened.text, &opened.who).await;
     seal(&opened.key, &opened.salt, &text)
 }
@@ -422,11 +431,20 @@ async fn ask(State(server): State<Arc<Server>>, Extension(from): Extension<Visit
         Err(answer) => return answer,
     };
     let answer = match (opened.who.session, &opened.who.account, serde_json::from_slice(&opened.text)) {
-        (Some(session), Some(account), Ok(ask)) => server.clone().asked(ask, session, account, from).await,
+        (Some(session), Some(_), Ok(ask)) => server.clone().asked(ask, session, from).await,
         (_, _, Err(_)) => Err("That request doesn't read.".into()),
         _ => Err("Sign in first.".into()),
     };
     seal(&opened.key, &opened.salt, &reply(answer))
+}
+
+fn most(account: &Account, settings: &Settings) -> Most {
+    let own = account.limits;
+    Most { at_once: own.at_once.unwrap_or(settings.at_once), per_minute: own.per_minute.unwrap_or(settings.per_minute), daily: own.daily.unwrap_or(settings.daily) }
+}
+
+fn too_big(script: &[u8], settings: &Settings) -> Option<String> {
+    (script.len() > (settings.max_mb as usize) << 20).then(|| format!("-- sunberry: that script is over {} MB\n", settings.max_mb))
 }
 
 impl Caller {
@@ -472,27 +490,34 @@ impl Server {
         let uri = std::str::from_utf8(&request[..at]).ok().and_then(|q| format!("/?{q}").parse().ok());
         let query = uri.and_then(|uri| Query::<LuauQuery>::try_from_uri(&uri).ok());
         let Some(Query(query)) = query else { return "-- sunberry: options that don't read\n".into() };
+        let bytecode = Bytes::copy_from_slice(&request[at + 1..]);
         // (whoever runs the server doesn't wait behind themselves)
-        let _turn = match who.account.as_ref().filter(|a| !a.master) {
-            Some(account) => match self.turn(account).await {
-                Ok(turn) => Some(turn),
-                Err(Busy::Full) => return "-- sunberry: you're sending too many scripts at once. Try this one again in a moment\n".into(),
-                Err(Busy::Wait(seconds)) => return format!("-- sunberry: that's enough scripts for this minute. Try this one again in {seconds} s\n"),
-            },
-            None => None,
+        let _turn = match (who.account.as_ref().filter(|a| !a.master), &self.access) {
+            (Some(account), Access::Accounts(accounts)) => {
+                let settings = &accounts.book().settings;
+                if settings.paused {
+                    return "-- sunberry: this server is paused\n".into();
+                }
+                if let Some(why) = too_big(&bytecode, settings) {
+                    return why;
+                }
+                match self.front.turn(&account.id, most(account, settings), bytecode.len(), || self.today(account)).await {
+                    Ok(turn) => Some(turn),
+                    Err(busy) => return format!("-- sunberry: {busy}\n"),
+                }
+            }
+            _ => None,
         };
-        self.either(query, Bytes::copy_from_slice(&request[at + 1..]), who).await
+        self.either(query, bytecode, who).await
     }
 
-    async fn turn(&self, account: &Account) -> Result<tokio::sync::OwnedSemaphorePermit, Busy> {
-        let Access::Accounts(accounts) = &self.access else { return Err(Busy::Full) };
-        let (all, own) = (accounts.book().settings.clone(), account.limits);
-        self.front.turn(&account.id, own.at_once.unwrap_or(all.at_once), own.per_minute.unwrap_or(all.per_minute)).await
+    fn today(&self, account: &Account) -> VecDeque<u64> {
+        self.history.as_ref().map(|h| h.today(&account.id)).unwrap_or_default()
     }
 
     fn screen(&self) -> Result<Value, String> {
         let (Some(history), Some(machine)) = (&self.history, &self.machine) else { return Err("There's no dashboard here.".into()) };
-        Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "now": super::sealed::now(), "totals": history.totals(), "machine": machine.now(), "waiting": self.waiting() }))
+        Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "now": super::sealed::now(), "totals": history.totals(), "machine": machine.now(self.workers.memory()), "waiting": self.waiting() }))
     }
 
     fn waiting(&self) -> usize {
@@ -528,19 +553,19 @@ impl Server {
         const WAIT: &str = "Too many tries. Wait five minutes.";
         let Access::Accounts(accounts) = &self.access else { return Err("There are no accounts here.".into()) };
         let mode = accounts.book().mode;
-        let (id, stay) = match enter {
+        let (id, stay, rests_on) = match enter {
             Enter::Key { stay } => {
                 let id = api_key.ok_or("That needs a key.")?;
-                (accounts.book().key(&id).ok_or("That key doesn't work here.")?.1.id.clone(), stay)
+                (accounts.book().key(&id).ok_or("That key doesn't work here.")?.1.id.clone(), stay, None)
             }
             _ if mode != Mode::Accounts => return Err("This server only takes keys.".into()),
             Enter::Password { name, password, stay } => {
                 if !self.sessions.may_try(from) {
                     return Err(WAIT.into());
                 }
-                let account = self.hashing(move |a| a.sign_in(&name, &password)).await?.ok_or("Wrong username or password.")?;
+                let (account, password) = self.hashing(move |a| a.sign_in(&name, &password)).await?.ok_or("Wrong username or password.")?;
                 self.sessions.was_right(from);
-                (account.id, stay)
+                (account.id, stay, Some(password))
             }
             Enter::Invite { invite, name, password, stay } => {
                 if !self.sessions.may_try(from) {
@@ -555,19 +580,32 @@ impl Server {
                     let hashed = accounts::new_login(&name, &password)?;
                     a.change(|book| book.join(&invite, &name, hashed))
                 };
-                (self.hashing(joined).await?.map_err(|e| e.to_string())?, stay)
+                (self.hashing(joined).await?.map_err(|e| e.to_string())?, stay, None)
             }
         };
         let book = accounts.book();
         let used = api_key.map(|k| hex(&k));
-        let proof = book.proof(&id, used.as_deref()).ok_or("That account is gone.")?;
+        let proof = rests_on.or_else(|| book.proof(&id, used.as_deref())).ok_or("That account is gone.")?;
         self.sessions.start(key, &id, proof, stay);
         Ok(json!({}))
     }
 
-    async fn asked(self: Arc<Self>, ask: Ask, session: Id, me: &Account, Visitor { ip: from, .. }: Visitor) -> Result<Value, String> {
+    // Changes the accounts for someone, if they still may: they could have been removed, signed out or
+    // demoted since they asked
+    fn change<T>(&self, accounts: &Accounts, session: &Id, master: bool, change: impl FnOnce(&mut accounts::Book) -> Result<T, std::io::Error>) -> Result<T, std::io::Error> {
+        accounts.change(|book| {
+            let still = self.sessions.find(session).is_some_and(|(_, account, proof)| {
+                book.proof(&account, Some(&proof)).as_ref() == Some(&proof) && book.account(&account).is_some_and(|a| a.master || !master)
+            });
+            if still { change(book) } else { Err(std::io::Error::other("You can't do that anymore.")) }
+        })
+    }
+
+    async fn asked(self: Arc<Self>, ask: Ask, session: Id, Visitor { ip: from, .. }: Visitor) -> Result<Value, String> {
         let (Access::Accounts(accounts), Some(history)) = (&self.access, &self.history) else { return Err("There's no dashboard here.".into()) };
-        let book = accounts.book();
+        // (who they are by now: opening a big request takes a moment)
+        let Some((_, Caller { account: Some(me), .. })) = self.caller(&session) else { return Err("Sign in first.".into()) };
+        let (me, book) = (&me, accounts.book());
         let only = (!me.master).then_some(me.id.as_str());
         let failed = |e: std::io::Error| e.to_string();
         let master_only = matches!(
@@ -604,8 +642,8 @@ impl Server {
                 }
                 let renamer = self.asked_model(&book.settings, me).ok_or("There's no model for that here.")?;
                 let (sent, lines) = history.sent(id, only).ok_or("There's nothing left to name in it, or it isn't kept anymore.")?;
-                if let Some(most) = self.when_asked.filter(|&most| lines > most) {
-                    return Err(format!("Only scripts up to {most} lines get names here."));
+                if let Some(limit) = self.when_asked.filter(|&limit| lines > limit) {
+                    return Err(format!("Only scripts up to {limit} lines get names here."));
                 }
                 {
                     let mut naming = self.naming.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,6 +654,9 @@ impl Server {
                     if !me.master && naming.values().any(|n| n.account == me.id && going(n)) {
                         return Err("Another script of yours is still getting names.".into());
                     }
+                    if !me.master {
+                        self.front.count(&me.id, most(me, &book.settings), || self.today(me)).map_err(|busy| format!("Not now: {busy}."))?;
+                    }
                     naming.retain(|_, n| n.account != me.id || going(n));
                     naming.insert(id, Naming { account: me.id.clone(), at: At::Waiting });
                 }
@@ -623,13 +664,15 @@ impl Server {
                 Ok(json!({}))
             }
             Ask::Naming { id } => {
-                history.source(id, only).ok_or("Its source isn't kept anymore.")?;
+                if !history.has_source(id, only) {
+                    return Err("Its source isn't kept anymore.".into());
+                }
                 Ok(json!(self.naming_of(id)))
             }
             Ask::Keys => Ok(book.keys.iter().filter(|k| k.account == me.id).map(|k| json!({ "id": k.id, "label": k.label, "created": k.created })).collect()),
-            Ask::NewKey { label } => accounts.change(|b| b.add_key(&me.id, &label)).map(Value::from).map_err(failed),
+            Ask::NewKey { label } => self.change(accounts, &session, master_only, |b| b.add_key(&me.id, &label)).map(Value::from).map_err(failed),
             Ask::DropKey { id } => {
-                accounts.change(|b| { b.keys.retain(|k| k.id != id || k.account != me.id); Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.keys.retain(|k| k.id != id || k.account != me.id); Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Password { old, new } => {
@@ -643,7 +686,7 @@ impl Server {
                 }
                 self.sessions.was_right(from);
                 let hashed = self.hashing(move |_| accounts::new_password(&new)).await?.map_err(failed)?;
-                accounts.change(|b| b.set_password(&me.id, hashed.clone())).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| b.set_password(&me.id, hashed.clone())).map_err(failed)?;
                 self.sessions.renew(&session, hashed);
                 Ok(json!({}))
             }
@@ -653,16 +696,16 @@ impl Server {
             }
             Ask::SetPicture { png } => {
                 let picture = png.map(|p| Picture::read(&p).ok_or(format!("A picture has to be a PNG, {0} by {0}.", picture::SIDE))).transpose()?;
-                accounts.change(|b| { b.account_mut(&me.id)?.picture = picture; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.account_mut(&me.id)?.picture = picture; Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Options => Ok(self.options_of(&book.settings, me)),
             Ask::SetOptions { options } => {
-                accounts.change(|b| { b.account_mut(&me.id)?.options = options; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.account_mut(&me.id)?.options = options; Ok(()) }).map_err(failed)?;
                 self.options_now(accounts, me)
             }
             Ask::SetNames { from } => {
-                accounts.change(|b| { b.account_mut(&me.id)?.names = from; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.account_mut(&me.id)?.names = from; Ok(()) }).map_err(failed)?;
                 self.options_now(accounts, me)
             }
             Ask::SetAi { provider, model, key, url } => {
@@ -676,13 +719,17 @@ impl Server {
                 // (a key that's there already is only kept for where it was meant for)
                 let kept = me.ai.as_ref().filter(|a| a.provider == provider && a.url == url).map(|a| a.key.clone());
                 let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).or(kept).unwrap_or_default();
+                if key.len() > 1000 || url.as_ref().is_some_and(|u| u.len() > 1000) {
+                    return Err("That's too long for a key or an address.".into());
+                }
+                let master_only = url.is_some();
                 let own = Own { provider, model: model.trim().chars().take(200).collect(), key, url };
                 own.ai().check().map_err(|e| if own.key.is_empty() { "It needs an API key.".into() } else { e.to_string() })?;
-                accounts.change(|b| { let a = b.account_mut(&me.id)?; a.ai = Some(own); a.names = NamesFrom::Own; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { let a = b.account_mut(&me.id)?; a.ai = Some(own); a.names = NamesFrom::Own; Ok(()) }).map_err(failed)?;
                 self.options_now(accounts, me)
             }
             Ask::DropAi => {
-                accounts.change(|b| { let a = b.account_mut(&me.id)?; a.ai = None; a.names = NamesFrom::default(); Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { let a = b.account_mut(&me.id)?; a.ai = None; a.names = NamesFrom::default(); Ok(()) }).map_err(failed)?;
                 self.options_now(accounts, me)
             }
             Ask::TryAi => {
@@ -700,11 +747,12 @@ impl Server {
                 settings.max_mb = settings.max_mb.clamp(1, 64);
                 settings.keep_days = settings.keep_days.min(3650);
                 let kept = settings.clone();
-                accounts.change(|b| { b.settings = settings; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.settings = settings; Ok(()) }).map_err(failed)?;
                 history.apply(&kept, &accounts.dir.join("history.jsonl")).map_err(failed)?;
                 Ok(json!({ "settings": kept, "model": self.renamer.active().then(|| self.renamer.model()) }))
             }
             Ask::Clear => {
+                self.change(accounts, &session, master_only, |_| Ok(())).map_err(failed)?;
                 history.clear().map_err(failed)?;
                 Ok(json!({}))
             }
@@ -720,32 +768,32 @@ impl Server {
                 let invites = book.invites.iter().map(|i| json!({ "id": i.id, "label": i.label, "created": i.created, "master": i.master }));
                 Ok(json!({ "people": people.collect::<Vec<_>>(), "invites": invites.collect::<Vec<_>>(), "settings": book.settings }))
             }
-            Ask::Invite { label, master } => accounts.change(|b| b.invite(&label, master)).map(Value::from).map_err(failed),
+            Ask::Invite { label, master } => self.change(accounts, &session, master_only, |b| b.invite(&label, master)).map(Value::from).map_err(failed),
             Ask::SetMaster { id, master } => {
-                accounts.change(|b| b.set_master(&id, master)).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| b.set_master(&id, master)).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::SetLimits { id, limits } => {
-                accounts.change(|b| { b.account_mut(&id)?.limits = limits; Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.account_mut(&id)?.limits = limits; Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Machine => {
                 let machine = self.machine.as_ref().ok_or("There's no dashboard here.")?;
-                Ok(json!({ "machine": machine.now(), "readings": machine.readings(), "totals": history.totals(), "waiting": self.waiting(), "turned_away": self.front.refused.load(Ordering::Relaxed) }))
+                Ok(json!({ "machine": machine.now(self.workers.memory()), "readings": machine.readings(), "totals": history.totals(), "waiting": self.waiting(), "turned_away": self.front.refused.load(Ordering::Relaxed) }))
             }
             Ask::Standby => self.screen(),
             Ask::Screens => Ok(book.screens.iter().map(|s| json!({ "id": s.id, "label": s.label, "created": s.created })).collect()),
-            Ask::NewScreen { label } => accounts.change(|b| b.add_screen(&label)).map(Value::from).map_err(failed),
+            Ask::NewScreen { label } => self.change(accounts, &session, master_only, |b| b.add_screen(&label)).map(Value::from).map_err(failed),
             Ask::DropScreen { id } => {
-                accounts.change(|b| { b.screens.retain(|s| s.id != id); Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.screens.retain(|s| s.id != id); Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Uninvite { id } => {
-                accounts.change(|b| { b.invites.retain(|i| i.id != id); Ok(()) }).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| { b.invites.retain(|i| i.id != id); Ok(()) }).map_err(failed)?;
                 Ok(json!({}))
             }
             Ask::Remove { id } => {
-                accounts.change(|b| b.remove(&id)).map_err(failed)?;
+                self.change(accounts, &session, master_only, |b| b.remove(&id)).map_err(failed)?;
                 Ok(json!({}))
             }
         }
@@ -777,7 +825,7 @@ impl Server {
     // who names what's left for someone, and whether they pay for it themselves
     fn names(&self, settings: &Settings, who: &Account) -> Option<(Renamer, bool)> {
         match (who.names, &who.ai) {
-            (NamesFrom::Own, Some(own)) if settings.own_ai || who.master => Some((Renamer { rename: None, ai: own.ai(), ..self.renamer.clone() }, true)),
+            (NamesFrom::Own, Some(own)) if settings.own_ai || who.master => Some((Renamer { rename: None, ai: own.ai(), most_lines: None, ..self.renamer.clone() }, true)),
             (NamesFrom::Server, _) if self.renamer.active() && self.when_asked.is_none() && (settings.share_model || who.master) => Some((self.renamer.clone(), false)),
             _ => None,
         }
@@ -805,7 +853,8 @@ impl Server {
         };
         now(Some(At::Running));
         let model = renamer.model().to_string();
-        let done = decompile_blocking(sent.body, sent.encode_key, false, sent.name, Core::Next, sent.options, Some(renamer)).await;
+        let job = Job { encode_key: sent.encode_key, lua51: false, name: sent.name, core: Core::Next, options: sent.options, names: None };
+        let done = self.decompile_blocking(sent.body, job, Some(renamer)).await;
         now(match &done {
             Decompiled { unnamed: Some(why), .. } => {
                 tracing::warn!("a script got no names: {why}");
@@ -830,7 +879,7 @@ impl Server {
             let end = if a.key.len() >= 16 { &a.key[a.key.len() - 4..] } else { "" };
             json!({ "provider": a.provider, "model": a.model, "url": a.url, "end": end })
         });
-        let sample = decompile_no_io(dashboard::SAMPLE, 1, false, Some("Greeter"), Core::Next, &Wanted { core: None, ..me.options.clone() }, None).text;
+        let sample = decompile::run(dashboard::SAMPLE, &Job { options: me.options.clone(), ..Job::sample() }, &mut |_| ()).0;
         json!({
             "options": me.options, "defaults": Wanted::default(), "names": me.names, "ai": ai, "own_ai": settings.own_ai || me.master,
             "model": (self.renamer.active() && self.when_asked.is_none() && (settings.share_model || me.master)).then(|| self.renamer.model()), "sample": sample,
@@ -840,22 +889,14 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     async fn decompile(&self, body: Bytes, encode_key: u8, lua51: bool, name: Option<String>, core: Core, names: Option<(Renamer, bool)>, who: &Caller) -> String {
         let options = who.account.as_ref().map(|a| a.options.clone()).unwrap_or_default();
+        let job = Job { encode_key, lua51, name, core, options, names: None };
         let (Some(history), Access::Accounts(accounts), Some(account)) = (self.history.clone(), &self.access, &who.account) else {
             let _turn = if names.is_some() { self.renaming.acquire().await.ok() } else { None };
-            return decompile_blocking(body, encode_key, lua51, name, core, options, names.map(|n| n.0)).await.text;
+            return self.decompile_blocking(body, job, names.map(|n| n.0)).await.text;
         };
         let settings = accounts.book().settings.clone();
-        if !account.master {
-            if settings.paused {
-                return "-- sunberry: this server is paused\n".into();
-            }
-            let daily = account.limits.daily.unwrap_or(settings.daily);
-            if daily > 0 && history.today(&account.id) >= daily as usize {
-                return format!("-- sunberry: that's your {daily} scripts for today\n");
-            }
-        }
-        if body.len() > (settings.max_mb as usize) << 20 {
-            return format!("-- sunberry: that script is over {} MB\n", settings.max_mb);
+        if let Some(why) = too_big(&body, &settings) {
+            return why;
         }
         let turns = names.as_ref().map(|n| if n.1 { &self.asking } else { &self.renaming });
         let _turn = match turns {
@@ -864,16 +905,18 @@ impl Server {
         };
         let (started, size) = (Instant::now(), body.len());
         let _running = history.running();
-        let sent = (self.when_asked.is_some() && !lua51).then(|| Sent { body: body.clone(), encode_key, name: name.clone(), options: options.clone() });
-        let done = decompile_blocking(body, encode_key, lua51, name.clone(), core, options, names.map(|n| n.0)).await;
+        let sent = (self.when_asked.is_some() && !lua51).then(|| Sent { body: body.clone(), encode_key, name: job.name.clone(), options: job.options.clone() });
+        let name = job.name.clone();
+        let done = self.decompile_blocking(body, job, names.map(|n| n.0)).await;
         history.record(name.as_deref(), size, started.elapsed(), &done, &account.id, who.session.is_some(), &settings, sent);
         done.text
     }
-}
 
-/// Big scripts take seconds, so keep them off the async workers
-async fn decompile_blocking(body: Bytes, encode_key: u8, lua51: bool, name: Option<String>, core: Core, options: Wanted, renamer: Option<Renamer>) -> Decompiled {
-    tokio::task::spawn_blocking(move || decompile_no_io(body, encode_key, lua51, name.as_deref(), core, &options, renamer.as_ref()))
-        .await
-        .unwrap_or_else(|_| Decompiled::new("-- decompiler panicked".to_string(), Outcome::Refused))
+    /// Big scripts take seconds, so keep them off the async workers
+    async fn decompile_blocking(&self, body: Bytes, job: Job, renamer: Option<Renamer>) -> Decompiled {
+        let workers = self.workers.clone();
+        tokio::task::spawn_blocking(move || decompile_no_io(body, job, renamer.as_ref(), |bytecode, job| workers.run(bytecode, job)))
+            .await
+            .unwrap_or_else(|_| Decompiled::new("-- sunberry: this script broke the decompiler\n".to_string(), Outcome::Refused))
+    }
 }

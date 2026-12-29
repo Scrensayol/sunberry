@@ -81,13 +81,14 @@ impl Renamer {
         if names.is_empty() {
             return Ok(HashMap::new());
         }
+        // (a script can have a lot in one line)
+        if let Some(most) = self.most_lines.filter(|&most| source.lines().count() > most || source.len() / 200 > most) {
+            return Err(Error::other(format!("this server only names scripts up to {most} lines")));
+        }
         if self.ai.ai.is_some() {
             return self.ai.suggest(source, &names);
         }
         let Some(model) = &self.rename else { return Ok(HashMap::new()) };
-        if let Some(most) = self.most_lines.filter(|&most| source.lines().count() > most) {
-            return Err(Error::other(format!("this server only names scripts up to {most} lines")));
-        }
         let file = TempFile::new(source)?;
         // (names sunberry worked out itself stay, and Fae reads them as hints)
         let only = ["v", "p"].iter().flat_map(|p| (1..=9).map(move |d| format!("{p}{d}*"))).collect::<Vec<_>>().join(",");

@@ -35,6 +35,8 @@ use super::{
 const MAX_ENTRIES: usize = 20_000;
 const MAX_SOURCE: usize = 32 << 20;
 const MAX_NAME: usize = 200;
+// what remembering a script takes besides its text, more or less
+const EXTRA: usize = 256;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -76,7 +78,7 @@ struct Source {
 
 impl Source {
     fn size(&self) -> usize {
-        self.text.len() + self.sent.as_ref().map_or(0, |s| s.body.len())
+        EXTRA + self.text.len() + self.sent.as_ref().map_or(0, |s| s.body.len())
     }
 }
 
@@ -88,6 +90,8 @@ struct State {
     sources: VecDeque<Source>,
     kept: usize,
     file: Option<(PathBuf, File)>,
+    // lines that were added to it since it was last written as a whole
+    added: usize,
     // tells a page that has some of it already that it has to start over
     boot: u64,
     pruned: u64,
@@ -180,10 +184,10 @@ impl History {
         state.rewrite()
     }
 
-    /// How many scripts someone sent in the last day
-    pub fn today(&self, account: &str) -> usize {
+    /// When someone sent their scripts of the last day
+    pub fn today(&self, account: &str) -> VecDeque<u64> {
         let since = now().saturating_sub(86400);
-        self.lock().entries.iter().rev().take_while(|e| e.time >= since).filter(|e| e.account == account).count()
+        self.lock().entries.iter().skip_while(|e| e.time < since).filter(|e| e.account == account).map(|e| e.time).collect()
     }
 
     pub fn running(&self) -> Running<'_> {
@@ -219,8 +223,15 @@ impl History {
                 warn!("the history file can't be written, not keeping it from here on: {e}");
                 state.file = None;
             }
+            state.added += 1;
         }
         let id = state.add(entry);
+        // (what isn't remembered anymore doesn't stay in the file either)
+        if state.added > MAX_ENTRIES
+            && let Err(e) = state.rewrite()
+        {
+            warn!("the history file can't be written again: {e}");
+        }
         if !settings.keep_source {
             return;
         }
@@ -278,6 +289,11 @@ impl History {
         state.sources.iter().find(|s| s.id == id).map(|s| (s.text.clone(), entry.named))
     }
 
+    pub fn has_source(&self, id: u64, only: Option<&str>) -> bool {
+        let state = self.lock();
+        state.entries.iter().any(|e| e.id == id && only.is_none_or(|o| o == e.account)) && state.sources.iter().any(|s| s.id == id)
+    }
+
     /// Everyone's together, without a name in it: for the standby screen and /api/stats
     pub fn totals(&self) -> Totals {
         let (state, now) = (self.lock(), now());
@@ -326,6 +342,11 @@ impl State {
             let Some(old) = self.sources.pop_front() else { break };
             self.kept -= old.size();
         }
+        // (nor what isn't in the list anymore)
+        let first = self.entries.front().map_or(u64::MAX, |e| e.id);
+        while let Some(old) = self.sources.pop_front_if(|s| s.id < first) {
+            self.kept -= old.size();
+        }
     }
 
     fn start_over(&mut self) -> Result<(), Error> {
@@ -342,6 +363,7 @@ impl State {
             return Ok(());
         }
         self.entries.drain(..old);
+        self.drop_oldest();
         self.pruned = now();
         self.start_over()?;
         self.rewrite()
@@ -367,6 +389,7 @@ impl State {
         drop(out);
         std::fs::rename(new, path)?;
         self.file = Some((path.into(), open_private(path)?));
+        self.added = 0;
         Ok(())
     }
 
@@ -456,7 +479,25 @@ mod tests {
         history.record(None, 1, Duration::ZERO, &done("small"), "", false, &Settings::default(), None);
         assert!(history.source(4, None).is_none());
         assert_eq!(history.source(5, None).unwrap().0, "small");
-        assert_eq!(history.lock().kept, 5);
+        assert_eq!(history.lock().kept, EXTRA + 5);
+    }
+
+    #[test]
+    fn it_doesnt_grow_forever() {
+        let mut id = [0; 8];
+        getrandom::fill(&mut id).unwrap();
+        let path = std::env::temp_dir().join(format!("sunberry-long-{:016x}", u64::from_le_bytes(id)));
+        let history = History::new(Some(&path)).unwrap();
+        for _ in 0..MAX_ENTRIES + 10 {
+            history.record(None, 1, Duration::ZERO, &done(""), "", false, &Settings::default(), None);
+        }
+        {
+            let state = history.lock();
+            assert_eq!((state.entries.len(), state.sources.len(), state.kept), (MAX_ENTRIES, MAX_ENTRIES, MAX_ENTRIES * EXTRA));
+        }
+        assert!(!history.has_source(10, None) && history.has_source(11, None));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), MAX_ENTRIES + 9);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -485,7 +526,7 @@ mod tests {
         let mut settings = Settings { log_names: false, history: false, ..Settings::default() };
         history.record(Some("secret"), 1, Duration::ZERO, &done("x"), "a", false, &settings, None);
         assert_eq!(history.lock().entries[0].name, "");
-        assert_eq!((history.today("a"), history.today("b"), path.exists()), (1, 0, false));
+        assert_eq!((history.today("a").len(), history.today("b").len(), path.exists()), (1, 0, false));
         // on: what's there is written too, and what comes after
         settings.history = true;
         history.apply(&settings, &path).unwrap();
@@ -519,13 +560,13 @@ mod tests {
         // (only while there's something left to name, and only for whoever sent it)
         assert!(history.sent(1, Some("b")).is_none() && history.sent(2, None).is_none());
         assert_eq!(history.sent(1, Some("a")).unwrap().1, 2);
-        assert_eq!(history.lock().kept, 22 + 5 + 16);
+        assert_eq!(history.lock().kept, 22 + 5 + 16 + 2 * EXTRA);
         history.renamed(1, Decompiled { named: 1, ..done("-- named\nlocal n = 1\nprint(n)") });
         history.renamed(9, done("gone"));
         assert!(history.sent(1, None).is_none());
         assert_eq!(history.source(1, Some("a")).unwrap(), ("-- named\nlocal n = 1\nprint(n)".into(), 1));
         let state = history.lock();
-        assert_eq!((state.entries[0].lines, state.kept), (3, 29 + 16));
+        assert_eq!((state.entries[0].lines, state.kept), (3, 29 + 16 + 2 * EXTRA));
     }
 
     #[test]

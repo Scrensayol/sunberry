@@ -65,12 +65,12 @@ impl Machine {
         }
     }
 
-    /// The newest reading, and what doesn't change
-    pub fn now(&self) -> Value {
+    /// The newest reading, and what doesn't change. `workers`: what those have in memory
+    pub fn now(&self, workers: u64) -> Value {
         let last = self.readings.lock().unwrap_or_else(|e| e.into_inner()).back().copied().unwrap_or_default();
         json!({
             "cpu": last.cpu, "memory": last.memory, "heat": last.heat,
-            "memory_total": memory().map(|m| m.1), "own_memory": own_memory(),
+            "memory_total": memory().map(|m| m.1), "own_memory": memory_of(std::process::id()).map(|m| m + workers),
             "cores": std::thread::available_parallelism().map_or(1, |n| n.get()),
         })
     }
@@ -99,7 +99,7 @@ fn busy(before: (u64, u64), after: (u64, u64)) -> Option<f32> {
 }
 
 // in use, and all there is
-fn memory() -> Option<(u64, u64)> {
+pub fn memory() -> Option<(u64, u64)> {
     parse_memory(&read_to_string("/proc/meminfo").ok()?)
 }
 
@@ -109,8 +109,8 @@ fn parse_memory(info: &str) -> Option<(u64, u64)> {
     Some((all.saturating_sub(of("MemAvailable:")?) * 1024, all * 1024))
 }
 
-fn own_memory() -> Option<u64> {
-    let status = read_to_string("/proc/self/status").ok()?;
+pub fn memory_of(process: u32) -> Option<u64> {
+    let status = read_to_string(format!("/proc/{process}/status")).ok()?;
     Some(status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()? * 1024)
 }
 
@@ -145,6 +145,6 @@ mod tests {
             machine.add(Some(1.0));
         }
         assert_eq!(machine.readings().as_array().unwrap().len(), KEPT);
-        assert_eq!(machine.now()["cpu"], 1.0);
+        assert_eq!(machine.now(0)["cpu"], 1.0);
     }
 }

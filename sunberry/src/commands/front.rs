@@ -9,23 +9,27 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use axum::{
-    body::{Body, to_bytes},
+    body::Body,
     extract::{ConnectInfo, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use http_body_util::BodyExt;
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::session::network;
+use super::{
+    sealed::{Id, now, written_with},
+    session::network,
+};
 
 // (bytecode of a few MB is already a big script)
 const MAX_BODY: usize = 16 << 20;
@@ -37,10 +41,19 @@ const REQUESTS: u32 = 1200;
 const AT_ONCE: usize = 32;
 // people behind one address signing in, right or wrong
 const SIGN_INS: u32 = 12;
-// bodies being read, from everyone together
-const READING: usize = 32;
-// how many more of one account's scripts can wait
+// every other request fits in this. A bigger one has to be made with a key that's known here, and
+// takes one of these places while it comes in: all there are, and one address's
+const SMALL: usize = 64 << 10;
+/// What the dashboard asks for. A picture is the most of it
+pub const MAX_ASK: usize = 1 << 20;
+const READING: usize = 16;
+const READING_EACH: usize = 3;
+// how many more of one account's scripts can wait, and how much they can be together
 const WAITING: usize = 64;
+const WAITING_BYTES: usize = 32 << 20;
+const DAY: u64 = 86400;
+// how many of a day's scripts are counted
+const COUNTED: usize = 100_000;
 
 /// Who a request is from
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,20 +73,101 @@ struct Seen {
     requests: u32,
     sign_ins: u32,
     now: Arc<Semaphore>,
+    reading: Arc<Semaphore>,
 }
 
 impl Seen {
     fn new() -> Seen {
-        Seen { since: Instant::now(), requests: 0, sign_ins: 0, now: Arc::new(Semaphore::new(AT_ONCE)) }
+        Seen { since: Instant::now(), requests: 0, sign_ins: 0, now: Arc::new(Semaphore::new(AT_ONCE)), reading: Arc::new(Semaphore::new(READING_EACH)) }
     }
+}
+
+/// What one account can send. 0 is no limit
+#[derive(Clone, Copy, Default)]
+pub struct Most {
+    pub at_once: u32,
+    pub per_minute: u32,
+    pub daily: u32,
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Turns {
     at_once: usize,
     running: Arc<Semaphore>,
+    // how many more are running than a new limit allows
+    over: Arc<Mutex<usize>>,
     places: Arc<Semaphore>,
-    // when the last minute's scripts came
+    // what the waiting ones are together
+    bytes: Arc<AtomicUsize>,
+    // when the last minute's scripts came, and the last day's
     came: VecDeque<Instant>,
+    day: VecDeque<u64>,
+}
+
+impl Turns {
+    fn new(day: VecDeque<u64>) -> Turns {
+        Turns { at_once: 0, running: Arc::new(Semaphore::new(0)), over: Arc::default(), places: Arc::new(Semaphore::new(WAITING)), bytes: Arc::default(), came: VecDeque::new(), day }
+    }
+
+    // (after a lower limit, the ones that are done make no place until it fits)
+    fn allow(&mut self, at_once: usize) {
+        if at_once < self.at_once {
+            let fewer = self.at_once - at_once;
+            *lock(&self.over) += fewer - self.running.forget_permits(fewer);
+        } else {
+            let more = at_once - self.at_once;
+            let mut over = lock(&self.over);
+            let owed = more.min(*over);
+            *over -= owed;
+            self.running.add_permits(more - owed);
+        }
+        self.at_once = at_once;
+    }
+
+    // counts one more script, unless that's too many
+    fn count(&mut self, most: Most) -> Result<(), Busy> {
+        while self.came.front().is_some_and(|c| c.elapsed() >= MINUTE) {
+            self.came.pop_front();
+        }
+        let since = now().saturating_sub(DAY);
+        while self.day.front().is_some_and(|&t| t < since) || self.day.len() > COUNTED {
+            self.day.pop_front();
+        }
+        if most.daily > 0 && self.day.len() >= (most.daily as usize).min(COUNTED) {
+            return Err(Busy::Daily(most.daily));
+        }
+        if most.per_minute > 0 {
+            if self.came.len() >= most.per_minute as usize {
+                let next = self.came[self.came.len() - most.per_minute as usize];
+                return Err(Busy::Wait(MINUTE.saturating_sub(next.elapsed()).as_secs() + 1));
+            }
+            self.came.push_back(Instant::now());
+        }
+        self.day.push_back(now());
+        Ok(())
+    }
+}
+
+/// Someone's place among the scripts that are running, for as long as this is around
+#[derive(Debug)]
+pub struct Turn {
+    place: Option<OwnedSemaphorePermit>,
+    over: Arc<Mutex<usize>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut over = lock(&self.over);
+        if let Some(place) = self.place.take()
+            && *over > 0
+        {
+            *over -= 1;
+            place.forget();
+        }
+    }
 }
 
 /// Why a script isn't decompiled now
@@ -83,6 +177,18 @@ pub enum Busy {
     Full,
     /// that was enough for this minute: how many seconds until the next one
     Wait(u64),
+    /// or for today: how many that is
+    Daily(u32),
+}
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Busy::Full => write!(f, "you're sending too many scripts at once. Try this one again in a moment"),
+            Busy::Wait(seconds) => write!(f, "that's enough scripts for this minute. Try this one again in {seconds} s"),
+            Busy::Daily(n) => write!(f, "that's your {n} scripts for today"),
+        }
+    }
 }
 
 /// Counts something for as long as this is around
@@ -101,6 +207,14 @@ impl Drop for Counted<'_> {
     }
 }
 
+struct Held(Arc<AtomicUsize>, usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
 pub struct Front {
     /// scripts waiting for their account's turn, and requests that were turned away
     pub waiting: AtomicUsize,
@@ -112,6 +226,8 @@ pub struct Front {
     turns: Mutex<HashMap<String, Turns>>,
     reading: Semaphore,
     checking: Semaphore,
+    // whether there's such a key
+    known: OnceLock<Box<dyn Fn(&Id) -> bool + Send + Sync>>,
 }
 
 impl Front {
@@ -125,7 +241,12 @@ impl Front {
             turns: Mutex::default(),
             reading: Semaphore::new(READING),
             checking: Semaphore::new(8),
+            known: OnceLock::new(),
         })
+    }
+
+    pub fn knows(&self, known: impl Fn(&Id) -> bool + Send + Sync + 'static) {
+        let _ = self.known.set(Box::new(known));
     }
 
     // Cloudflare puts the visitor's address in this header itself, whatever they sent. Anyone could
@@ -139,7 +260,7 @@ impl Front {
 
     // counts a request; None when it's one too many
     fn admit(&self, ip: IpAddr, sign_in: bool) -> Option<OwnedSemaphorePermit> {
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = lock(&self.seen);
         // (those still being answered stay, so waiting a minute doesn't give more at once)
         seen.retain(|_, s| s.since.elapsed() < MINUTE || s.now.available_permits() < AT_ONCE);
         let s = seen.entry(network(ip)).or_insert_with(Seen::new);
@@ -154,37 +275,45 @@ impl Front {
         s.now.clone().try_acquire_owned().ok()
     }
 
-    /// This account's turn to decompile something. It waits for the ones before it, unless there are
-    /// too many already. 0 is no limit
-    pub async fn turn(&self, account: &str, at_once: u32, per_minute: u32) -> Result<OwnedSemaphorePermit, Busy> {
-        let at_once = if at_once == 0 { Semaphore::MAX_PERMITS / 2 } else { at_once as usize };
-        let (running, _place) = {
-            let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-            let new = || Turns { at_once, running: Arc::new(Semaphore::new(at_once)), places: Arc::new(Semaphore::new(at_once + WAITING)), came: VecDeque::new() };
-            let t = turns.entry(account.into()).or_insert_with(new);
+    // how it stands for an account. `today`: when they sent the last day's, before this was running
+    fn turns<T>(&self, account: &str, today: impl FnOnce() -> VecDeque<u64>, with: impl FnOnce(&mut Turns) -> Result<T, Busy>) -> Result<T, Busy> {
+        let mut turns = lock(&self.turns);
+        let done = with(turns.entry(account.into()).or_insert_with(|| Turns::new(today())));
+        if done.is_err() {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        }
+        done
+    }
+
+    /// Counts something as one of this account's scripts that doesn't take a turn
+    pub fn count(&self, account: &str, most: Most, today: impl FnOnce() -> VecDeque<u64>) -> Result<(), Busy> {
+        self.turns(account, today, |t| t.count(most))
+    }
+
+    /// This account's turn to decompile something that's this big. It waits for the ones before it,
+    /// unless there are too many already
+    pub async fn turn(&self, account: &str, most: Most, size: usize, today: impl FnOnce() -> VecDeque<u64>) -> Result<Turn, Busy> {
+        let at_once = if most.at_once == 0 { Semaphore::MAX_PERMITS / 2 } else { most.at_once as usize };
+        let (running, over, waits) = self.turns(account, today, |t| {
             if t.at_once != at_once {
-                // (the ones that are running or waiting finish under the old limit)
-                *t = Turns { came: std::mem::take(&mut t.came), ..new() };
+                t.allow(at_once);
             }
-            while t.came.front().is_some_and(|c| c.elapsed() >= MINUTE) {
-                t.came.pop_front();
+            if let Ok(place) = t.running.clone().try_acquire_owned() {
+                let turn = Turn { place: Some(place), over: t.over.clone() };
+                return t.count(most).map(|()| (Err(turn), t.over.clone(), None));
             }
-            if per_minute > 0 && t.came.len() >= per_minute as usize {
-                let next = t.came[t.came.len() - per_minute as usize];
-                self.refused.fetch_add(1, Ordering::Relaxed);
-                return Err(Busy::Wait(MINUTE.saturating_sub(next.elapsed()).as_secs() + 1));
-            }
-            let Ok(place) = t.places.clone().try_acquire_owned() else {
-                self.refused.fetch_add(1, Ordering::Relaxed);
-                return Err(Busy::Full);
-            };
-            if per_minute > 0 {
-                t.came.push_back(Instant::now());
-            }
-            (t.running.clone(), place)
+            let before = t.bytes.load(Ordering::Relaxed);
+            let place = t.places.clone().try_acquire_owned().ok().filter(|_| before == 0 || before + size <= WAITING_BYTES).ok_or(Busy::Full)?;
+            t.count(most)?;
+            t.bytes.fetch_add(size, Ordering::Relaxed);
+            Ok((Ok(t.running.clone()), t.over.clone(), Some((place, Held(t.bytes.clone(), size)))))
+        })?;
+        let running = match running {
+            Ok(running) => running,
+            Err(turn) => return Ok(turn),
         };
-        let _waiting = Counted::one(&self.waiting);
-        running.acquire_owned().await.map_err(|_| Busy::Full)
+        let _waiting = (Counted::one(&self.waiting), waits);
+        Ok(Turn { place: Some(running.acquire_owned().await.map_err(|_| Busy::Full)?), over })
     }
 
     /// Whether whoever is signing in may go on
@@ -246,23 +375,63 @@ pub async fn guard(State(front): State<Arc<Front>>, ConnectInfo(from): ConnectIn
     let path = request.uri().path();
     // (the page and its files are the same few bytes for everyone, and Cloudflare serves those)
     if !visitor.outside || path.starts_with("/dashboard") || matches!(path, "/login" | "/join" | "/standby") {
-        return next.run(request).await;
+        return finish(next.run(request)).await;
     }
-    let Some(_place) = front.admit(visitor.ip, path == "/api/sign-in") else {
+    let Some(place) = front.admit(visitor.ip, path == "/api/sign-in") else {
         front.refused.fetch_add(1, Ordering::Relaxed);
         return no(StatusCode::TOO_MANY_REQUESTS, "Too many requests. Wait a minute.");
     };
     // the whole body before anything is done with it, so a slow one holds nothing else up
-    let (parts, body) = request.into_parts();
-    let bytes = {
-        let Ok(_reading) = front.reading.acquire().await else { return no(StatusCode::SERVICE_UNAVAILABLE, "stopping") };
-        match tokio::time::timeout(BODY_TIME, to_bytes(body, MAX_BODY)).await {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => return no(StatusCode::PAYLOAD_TOO_LARGE, "That's too big, or it was cut off."),
-            Err(_) => return no(StatusCode::REQUEST_TIMEOUT, "That took too long to arrive."),
-        }
+    let most = match path {
+        "/api/decompile" => MAX_BODY,
+        "/api/dashboard" => MAX_ASK,
+        _ => SMALL,
     };
-    next.run(Request::from_parts(parts, Body::from(bytes))).await
+    let (parts, body) = request.into_parts();
+    match tokio::time::timeout(BODY_TIME, front.read(body, visitor.ip, most)).await {
+        Ok(Ok(bytes)) => {
+            finish(async move {
+                let _place = place;
+                next.run(Request::from_parts(parts, Body::from(bytes))).await
+            })
+            .await
+        }
+        Ok(Err((status, why))) => no(status, why),
+        Err(_) => no(StatusCode::REQUEST_TIMEOUT, "That took too long to arrive."),
+    }
+}
+
+// Someone who hangs up doesn't stop what they asked for halfway, so it also keeps its place and is
+// counted until it's done
+async fn finish(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    tokio::spawn(work).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+impl Front {
+    async fn read(&self, mut body: Body, from: IpAddr, most: usize) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+        const TOO_BIG: (StatusCode, &str) = (StatusCode::PAYLOAD_TOO_LARGE, "That's too big, or it was cut off.");
+        let (mut bytes, mut places) = (Vec::new(), None);
+        while let Some(frame) = body.frame().await {
+            let Ok(data) = frame.map_err(|_| TOO_BIG)?.into_data() else { continue };
+            if bytes.len() + data.len() > most {
+                return Err(TOO_BIG);
+            }
+            bytes.extend_from_slice(&data);
+            if bytes.len() > SMALL && places.is_none() {
+                if !self.known.get().is_none_or(|known| written_with(&bytes).is_some_and(|id| known(&id))) {
+                    return Err((StatusCode::UNAUTHORIZED, "wrong key"));
+                }
+                let stopping = |_| (StatusCode::SERVICE_UNAVAILABLE, "stopping");
+                let each = lock(&self.seen).get(&network(from)).map(|s| s.reading.clone());
+                let each = match each {
+                    Some(each) => Some(each.acquire_owned().await.map_err(stopping)?),
+                    None => None,
+                };
+                places = Some((each, self.reading.acquire().await.map_err(stopping)?));
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 #[cfg(test)]
@@ -314,23 +483,73 @@ mod tests {
         tokio::runtime::Builder::new_multi_thread().enable_time().build().unwrap().block_on(async {
             let front = front(true);
             let soon = Duration::from_millis(50);
-            let turn = |who: &'static str| front.turn(who, 2, 0);
-            let (a, _b) = (turn("a").await.unwrap(), turn("a").await.unwrap());
+            let most = |at_once, per_minute, daily| Most { at_once, per_minute, daily };
+            let take = |who: &'static str, most| front.turn(who, most, 1, VecDeque::new);
+            let turn = |who| take(who, most(2, 0, 0));
+            let (a, b) = (turn("a").await.unwrap(), turn("a").await.unwrap());
             assert!(tokio::time::timeout(soon, turn("a")).await.is_err());
             assert_eq!(front.waiting.load(Ordering::Relaxed), 0);
             assert!(tokio::time::timeout(soon, turn("b")).await.is_ok());
             drop(a);
             assert!(tokio::time::timeout(soon, turn("a")).await.is_ok_and(|t| t.is_ok()));
-            // a new limit counts from the next one on
-            let _more = (front.turn("a", 3, 0).await.unwrap(), front.turn("a", 3, 0).await.unwrap(), front.turn("a", 3, 0).await.unwrap());
-            assert!(tokio::time::timeout(soon, front.turn("a", 3, 0)).await.is_err());
-            assert!(tokio::time::timeout(soon, front.turn("a", 0, 0)).await.is_ok());
+            // a new limit counts the ones that are running already
+            let more = (take("a", most(3, 0, 0)).await.unwrap(), take("a", most(3, 0, 0)).await.unwrap());
+            assert!(tokio::time::timeout(soon, take("a", most(3, 0, 0))).await.is_err());
+            assert!(tokio::time::timeout(soon, take("a", most(1, 0, 0))).await.is_err());
+            drop(more);
+            assert!(tokio::time::timeout(soon, take("a", most(1, 0, 0))).await.is_err());
+            drop(b);
+            assert!(tokio::time::timeout(soon, take("a", most(1, 0, 0))).await.is_ok());
+            assert!(tokio::time::timeout(soon, take("a", most(0, 0, 0))).await.is_ok());
             // and so many a minute
             for _ in 0..3 {
-                assert!(front.turn("c", 2, 3).await.is_ok());
+                assert!(take("c", most(2, 3, 0)).await.is_ok());
             }
-            assert!(matches!(front.turn("c", 2, 3).await, Err(Busy::Wait(1..=60))));
-            assert!(front.turn("c", 2, 4).await.is_ok() && front.turn("d", 2, 3).await.is_ok());
+            assert!(matches!(take("c", most(2, 3, 0)).await, Err(Busy::Wait(1..=60))));
+            assert!(take("c", most(2, 4, 0)).await.is_ok() && take("d", most(2, 3, 0)).await.is_ok());
+            // or a day, with the ones that aren't done yet and the ones from before a restart
+            let before = || VecDeque::from([now() - DAY - 5, now() - 60]);
+            let _running = front.turn("e", most(0, 0, 3), 1, before).await.unwrap();
+            assert!(front.count("e", most(0, 0, 3), before).is_ok());
+            assert_eq!(take("e", most(0, 0, 3)).await.unwrap_err(), Busy::Daily(3));
+        });
+    }
+
+    #[test]
+    fn what_waits_fits_in_memory() {
+        tokio::runtime::Builder::new_multi_thread().enable_time().build().unwrap().block_on(async {
+            let front = Arc::new(front(true));
+            let one = Most { at_once: 1, ..Most::default() };
+            let running = front.turn("a", one, 1, VecDeque::new).await.unwrap();
+            let waits = |size| {
+                let front = front.clone();
+                tokio::spawn(async move { front.turn("a", one, size, VecDeque::new).await.map(drop) })
+            };
+            let (first, full) = (waits(WAITING_BYTES * 2), Duration::from_millis(50));
+            tokio::time::sleep(full).await;
+            assert_eq!(waits(1).await.unwrap(), Err(Busy::Full));
+            drop(running);
+            assert_eq!(first.await.unwrap(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn big_bodies_need_a_key() {
+        tokio::runtime::Builder::new_multi_thread().enable_time().build().unwrap().block_on(async {
+            let front = front(true);
+            front.knows(|id| *id == [7; 8]);
+            let sent = |id: u8, size: usize| {
+                let mut message = vec![1];
+                message.extend([id; 8]);
+                message.resize(size, 0);
+                Body::from(base64::Engine::encode(&base64::prelude::BASE64_STANDARD, message))
+            };
+            let from = IpAddr::from([203, 0, 113, 7]);
+            assert!(front.read(sent(9, 1000), from, MAX_BODY).await.is_ok());
+            assert_eq!(front.read(sent(9, SMALL), from, MAX_BODY).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+            assert!(front.read(sent(7, SMALL), from, MAX_BODY).await.is_ok());
+            assert_eq!(front.read(sent(7, SMALL), from, SMALL).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(front.read(sent(7, MAX_BODY), from, MAX_BODY).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
         });
     }
 

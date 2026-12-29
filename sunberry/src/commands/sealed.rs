@@ -132,6 +132,12 @@ impl Key {
     }
 }
 
+/// Which key the start of a request says it's made with
+pub fn written_with(sent: &[u8]) -> Option<Id> {
+    let start = BASE64_STANDARD.decode(sent.trim_ascii_start().get(..12)?).ok()?;
+    start.strip_prefix(&[VERSION])?.try_into().ok()
+}
+
 pub enum Refused {
     // not made with this key, or changed on the way
     Forged,
