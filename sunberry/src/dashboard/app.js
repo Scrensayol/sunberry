@@ -581,6 +581,7 @@ async function options() {
         flip("blank_lines", "Blank lines around functions")),
       group("Comments",
         flip("function_comments", "Function details", ["Its line, and its upvalues, numbered for ", code("debug.getupvalue")]),
+        flip("line_comments", "Original line numbers", ["After each statement, when the bytecode has them: ", code("-- 12")]),
         flip("header", "Header", "The script's name, the result and the time it took")),
       group("Decompiler",
         pick("core", "Core", "The options above only change the new one's output", [[null, "Server's choice"], ["next", "New"], ["old", "Old"]]),

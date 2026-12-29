@@ -156,7 +156,7 @@ fn global(name: &str) -> Expr {
 }
 
 fn call(func: Expr, args: Vec<Expr>, multret: bool) -> Expr {
-    Expr::Call { func: Box::new(func), args, multret }
+    Expr::Call { func: Box::new(func), args, multret, at: crate::ast::At(0) }
 }
 
 fn binary(op: BinOp, a: Expr, b: Expr) -> Expr {
@@ -164,7 +164,7 @@ fn binary(op: BinOp, a: Expr, b: Expr) -> Expr {
 }
 
 fn assign(target: Expr, value: Expr) -> Stmt {
-    Stmt::Assign { targets: vec![target], values: vec![value] }
+    Stmt::Assign { targets: vec![target], values: vec![value].into() }
 }
 
 fn not(e: Expr) -> Expr {
@@ -339,7 +339,7 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
             if f.shared[r] {
                 let l = f.local();
                 f.regs[r] = Some(l);
-                body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(vec![Field::Positional(Expr::Local(params[r]))])] });
+                body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(vec![Field::Positional(Expr::Local(params[r]))])].into() });
             } else {
                 f.regs[r] = Some(params[r]);
             }
@@ -352,16 +352,16 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
     if count > room {
         let l = f.local();
         f.spill = Some(l);
-        body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(Vec::new())] });
+        body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(Vec::new())].into() });
         for r in (p.num_params as usize..256).filter(|&r| used[r] && f.regs[r].is_none() && f.shared[r]) {
             body.push(assign(f.cell(r as u8), Expr::Table(Vec::new())));
         }
     }
     if !plain.is_empty() {
-        body.push(Stmt::Local { locals: plain, values: Vec::new() });
+        body.push(Stmt::Local { locals: plain, values: Vec::new().into() });
     }
     for l in cell {
-        body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(Vec::new())] });
+        body.push(Stmt::Local { locals: vec![l], values: vec![Expr::Table(Vec::new())].into() });
     }
     f.open_lists();
     // the blocks more than one other leads to, or that lead to themselves, are steps
@@ -386,14 +386,14 @@ pub fn lift(chunk: &Chunk, id: usize, cells: &Cells) -> Result<Function, Error> 
         i += 1;
     }
     for l in [f.step, f.kept, f.runs].into_iter().flatten() {
-        body.push(Stmt::Local { locals: vec![l], values: Vec::new() });
+        body.push(Stmt::Local { locals: vec![l], values: Vec::new().into() });
     }
     body.extend(first);
     if !code.is_empty() {
         let step = f.step;
         let mut code = code.into_iter().map(Some).collect::<Vec<_>>();
         let n = code.len();
-        body.push(Stmt::While { cond: Expr::Bool(true), body: tree(step, &mut code, 1, n + 1) });
+        body.push(Stmt::While { cond: Expr::Bool(true), body: tree(step, &mut code, 1, n + 1), at: crate::ast::At(0) });
     }
     Ok(Function { params, is_vararg: p.is_vararg, body, names: f.names, regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() })
 }
@@ -407,6 +407,7 @@ fn tree(step: Option<u32>, code: &mut [Option<Vec<Stmt>>], from: usize, to: usiz
         then_body: tree(Some(step), code, from, mid),
         else_body: tree(Some(step), code, mid, to),
         after: After::Unknown,
+        at: crate::ast::At(0),
     }]
 }
 
@@ -654,6 +655,7 @@ impl Flat<'_> {
                     to: self.reg(n.a),
                     step: Some(self.reg(n.a + 1)),
                     body: vec![assign(self.reg(n.a + 2), Expr::Local(var)), assign(runs.clone(), Expr::Bool(true)), Stmt::Break],
+                    at: crate::ast::At(0),
                 });
                 (runs, on(self), to)
             }
@@ -675,20 +677,20 @@ impl Flat<'_> {
                     g
                 };
                 let got = call(f, vec![self.reg(n.a + 1), self.reg(n.a + 2)], count > 1);
-                out.push(Stmt::Assign { targets, values: vec![got] });
+                out.push(Stmt::Assign { targets, values: vec![got].into() });
                 let cond = binary(BinOp::Ne, self.reg(n.a + 3), Expr::Nil);
                 let mut then_body = vec![assign(self.reg(n.a + 2), self.reg(n.a + 3))];
                 then_body.extend(self.go(to, depth, steps)?);
                 let on = on(self);
                 let else_body = self.go(on, depth, steps)?;
-                out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown });
+                out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown, at: crate::ast::At(0) });
                 return Ok(out);
             }
             op => return self.err(end, op.name()),
         };
         let then_body = self.go(yes, depth, steps)?;
         let else_body = self.go(other, depth, steps)?;
-        out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown });
+        out.push(Stmt::If { cond, then_body, else_body, after: After::Unknown, at: crate::ast::At(0) });
         Ok(out)
     }
 
@@ -707,25 +709,29 @@ impl Flat<'_> {
             after: After::Unknown,
             cond: not(is(g.clone(), "function")),
             then_body: vec![
-                Stmt::Local { locals: vec![meta], values: vec![call(global("getmetatable"), vec![g.clone()], false)] },
+                Stmt::Local { locals: vec![meta], values: vec![call(global("getmetatable"), vec![g.clone()], false)].into() },
                 Stmt::If {
                     after: After::Unknown,
                     cond: has("__iter"),
-                    then_body: vec![Stmt::Assign { targets: targets.clone(), values: vec![call(index(m.clone(), "__iter"), vec![g.clone()], true)] }],
+                    then_body: vec![Stmt::Assign { targets: targets.clone(), values: vec![call(index(m.clone(), "__iter"), vec![g.clone()], true)].into() }],
                     else_body: vec![Stmt::If {
                         cond: not(has("__call")),
                         after: After::Unknown,
                         then_body: vec![Stmt::If {
                             after: After::Unknown,
                             cond: is(g.clone(), "table"),
-                            then_body: vec![Stmt::Assign { targets, values: vec![if leaves_nil { Expr::Nil } else { global("next") }, g.clone(), Expr::Nil] }],
-                            else_body: vec![Stmt::GenericFor { vars: vec![item], values: vec![g], body: vec![Stmt::Break] }],
+                            then_body: vec![Stmt::Assign { targets, values: vec![if leaves_nil { Expr::Nil } else { global("next") }, g.clone(), Expr::Nil].into() }],
+                            else_body: vec![Stmt::GenericFor { vars: vec![item], values: vec![g].into(), body: vec![Stmt::Break] }],
+                            at: crate::ast::At(0),
                         }],
                         else_body: Vec::new(),
+                        at: crate::ast::At(0),
                     }],
+                    at: crate::ast::At(0),
                 },
             ],
             else_body: Vec::new(),
+            at: crate::ast::At(0),
         });
     }
 
@@ -913,7 +919,7 @@ impl Flat<'_> {
                     0 => *open = Some(Open::Expr(a, Expr::VarArg { multret: true })),
                     1 => {}
                     2 => out.push(assign(self.reg(a), Expr::VarArg { multret: false })),
-                    _ => out.push(Stmt::Assign { targets: (a..a + b - 1).map(|r| self.reg(r)).collect(), values: vec![Expr::VarArg { multret: true }] }),
+                    _ => out.push(Stmt::Assign { targets: (a..a + b - 1).map(|r| self.reg(r)).collect(), values: vec![Expr::VarArg { multret: true }].into() }),
                 }
                 return Ok(1);
             }
@@ -924,13 +930,13 @@ impl Flat<'_> {
                     let object = self.reg(b);
                     out.push(Stmt::Assign {
                         targets: vec![self.reg(a + 1), self.reg(a)],
-                        values: vec![object.clone(), Expr::Index(Box::new(object), Box::new(Expr::String(key)))],
+                        values: vec![object.clone(), Expr::Index(Box::new(object), Box::new(Expr::String(key)))].into(),
                     });
                     return Ok(1);
                 };
                 let m = self.ns[next];
                 let args = if m.b == 0 { self.list(next, a + 2, open, out)? } else { (a + 2..a + m.b.max(2)).map(|r| self.reg(r)).collect() };
-                let made = Expr::MethodCall { object: Box::new(self.reg(b)), method: key, args, multret: m.c == 0 || m.c > 2 };
+                let made = Expr::MethodCall { object: Box::new(self.reg(b)), method: key, args, multret: m.c == 0 || m.c > 2, at: crate::ast::At(0) };
                 self.results(a, m.c, made, open, out);
                 return Ok(next - k + 1);
             }
@@ -943,7 +949,7 @@ impl Flat<'_> {
             RETURN => {
                 let values = if b == 0 { self.list(k, a, open, out)? } else { (a..a + b - 1).map(|r| self.reg(r)).collect() };
                 // (one call returned alone: every value of it, as an open list is)
-                out.push(Stmt::Return(values));
+                out.push(Stmt::Return(values.into()));
                 return Ok(1);
             }
             NEWCLOSURE | DUPCLOSURE => return self.closure(k, out),
@@ -957,7 +963,7 @@ impl Flat<'_> {
         match c {
             0 => *open = Some(Open::Expr(a, made)),
             1 => out.push(Stmt::Call(made)),
-            _ => out.push(Stmt::Assign { targets: (a..a + c - 1).map(|r| self.reg(r)).collect(), values: vec![made] }),
+            _ => out.push(Stmt::Assign { targets: (a..a + c - 1).map(|r| self.reg(r)).collect(), values: vec![made].into() }),
         }
     }
 
@@ -1028,7 +1034,7 @@ impl Flat<'_> {
                         None => {
                             let l = self.names.len() as u32;
                             self.names.push(None);
-                            inner.push(Stmt::Local { locals: vec![l], values: if is_cell { vec![Expr::Table(Vec::new())] } else { Vec::new() } });
+                            inner.push(Stmt::Local { locals: vec![l], values: if is_cell { vec![Expr::Table(Vec::new())].into() } else { Vec::new().into() } });
                             itself = Some((l, is_cell));
                             l
                         }
@@ -1044,7 +1050,7 @@ impl Flat<'_> {
                         (0, false) => self.reg(c.b),
                         _ => return self.err(k, "a capture by reference that isn't a cell"),
                     };
-                    inner.push(Stmt::Local { locals: vec![l], values: vec![value] });
+                    inner.push(Stmt::Local { locals: vec![l], values: vec![value].into() });
                     Capture::Local(l)
                 }
                 2 => Capture::Upvalue(c.b),

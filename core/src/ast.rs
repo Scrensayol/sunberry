@@ -20,8 +20,8 @@ pub enum Expr {
     // to an import, which is looked up once when the script loads: printed `a.b["c"]` so it
     // stays a read at run time. Only ever an Index's key
     RuntimeKey(Vec<u8>),
-    Call { func: Box<Expr>, args: Vec<Expr>, multret: bool },
-    MethodCall { object: Box<Expr>, method: Vec<u8>, args: Vec<Expr>, multret: bool },
+    Call { func: Box<Expr>, args: Vec<Expr>, multret: bool, at: At },
+    MethodCall { object: Box<Expr>, method: Vec<u8>, args: Vec<Expr>, multret: bool, at: At },
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
     Table(Vec<Field>),
@@ -43,8 +43,8 @@ impl Expr {
     pub fn single(self) -> Expr {
         match self {
             Expr::VarArg { .. } => Expr::VarArg { multret: false },
-            Expr::Call { func, args, .. } => Expr::Call { func, args, multret: false },
-            Expr::MethodCall { object, method, args, .. } => Expr::MethodCall { object, method, args, multret: false },
+            Expr::Call { func, args, at, .. } => Expr::Call { func, args, multret: false, at },
+            Expr::MethodCall { object, method, args, at, .. } => Expr::MethodCall { object, method, args, multret: false, at },
             other => other,
         }
     }
@@ -153,24 +153,91 @@ impl PartialEq for After {
     }
 }
 
+// The line something was on in the source, 0 when that isn't known. Only for the comments of
+// `Style::line_comments`: what's the same on another line is the same
+#[derive(Clone, Copy, Debug, Default)]
+pub struct At(pub u32);
+
+impl PartialEq for At {
+    fn eq(&self, _: &At) -> bool {
+        true
+    }
+}
+
+// The values of a statement, and the line it was on
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values {
+    list: Vec<Expr>,
+    pub at: At,
+}
+
+impl From<Vec<Expr>> for Values {
+    fn from(list: Vec<Expr>) -> Values {
+        Values { list, at: At(0) }
+    }
+}
+
+impl FromIterator<Expr> for Values {
+    fn from_iter<T: IntoIterator<Item = Expr>>(values: T) -> Values {
+        values.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl std::ops::Deref for Values {
+    type Target = Vec<Expr>;
+    fn deref(&self) -> &Vec<Expr> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Values {
+    fn deref_mut(&mut self) -> &mut Vec<Expr> {
+        &mut self.list
+    }
+}
+
+impl IntoIterator for Values {
+    type Item = Expr;
+    type IntoIter = std::vec::IntoIter<Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Values {
+    type Item = &'a Expr;
+    type IntoIter = std::slice::Iter<'a, Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Values {
+    type Item = &'a mut Expr;
+    type IntoIter = std::slice::IterMut<'a, Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter_mut()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
-    Local { locals: Vec<u32>, values: Vec<Expr> },
+    Local { locals: Vec<u32>, values: Values },
     // `local function f` — the closure captures `local` itself
     LocalFunction { local: u32, closure: Closure },
-    Assign { targets: Vec<Expr>, values: Vec<Expr> },
+    Assign { targets: Vec<Expr>, values: Values },
     Call(Expr),
-    Return(Vec<Expr>),
-    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt>, after: After },
-    While { cond: Expr, body: Vec<Stmt> },
+    Return(Values),
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt>, after: After, at: At },
+    While { cond: Expr, body: Vec<Stmt>, at: At },
     Repeat { body: Vec<Stmt>, cond: Expr },
-    NumericFor { var: u32, from: Expr, to: Expr, step: Option<Expr>, body: Vec<Stmt> },
-    GenericFor { vars: Vec<u32>, values: Vec<Expr>, body: Vec<Stmt> },
+    NumericFor { var: u32, from: Expr, to: Expr, step: Option<Expr>, body: Vec<Stmt>, at: At },
+    GenericFor { vars: Vec<u32>, values: Values, body: Vec<Stmt> },
     Break,
     Continue,
     Do(Vec<Stmt>),
     // `class Name ... end`: what it extends (if anything), then its methods in order
-    Class { local: u32, shape: Box<ClassShape>, values: Vec<Expr> },
+    Class { local: u32, shape: Box<ClassShape>, values: Values },
 }
 
 impl Stmt {

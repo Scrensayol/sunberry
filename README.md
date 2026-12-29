@@ -171,7 +171,7 @@ sunberry users promote mila    # make them a master too, demote undoes it
 
 Everyone sees their own scripts, and masters see all of them. There can be as many masters as you like, and there's always at least one. For the executor, make an API key on the Account page and copy the script that comes with it.
 
-Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, the longest line, short tables on one line, big numbers as hex, comments and so on. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
+Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, the longest line, short tables on one line, big numbers as hex, the original line numbers as comments and so on. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
 
 The Settings page is only for masters and applies to everyone: whether script names are logged, how long the log is kept, pausing the server, and how many scripts each person can send a day, a minute and at the same time. The People page can give someone limits of their own. Masters have none.
 

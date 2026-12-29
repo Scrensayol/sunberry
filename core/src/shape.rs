@@ -149,7 +149,7 @@ fn once(body: &mut Vec<Stmt>) {
         let inside = match &mut body[i] {
             Stmt::If { cond, then_body, else_body, .. } => decided(cond).map(|yes| std::mem::take(if yes { then_body } else { else_body })),
             Stmt::While { cond, .. } if decided(cond) == Some(false) => Some(Vec::new()),
-            Stmt::While { cond, body } if decided(cond) == Some(true) => match body.split_last() {
+            Stmt::While { cond, body, .. } if decided(cond) == Some(true) => match body.split_last() {
                 Some((Stmt::Break, rest)) if !leaves(rest) => {
                     body.pop();
                     Some(std::mem::take(body))
@@ -195,7 +195,7 @@ fn once(body: &mut Vec<Stmt>) {
                     cond = crate::lift::negate(cond);
                     std::mem::swap(&mut then_body, &mut else_body);
                 }
-                out.push(Stmt::If { cond, then_body, else_body, after: Default::default() });
+                out.push(Stmt::If { cond, then_body, else_body, after: Default::default(), at: crate::ast::At(0) });
             }
             out.extend(tail);
             Some(out)
@@ -224,7 +224,7 @@ fn whiles(body: &mut [Stmt]) {
         let Stmt::If { cond, then_body, else_body, .. } = stmt else { continue };
         let ([Stmt::Repeat { body, cond: until }], true) = (&mut then_body[..], else_body.is_empty()) else { continue };
         if matches!(until, Expr::Unary(UnOp::Not, c) if **c == *cond || flipped(c).as_ref() == Some(cond)) {
-            *stmt = Stmt::While { cond: cond.clone(), body: std::mem::take(body) };
+            *stmt = Stmt::While { cond: cond.clone(), body: std::mem::take(body), at: crate::ast::At(0) };
         }
     }
 }
@@ -322,7 +322,7 @@ fn chains(body: &mut Vec<Stmt>, tail: bool, rewritten: bool) {
             Some(Stmt::If { cond, .. }) => Some(subject(cond).cloned()),
             _ => None,
         };
-        let Stmt::If { cond, then_body, else_body, after } = &mut body[i] else { continue };
+        let Stmt::If { cond, then_body, else_body, after, .. } = &mut body[i] else { continue };
         if !else_body.is_empty() || rest == 0 || !then_body.last().is_some_and(Stmt::terminates) {
             continue;
         }
@@ -343,7 +343,7 @@ fn chains(body: &mut Vec<Stmt>, tail: bool, rewritten: bool) {
         if too_deep(&body[i + 1..i + 1 + moved]) {
             if ended {
                 let Stmt::If { then_body, .. } = &mut body[i] else { unreachable!() };
-                then_body.push(Stmt::Return(Vec::new()));
+                then_body.push(Stmt::Return(Vec::new().into()));
             }
             continue;
         }
@@ -512,7 +512,7 @@ impl Uses {
                 self.block(else_body);
             }
             // (the condition runs again every round, like the body)
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 self.next_loop += 1;
                 self.loops.push(self.next_loop);
                 self.expr(cond);

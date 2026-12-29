@@ -107,8 +107,8 @@ fn name_returned_function(function: &mut Function, protos: &[Name]) {
     let local = function.names.len() as u32;
     function.names.push(Some(name));
     function.body.pop();
-    function.body.push(Stmt::Local { locals: vec![local], values: vec![Expr::Closure(closure)] });
-    function.body.push(Stmt::Return(vec![Expr::Local(local)]));
+    function.body.push(Stmt::Local { locals: vec![local], values: vec![Expr::Closure(closure)].into() });
+    function.body.push(Stmt::Return(vec![Expr::Local(local)].into()));
 }
 
 fn proto_name(closure: &Closure, protos: &[Name]) -> Name {

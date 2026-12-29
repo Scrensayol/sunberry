@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    ast::{After, BinOp, Capture, ClassShape, Closure, Expr, Field, Function, Member, Place, Put, Stmt, UnOp},
+    ast::{At, After, BinOp, Capture, ClassShape, Closure, Expr, Field, Function, Member, Place, Put, Stmt, UnOp, Values},
     bytecode::{Chunk, Constant, Insn, Op, Proto, TypeInfo},
     class,
     inline::{self, Bind, Ctx, Sub, Upvalues},
@@ -127,6 +127,11 @@ struct Lifter<'a> {
     proto_id: usize,
     proto: &'a Proto,
     chunk: &'a Chunk,
+    // the lines of the functions this one isn't in, when lines are wanted: code of this one that's
+    // on them was pasted in from there
+    others: Vec<(u32, u32)>,
+    // where the `if` being finished starts
+    if_at: At,
     slots: Vec<Slot>,
     slot_len: usize,
     pending: Vec<Pending>,
@@ -397,6 +402,14 @@ struct Snapshot {
     popped: usize,
 }
 
+// the lines of every function that isn't around this one
+fn others(chunk: &Chunk, id: usize) -> Vec<(u32, u32)> {
+    let ranges = chunk.ranges.get_or_init(|| unroll::ranges(chunk));
+    let own = ranges[id];
+    let around = |(from, to): (u32, u32)| own.is_some_and(|(f, t)| from <= f && t <= to);
+    ranges.iter().enumerate().filter(|&(other, _)| other != id).filter_map(|(_, r)| r.filter(|&r| !around(r))).collect()
+}
+
 struct Test {
     pred: Expr,
     // whether the jump is taken when `pred` is truthy (else when it is falsy)
@@ -621,6 +634,8 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         proto_id,
         proto,
         chunk,
+        others: if chunk.want_lines { others(chunk, proto_id) } else { Vec::new() },
+        if_at: At(0),
         slots: vec![Slot::Free; 256],
         slot_len: regs.clamp(1, 256),
         pending: Vec::new(),
@@ -963,7 +978,7 @@ fn pin(body: Vec<Stmt>, assigned: &[bool], by_ref: &[bool], powered: &[bool], an
                 let local = locals[0];
                 // a pinned local is a variable from then on: nothing folds through it
                 if powered[local as usize] && may_be_number(&values[0]) && (anywhere || !is_function(&values[0])) {
-                    out.push(Stmt::Local { locals, values: Vec::new() });
+                    out.push(Stmt::Local { locals, values: Vec::new().into() });
                     out.push(Stmt::Assign { targets: vec![Expr::Local(local)], values });
                 } else {
                     constant[local as usize] = true;
@@ -1115,7 +1130,7 @@ fn scope_runs(body: Vec<Stmt>, after: &[u32]) -> Vec<Stmt> {
             for k in i..=end {
                 match items[k].take().unwrap() {
                     Stmt::Local { locals, values } if k > i && reach[k] > end => {
-                        out.push(Stmt::Local { locals: locals.clone(), values: Vec::new() });
+                        out.push(Stmt::Local { locals: locals.clone(), values: Vec::new().into() });
                         if !values.is_empty() {
                             run.push(Stmt::Assign { targets: locals.into_iter().map(Expr::Local).collect(), values });
                         }
@@ -1585,7 +1600,9 @@ impl Lifter<'_> {
             } else if let [local] = locals[..] {
                 self.declared.push((local, pending.reg, pending.from, pending.to));
             }
-            self.body.push(Stmt::Local { locals, values: vec![value] });
+            let mut values = Values::from(vec![value]);
+            values.at = self.line(pending.from, pending.to);
+            self.body.push(Stmt::Local { locals, values });
         }
         if !kept.is_empty() {
             kept.append(&mut self.pending);
@@ -1722,7 +1739,26 @@ impl Lifter<'_> {
         }
     }
 
-    fn emit(&mut self, stmt: Stmt) -> Result<(), Error> {
+    // the line of the first of these instructions that's this function's own code
+    fn line(&self, from: usize, to: usize) -> At {
+        let Some(lines) = self.proto.lines.as_ref().filter(|_| self.chunk.want_lines) else { return At(0) };
+        let own = |i: &&Insn| {
+            let Some(&line) = lines.get(i.pc) else { return false };
+            // (a function is made on the line it starts on)
+            matches!(i.op, Op::NEWCLOSURE | Op::DUPCLOSURE) || !self.others.iter().any(|&(f, t)| f <= line && line <= t)
+        };
+        self.insns.get(from..=to).into_iter().flatten().find(own).map_or(At(0), |i| At(lines[i.pc]))
+    }
+
+    fn emit(&mut self, mut stmt: Stmt) -> Result<(), Error> {
+        if self.chunk.want_lines {
+            let line = self.line(self.from.min(self.at), self.at);
+            match &mut stmt {
+                Stmt::Local { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => values.at = line,
+                Stmt::Call(Expr::Call { at, .. } | Expr::MethodCall { at, .. }) => *at = line,
+                _ => {}
+            }
+        }
         // nothing may follow a return, break or continue in its block
         if stmt.terminates() {
             self.flush()?;
@@ -2226,7 +2262,7 @@ impl Lifter<'_> {
                 if !self.joins.iter().any(|j| j.regs.contains(&reg)) {
                     self.bare.retain(|&b| b != l);
                 }
-                self.emit(Stmt::Assign { targets: vec![Expr::Local(l)], values: vec![expr] })
+                self.emit(Stmt::Assign { targets: vec![Expr::Local(l)], values: vec![expr].into() })
             }
             None => {
                 self.slots[reg as usize] = Slot::Free;
@@ -2516,7 +2552,7 @@ impl Lifter<'_> {
                     return Ok(());
                 }
                 let table = self.take1(table_reg)?;
-                return self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table), Box::new(key))], values: vec![value] });
+                return self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table), Box::new(key))], values: vec![value].into() });
             }
         }
         self.store_plain(table_reg, key, key_const, value_reg)
@@ -2532,7 +2568,7 @@ impl Lifter<'_> {
         };
         let value = values.next().unwrap();
         let value = self.plainly(value, self.at);
-        self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table), Box::new(key))], values: vec![value] })
+        self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table), Box::new(key))], values: vec![value].into() })
     }
 
     // The value the store at `at` stores, marked if it isn't a compound assignment's: that one
@@ -2706,7 +2742,7 @@ impl Lifter<'_> {
                     let Slot::Local(l) = self.slots[c.b as usize] else { unreachable!() };
                     let copy = self.new_local(u8::MAX, self.pc);
                     self.by_value[copy as usize] = true;
-                    self.body.push(Stmt::Local { locals: vec![copy], values: vec![Expr::Local(l)] });
+                    self.body.push(Stmt::Local { locals: vec![copy], values: vec![Expr::Local(l)].into() });
                     Capture::Local(copy)
                 }
                 // (one the closure shares until it's closed, after which the branch gives the variable
@@ -2816,13 +2852,13 @@ impl Lifter<'_> {
             SETGLOBAL => {
                 let name = self.name(i.aux)?;
                 let value = self.take1(a)?;
-                self.emit(Stmt::Assign { targets: vec![Expr::Global(name)], values: vec![value] })?
+                self.emit(Stmt::Assign { targets: vec![Expr::Global(name)], values: vec![value].into() })?
             }
             GETUPVAL => self.write(a, Expr::Upvalue(b))?,
             SETUPVAL => {
                 let value = self.take1(a)?;
                 let value = self.plainly(value, at);
-                self.emit(Stmt::Assign { targets: vec![Expr::Upvalue(b)], values: vec![value] })?
+                self.emit(Stmt::Assign { targets: vec![Expr::Upvalue(b)], values: vec![value].into() })?
             }
             // closures stop sharing the locals from here up; the registers keep their values
             // (a following `return` still reads them), but a later write no longer reaches a
@@ -2879,7 +2915,7 @@ impl Lifter<'_> {
                 // (`extends` takes a name or a path, nothing else)
                 if let Some(e) = parent.take_if(|e| !class::is_path(e)) {
                     let local = self.new_local(u8::MAX, self.pc);
-                    self.emit(Stmt::Local { locals: vec![local], values: vec![e] })?;
+                    self.emit(Stmt::Local { locals: vec![local], values: vec![e].into() })?;
                     parent = Some(Expr::Local(local));
                 }
                 self.clear(a)?;
@@ -3028,12 +3064,12 @@ impl Lifter<'_> {
                 }
                 let multret = c == 0 || c > 2;
                 let call = match (func, method) {
-                    (Operand::Method(object, name), _) => Expr::MethodCall { object: Box::new(object), method: name, args, multret },
+                    (Operand::Method(object, name), _) => Expr::MethodCall { object: Box::new(object), method: name, args, multret, at: At(0) },
                     (Operand::Expr(object), Some(name)) => {
                         self.slots[a as usize + 1] = Slot::Free;
-                        Expr::MethodCall { object: Box::new(object), method: name, args, multret }
+                        Expr::MethodCall { object: Box::new(object), method: name, args, multret, at: At(0) }
                     }
-                    (Operand::Expr(func), None) => Expr::Call { func: Box::new(func), args, multret },
+                    (Operand::Expr(func), None) => Expr::Call { func: Box::new(func), args, multret, at: At(0) },
                 };
                 match c {
                     1 => self.emit(Stmt::Call(call))?,
@@ -3042,7 +3078,7 @@ impl Lifter<'_> {
                     n => match self.spread(at, a, n - 1) {
                         Some(targets) => {
                             self.bare.retain(|&l| !targets.contains(&Expr::Local(l)));
-                            self.emit(Stmt::Assign { targets, values: vec![call] })?;
+                            self.emit(Stmt::Assign { targets, values: vec![call].into() })?;
                             return Ok(n as usize);
                         }
                         None => self.results(a, n - 1, call)?,
@@ -3057,7 +3093,7 @@ impl Lifter<'_> {
                     }
                     n => self.take_exprs(&(a..a + n - 1).collect::<Vec<_>>())?,
                 };
-                self.emit(Stmt::Return(values))?
+                self.emit(Stmt::Return(values.into()))?
             }
             ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR => {
                 // `x and y` as one instruction has worked y out already, whatever x is: y is a
@@ -3186,8 +3222,8 @@ impl Lifter<'_> {
         if !literal(&expr) {
             self.flush_for_statement()?;
         }
-        self.body.push(Stmt::Local { locals: vec![local], values: Vec::new() });
-        self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![expr] });
+        self.body.push(Stmt::Local { locals: vec![local], values: Vec::new().into() });
+        self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![expr].into() });
         Ok(Expr::Local(local))
     }
 
@@ -3208,7 +3244,7 @@ impl Lifter<'_> {
                 _ => Err(self.unsupported("results land on a mix of new and existing locals")),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.emit(Stmt::Assign { targets, values: vec![expr] })
+        self.emit(Stmt::Assign { targets, values: vec![expr].into() })
     }
 
     fn new_table(&mut self, reg: u8, fields: Vec<Field>) -> Result<(), Error> {
@@ -3302,7 +3338,7 @@ impl Lifter<'_> {
             return Err(self.unsupported("SETLIST into a table that is not a local"));
         }
         let fields = values.into_iter().map(Field::Positional).collect();
-        self.emit(Stmt::Assign { targets: vec![table], values: vec![Expr::Table(fields)] })
+        self.emit(Stmt::Assign { targets: vec![table], values: vec![Expr::Table(fields)].into() })
     }
 
     fn store_list(&mut self, table: Expr, values: Vec<Expr>, start: u32) -> Result<(), Error> {
@@ -3311,7 +3347,7 @@ impl Lifter<'_> {
         }
         for (i, value) in values.into_iter().enumerate() {
             let key = Expr::Number((start as usize + i) as f64);
-            self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table.clone()), Box::new(key))], values: vec![value] })?;
+            self.emit(Stmt::Assign { targets: vec![Expr::Index(Box::new(table.clone()), Box::new(key))], values: vec![value].into() })?;
         }
         Ok(())
     }
@@ -3653,7 +3689,7 @@ impl Lifter<'_> {
                 let target = insn.target().unwrap();
                 if target == self.pc_at(i + 1) || (i + 1 == end && exits.contains(&target)) {
                     let test = self.test(i, None)?;
-                    self.emit(Stmt::If { cond: test.pred, then_body: Vec::new(), else_body: Vec::new(), after: After::Unknown })?;
+                    self.emit(Stmt::If { cond: test.pred, then_body: Vec::new(), else_body: Vec::new(), after: After::Unknown, at: At(0) })?;
                     i += 1;
                     continue;
                 }
@@ -3670,7 +3706,7 @@ impl Lifter<'_> {
                             // (nil for each result: `return` with nothing would also match a
                             // callee whose values the caller dropped)
                             let nils = vec![Expr::Nil; r.targets.len()];
-                            self.emit(Stmt::Return(nils))?;
+                            self.emit(Stmt::Return(nils.into()))?;
                         } else {
                             let targets = r.targets.clone();
                             self.ret_from(&targets)?;
@@ -3779,6 +3815,9 @@ impl Lifter<'_> {
     // ---- statement `if` ----
 
     fn statement_if(&mut self, first: usize, end: usize, exits: &[usize]) -> Result<usize, Error> {
+        let start = self.pending.iter().filter(|p| self.effects[first].0.has(p.reg)).map(|p| p.from).min().unwrap_or(first);
+        // (what became a local on the way was a statement before this one)
+        let (line, own_line, before) = (self.line(start.min(first), first), self.line(first, first), self.body.len());
         // the tests that could make up the condition, and the unconditional jumps a constant
         // part of one folds to, across a run of expression code; which of them really are the
         // condition's is checked per candidate
@@ -3910,7 +3949,10 @@ impl Lifter<'_> {
             };
             // a condition that reads as one can still give branches that don't fit together
             // (a test in the then branch jumping into the else): then a shorter one is tried
-            let attempt = self.condition(&nodes, then_pc, else_pc, &normalize, statements).and_then(|cond| self.finish_if(cond, then_index, else_pc, end, exits));
+            let attempt = self.condition(&nodes, then_pc, else_pc, &normalize, statements).and_then(|cond| {
+                self.if_at = if self.body.len() > before { own_line } else { line };
+                self.finish_if(cond, then_index, else_pc, end, exits)
+            });
             match attempt {
                 Ok(next) => return Ok(next),
                 Err(e) => {
@@ -4209,6 +4251,7 @@ impl Lifter<'_> {
         no_else: bool,
     ) -> Result<usize, Error> {
         let pre_empty = pre.is_empty();
+        let at = self.if_at;
         self.body.extend(pre);
         // `if c then break end` compiles to one jump to the loop's end when c holds
         if else_pc >= FAR {
@@ -4220,7 +4263,7 @@ impl Lifter<'_> {
                 }
                 _ => self.far_exit_stmts()?,
             };
-            self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: stmts, else_body: Vec::new(), after: After::Unknown });
+            self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: stmts, else_body: Vec::new(), after: After::Unknown, at });
             return Ok(then_index);
         }
         let end_pc = exits[0];
@@ -4236,7 +4279,7 @@ impl Lifter<'_> {
             self.kept = true;
             if self.keep {
                 self.loops.last_mut().unwrap().continued = true;
-                self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: vec![Stmt::Continue], else_body: Vec::new(), after: After::Unknown });
+                self.body.push(Stmt::If { cond: tidy_condition(negate(cond)), then_body: vec![Stmt::Continue], else_body: Vec::new(), after: After::Unknown, at });
                 return Ok(then_index);
             }
         }
@@ -4371,7 +4414,7 @@ impl Lifter<'_> {
             }
         }
         let after = if else_range.is_none() && then_returns { self.after(then_index, then_end) } else { After::Unknown };
-        self.body.push(Stmt::If { cond: tidy_condition(cond), then_body, else_body, after });
+        self.body.push(Stmt::If { cond: tidy_condition(cond), then_body, else_body, after, at });
         Ok(join)
     }
 
@@ -4666,8 +4709,8 @@ impl Lifter<'_> {
             Ok(Some(expr)) => {
                 if self.regions == 0 {
                     for (local, value) in std::mem::take(&mut self.hoisted) {
-                        self.body.push(Stmt::Local { locals: vec![local], values: Vec::new() });
-                        self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![value] });
+                        self.body.push(Stmt::Local { locals: vec![local], values: Vec::new().into() });
+                        self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![value].into() });
                     }
                 }
                 match target {
@@ -5136,7 +5179,7 @@ impl Lifter<'_> {
         }
         self.flush()?;
         let flag = self.new_local(u8::MAX, self.pc);
-        self.body.push(Stmt::Local { locals: vec![flag], values: vec![Expr::Bool(false)] });
+        self.body.push(Stmt::Local { locals: vec![flag], values: vec![Expr::Bool(false)].into() });
         Ok(Some((pcs, landing, flag)))
     }
 
@@ -5145,7 +5188,7 @@ impl Lifter<'_> {
         let Some(flag) = self.loops.last().and_then(|l| l.flag) else {
             return Err(self.unsupported("a far exit from a loop without its flag"));
         };
-        Ok(vec![Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![Expr::Bool(true)] }, Stmt::Break])
+        Ok(vec![Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![Expr::Bool(true)].into() }, Stmt::Break])
     }
 
     // after a loop with a far exit: the code it skips runs only when the loop ended normally
@@ -5153,7 +5196,7 @@ impl Lifter<'_> {
         let Some((_, landing, flag)) = far else { return Ok(exit) };
         let (landing, flag) = (*landing, *flag);
         if landing == PROPAGATE {
-            self.emit(Stmt::If { cond: Expr::Local(flag), then_body: vec![Stmt::Break], else_body: Vec::new(), after: After::Unknown })?;
+            self.emit(Stmt::If { cond: Expr::Local(flag), then_body: vec![Stmt::Break], else_body: Vec::new(), after: After::Unknown, at: At(0) })?;
             return Ok(exit);
         }
         if landing > exit {
@@ -5179,7 +5222,7 @@ impl Lifter<'_> {
             let body = body?;
             self.slots = before;
             let cond = Expr::Unary(UnOp::Not, Box::new(Expr::Local(flag)));
-            self.emit(Stmt::If { cond, then_body: body, else_body: Vec::new(), after: After::Unknown })?;
+            self.emit(Stmt::If { cond, then_body: body, else_body: Vec::new(), after: After::Unknown, at: At(0) })?;
         }
         Ok(landing)
     }
@@ -5243,12 +5286,13 @@ impl Lifter<'_> {
         let (from, to, step) = (v.next().unwrap(), v.next().unwrap(), v.next().unwrap());
         let step = (step != Expr::Number(1.0)).then_some(step);
         let var = self.new_local(a + 2, self.insns[prep + 1].pc);
+        let line = self.line(self.from.min(prep), prep);
         let mut internal = Regs::default();
         internal.add_range(a as usize, a as usize + 3);
         let breaks = self.breaks_from(prep, exit);
         let far = self.far_exits(prep + 1, back, exit, &breaks, end, exits)?;
         let (body, _, _) = self.loop_body(prep + 1, back, exit, breaks, internal, &[(a + 2, var)], &far, None)?;
-        self.emit(Stmt::NumericFor { var, from, to, step, body })?;
+        self.emit(Stmt::NumericFor { var, from, to, step, body, at: line })?;
         self.after_far(exit, &far, end, exits)
     }
 
@@ -5269,6 +5313,11 @@ impl Lifter<'_> {
         {
             self.flush()?;
         }
+        let start = match self.slots[a as usize] {
+            Slot::Pending(id) => self.pending[self.index_of(id)].from.min(prep),
+            _ => prep,
+        };
+        let line = self.line(start, prep);
         let values = match self.slots[a as usize] {
             Slot::Pending(id) if matches!(self.pending[self.index_of(id)], Pending { reg, span: Span::Many(3), .. } if reg == a) => {
                 // (constants loaded after the call can as well come before it)
@@ -5297,6 +5346,8 @@ impl Lifter<'_> {
         let breaks = self.breaks_from(prep, exit);
         let far = self.far_exits(prep + 1, back, exit, &breaks, end, exits)?;
         let (body, _, _) = self.loop_body(prep + 1, back, exit, breaks, internal, &vars, &far, None)?;
+        let mut values = Values::from(values);
+        values.at = line;
         self.emit(Stmt::GenericFor { vars: vars.iter().map(|v| v.1).collect(), values, body })?;
         self.after_far(exit, &far, end, exits)
     }
@@ -5356,15 +5407,15 @@ impl Lifter<'_> {
         }
         let breaks_if = |s: Option<&Stmt>| matches!(s, Some(Stmt::If { then_body, else_body, .. }) if matches!(then_body[..], [Stmt::Break]) && else_body.is_empty());
         let stmt = if breaks_if(body.first()) {
-            let Stmt::If { cond, .. } = body.remove(0) else { unreachable!() };
-            Stmt::While { cond: tidy_condition(negate(cond)), body }
+            let Stmt::If { cond, at, .. } = body.remove(0) else { unreachable!() };
+            Stmt::While { cond: tidy_condition(negate(cond)), body, at }
         } else if !continued && breaks_if(body.last()) {
             let Some(Stmt::If { cond, .. }) = body.pop() else { unreachable!() };
             Stmt::Repeat { body, cond }
         } else if let Some(cond) = trailing_until(&mut body) {
             Stmt::Repeat { body, cond }
         } else {
-            Stmt::While { cond: Expr::Bool(true), body }
+            Stmt::While { cond: Expr::Bool(true), body, at: At(0) }
         };
         self.emit(stmt)?;
         self.after_far(exit, &far, end, exits)
@@ -5541,11 +5592,11 @@ impl Lifter<'_> {
                         declared_deep(stmt, &mut scoped);
                     }
                     let mut pre = na.pre;
-                    pre.push(Stmt::Local { locals: vec![flag], values: vec![first] });
+                    pre.push(Stmt::Local { locals: vec![flag], values: vec![first].into() });
                     let mut inner = nb.pre;
-                    inner.push(Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![nb.pred] });
+                    inner.push(Stmt::Assign { targets: vec![Expr::Local(flag)], values: vec![nb.pred].into() });
                     let guard = if and_like { Expr::Local(flag) } else { not(Expr::Local(flag)) };
-                    pre.push(Stmt::If { cond: guard, then_body: inner, else_body: Vec::new(), after: After::Unknown });
+                    pre.push(Stmt::If { cond: guard, then_body: inner, else_body: Vec::new(), after: After::Unknown, at: At(0) });
                     (pre, Expr::Local(flag))
                 };
                 nodes[a] = Some(CondNode { pre, pred, t: nb.t, f: nb.f });
@@ -6595,7 +6646,7 @@ impl Lifter<'_> {
         // (the reads after the end are this return's own)
         let values = self.take_ignoring(targets, targets)?;
         let values = values.into_iter().map(|o| self.plain(o)).collect::<Result<Vec<_>, _>>()?;
-        self.emit(Stmt::Return(values))
+        self.emit(Stmt::Return(values.into()))
     }
 
     // lifts insns[at..end) as if it were a function body of its own. With `returns`, a jump
@@ -6657,7 +6708,7 @@ impl Lifter<'_> {
                     // the body up to the LOADNIL, falling off it with no values
                     Some(t) => {
                         l.block(at, t, &[l.pc_at(t)])?;
-                        if inline::ends_in_return(&l.body) { Ok(()) } else { l.emit(Stmt::Return(vec![Expr::Nil; targets.len()])) }
+                        if inline::ends_in_return(&l.body) { Ok(()) } else { l.emit(Stmt::Return(vec![Expr::Nil; targets.len()].into())) }
                     }
                     None => {
                         l.block(at, end, &exits)?;
@@ -6918,7 +6969,7 @@ impl Lifter<'_> {
         }
         self.keep_read_before(at, end)?;
         let n = sub.targets.len();
-        let call = Expr::Call { func: Box::new(func), args, multret: sub.many || n > 1 };
+        let call = Expr::Call { func: Box::new(func), args, multret: sub.many || n > 1, at: At(0) };
         match n {
             0 => self.emit(Stmt::Call(call)),
             1 => self.write(sub.targets[0], call),

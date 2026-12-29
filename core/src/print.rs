@@ -164,6 +164,8 @@ pub struct Style {
     pub blank_lines: bool,
     // where a function was and what it uses from outside, above its code (see about.rs)
     pub function_comments: bool,
+    // the line each statement was on in the source, after it
+    pub line_comments: bool,
     // how long a line may get, indentation included (a tab counts as 4), where it can be broken.
     // 0 for the usual: some 100 characters of code
     pub width: u16,
@@ -197,6 +199,7 @@ impl Default for Style {
             indent: 0,
             blank_lines: false,
             function_comments: false,
+            line_comments: false,
             width: 0,
             short_tables: false,
             hex: false,
@@ -994,7 +997,7 @@ impl Printer<'_> {
                 self.if_chain(cond, then_body, else_body, indent, &mut out);
                 out
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 let cond = self.condition(cond, indent);
                 let mut out = if cond.starts_with('\n') { format!("while{cond}do\n") } else { format!("while {cond} do\n") };
                 self.block(body, indent + 1, &mut out);
@@ -1011,7 +1014,7 @@ impl Printer<'_> {
                 out.push_str(&format!("until {cond}"));
                 out
             }
-            Stmt::NumericFor { var, from, to, step, body } => {
+            Stmt::NumericFor { var, from, to, step, body, .. } => {
                 let (from, to) = (self.expr(from, indent), self.expr(to, indent));
                 let step = step.as_ref().map(|s| format!(", {}", self.expr(s, indent))).unwrap_or_default();
                 let var = self.declare_maybe_unused(*var, "v");
@@ -1068,6 +1071,16 @@ impl Printer<'_> {
         }
     }
 
+    // the line a statement was on in the source, 0 when that isn't known
+    fn line_of(&self, stmt: &Stmt) -> u32 {
+        match stmt {
+            Stmt::Local { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } => values.at.0,
+            Stmt::Call(Expr::Call { at, .. } | Expr::MethodCall { at, .. }) | Stmt::If { at, .. } | Stmt::While { at, .. } | Stmt::NumericFor { at, .. } => at.0,
+            Stmt::LocalFunction { closure, .. } => self.about[closure.proto].line,
+            _ => 0,
+        }
+    }
+
     fn if_chain(&mut self, cond: &Expr, then_body: &[Stmt], else_body: &[Stmt], indent: usize, out: &mut String) {
         let pad = "\t".repeat(indent);
         let cond = self.condition(cond, indent);
@@ -1075,10 +1088,17 @@ impl Printer<'_> {
         self.branch(then_body, indent + 1, out);
         match else_body {
             [] => {}
-            [Stmt::If { cond, then_body, else_body, .. }] => {
+            [stmt @ Stmt::If { cond, then_body, else_body, .. }] => {
                 out.push_str(&pad);
+                let start = out.len();
                 out.push_str("else");
-                return self.if_chain(cond, then_body, else_body, indent, out);
+                self.if_chain(cond, then_body, else_body, indent, out);
+                let line = self.line_of(stmt);
+                if self.style.line_comments && line > 0 {
+                    let end = start + out[start..].find('\n').unwrap();
+                    out.insert_str(end, &format!(" -- {line}"));
+                }
+                return;
             }
             body => {
                 out.push_str(&pad);
@@ -1149,8 +1169,21 @@ impl Printer<'_> {
                 out.insert(end, ';');
             }
             out.push_str(&pad);
-            out.push_str(&text);
-            previous_end = Some(out.len());
+            let line = if self.style.line_comments { self.line_of(stmt) } else { 0 };
+            if line > 0 {
+                // (after its first line, and after the `;` it may still get)
+                let first = text.find('\n').unwrap_or(text.len());
+                out.push_str(&text[..first]);
+                previous_end = Some(out.len());
+                out.push_str(&format!(" -- {line}"));
+                out.push_str(&text[first..]);
+                if first < text.len() {
+                    previous_end = Some(out.len());
+                }
+            } else {
+                out.push_str(&text);
+                previous_end = Some(out.len());
+            }
             out.push('\n');
         }
     }
@@ -1204,7 +1237,7 @@ impl Printer<'_> {
         let truncated = matches!(
             expr,
             Expr::VarArg { multret: false } | Expr::Call { multret: false, .. } | Expr::MethodCall { multret: false, .. }
-        ) && !matches!(expr, Expr::MethodCall { object, method, args, multret } if self.interpolation(object, method, args, *multret).is_some());
+        ) && !matches!(expr, Expr::MethodCall { object, method, args, multret, .. } if self.interpolation(object, method, args, *multret).is_some());
         let text = self.expr(expr, indent);
         if truncated { format!("({text})") } else { text }
     }
@@ -1216,7 +1249,7 @@ impl Printer<'_> {
 
     fn prefix(&mut self, expr: &Expr, indent: usize) -> String {
         // `(`{a}`):upper()`: an interpolated string can't be called or indexed bare
-        let interpolated = matches!(expr, Expr::MethodCall { object, method, args, multret } if self.interpolation(object, method, args, *multret).is_some());
+        let interpolated = matches!(expr, Expr::MethodCall { object, method, args, multret, .. } if self.interpolation(object, method, args, *multret).is_some());
         let wrap = !is_prefix(expr) || interpolated;
         self.operand(expr, wrap, indent)
     }
@@ -1262,7 +1295,7 @@ impl Printer<'_> {
                 let func = self.prefix(func, indent);
                 self.arguments(func, args, indent)
             }
-            Expr::MethodCall { object, method, args, multret } if let Some(parts) = self.interpolation(object, method, args, *multret) => {
+            Expr::MethodCall { object, method, args, multret, .. } if let Some(parts) = self.interpolation(object, method, args, *multret) => {
                 let mut out = String::from("`");
                 // (not broken in there)
                 let width = std::mem::take(&mut self.style.width);

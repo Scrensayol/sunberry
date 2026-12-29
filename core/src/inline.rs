@@ -947,7 +947,7 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         let (body, sunk) = returns.get_or_init(|| {
             let mut body = if ctx.makes_of(callee, alt).is_empty() { raw.body.clone() } else { self::named(&raw.body, None).0 };
             if !ends_in_return(&body) {
-                body.push(Stmt::Return(Vec::new()));
+                body.push(Stmt::Return(Vec::new().into()));
             }
             let body = normalize(&body);
             (body.clone(), sink(body))
@@ -1125,7 +1125,7 @@ fn forwarded_body(ctx: &Ctx, callee: usize, alt: Option<usize>, raw: &Raw) -> Op
         {
             let e = e.clone();
             stmts.truncate(n - 2);
-            stmts.push(Stmt::Return(vec![e]));
+            stmts.push(Stmt::Return(vec![e].into()));
             changed = true;
         }
         changed
@@ -1141,7 +1141,7 @@ fn forwarded_body(ctx: &Ctx, callee: usize, alt: Option<usize>, raw: &Raw) -> Op
 // Statements, and the values they end with, where a closure called right away is in a local first
 fn named(stmts: &[Stmt], values: Option<&[Expr]>) -> (Vec<Stmt>, Vec<Expr>) {
     let mut out = stmts.to_vec();
-    out.extend(values.map(|v| Stmt::Return(v.to_vec())));
+    out.extend(values.map(|v| Stmt::Return(v.to_vec().into())));
     // (numbers no function has that many locals to reach)
     let mut next = 1 << 30;
     crate::name_called_closures(&mut out, &mut || {
@@ -1150,9 +1150,9 @@ fn named(stmts: &[Stmt], values: Option<&[Expr]>) -> (Vec<Stmt>, Vec<Expr>) {
     });
     let values = match values.and_then(|_| out.pop()) {
         Some(Stmt::Return(values)) => values,
-        _ => Vec::new(),
+        _ => Default::default(),
     };
-    (out, values)
+    (out, values.to_vec())
 }
 
 // The callee as its inlined copy is laid out: an early `return` jumps to the end, so what
@@ -1241,7 +1241,7 @@ fn sink(mut body: Vec<Stmt>) -> Vec<Stmt> {
             }
             sink(b)
         };
-        body.push(Stmt::If { cond, then_body: with(then_body), else_body: with(else_body), after: After::Unknown });
+        body.push(Stmt::If { cond, then_body: with(then_body), else_body: with(else_body), after: After::Unknown, at: crate::ast::At(0) });
     } else if let Some(Stmt::If { then_body, else_body, .. }) = body.last_mut() {
         *then_body = sink(std::mem::take(then_body));
         *else_body = sink(std::mem::take(else_body));
@@ -1251,9 +1251,9 @@ fn sink(mut body: Vec<Stmt>) -> Vec<Stmt> {
 
 fn if_stmt(cond: Expr, t: Vec<Stmt>, e: Vec<Stmt>) -> Stmt {
     if t.is_empty() && !e.is_empty() {
-        Stmt::If { cond: Expr::Unary(UnOp::Not, Box::new(cond)), then_body: e, else_body: t, after: After::Unknown }
+        Stmt::If { cond: Expr::Unary(UnOp::Not, Box::new(cond)), then_body: e, else_body: t, after: After::Unknown, at: crate::ast::At(0) }
     } else {
-        Stmt::If { cond, then_body: t, else_body: e, after: After::Unknown }
+        Stmt::If { cond, then_body: t, else_body: e, after: After::Unknown, at: crate::ast::At(0) }
     }
 }
 
@@ -1783,12 +1783,12 @@ impl Matcher<'_> {
             (Expr::Global(a), Expr::Global(b)) => a == b,
             (Expr::VarArg { multret: a }, Expr::VarArg { multret: b }) => a == b,
             (Expr::Index(a, b), Expr::Index(c, d)) => self.expr(a, c) && self.expr(b, d),
-            (Expr::Call { func: f, args: a, multret: m }, Expr::Call { func: g, args: b, multret: n }) => {
+            (Expr::Call { func: f, args: a, multret: m, .. }, Expr::Call { func: g, args: b, multret: n, .. }) => {
                 m == n && self.expr(f, g) && self.list(a, b)
             }
             (
-                Expr::MethodCall { object: o, method: x, args: a, multret: m },
-                Expr::MethodCall { object: p, method: y, args: b, multret: n },
+                Expr::MethodCall { object: o, method: x, args: a, multret: m, .. },
+                Expr::MethodCall { object: p, method: y, args: b, multret: n, .. },
             ) => m == n && x == y && self.expr(o, p) && self.list(a, b),
             (Expr::Binary(o1, a, b), Expr::Binary(o2, c, d)) => {
                 if o1 != o2 {
@@ -2045,11 +2045,11 @@ impl Matcher<'_> {
                 (self.binds, self.map, self.taken) = saved;
                 self.cond(&Expr::Unary(UnOp::Not, Box::new(c.clone())), d) && self.stmts(e, u) && self.stmts(t, f)
             }
-            (Stmt::While { cond: c, body: a }, Stmt::While { cond: d, body: b }) => self.cond(c, d) && self.stmts(a, b),
+            (Stmt::While { cond: c, body: a, .. }, Stmt::While { cond: d, body: b, .. }) => self.cond(c, d) && self.stmts(a, b),
             (Stmt::Repeat { body: a, cond: c }, Stmt::Repeat { body: b, cond: d }) => self.stmts(a, b) && self.cond(c, d),
             (
-                Stmt::NumericFor { var: v, from: f1, to: t1, step: s1, body: a },
-                Stmt::NumericFor { var: w, from: f2, to: t2, step: s2, body: b },
+                Stmt::NumericFor { var: v, from: f1, to: t1, step: s1, body: a, .. },
+                Stmt::NumericFor { var: w, from: f2, to: t2, step: s2, body: b, .. },
             ) => {
                 self.expr(f1, f2)
                     && self.expr(t1, t2)

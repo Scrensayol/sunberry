@@ -41,6 +41,19 @@ fn function_comments() {
 }
 
 #[test]
+fn line_comments() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../luau-lifter/tests/cases/control_flow.luau")).unwrap();
+    let line = |n: &str| source.lines().nth(n.parse::<usize>().unwrap() - 1).unwrap().trim().to_string();
+    let text = case("control_flow.O2g2", Style { line_comments: true, ..Style::default() });
+    let mut seen = 0;
+    // (with its local names, most statements are as they were)
+    for l in text.lines().filter_map(|l| l.trim().rsplit_once(" -- ")).filter(|(code, _)| code.starts_with("if ") || code.starts_with("elseif ") || code.starts_with("return ")) {
+        seen += usize::from(line(l.1) == l.0);
+    }
+    assert!(seen > 8, "{seen} in {text}");
+}
+
+#[test]
 fn width_tables_and_hex() {
     let source = |style| case("loop_exits.O1g1", style);
     let longest = |t: &str| t.lines().map(|l| l.replace('\t', "    ").len()).max().unwrap();
@@ -63,10 +76,11 @@ fn every_case_in_every_style() {
         Style { loose_types: true, ..plain },
         Style { width: 60, hex: true, ..plain },
         Style { short_tables: true, ..plain },
+        Style { line_comments: true, ..plain },
     ];
     let mut cases = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter_map(|f| f.strip_suffix(".luauc").map(String::from)).collect::<Vec<_>>();
     cases.sort();
-    let mut changed = [0; 7];
+    let mut changed = [0; 8];
     for name in &cases {
         let before = std::panic::catch_unwind(|| case(name, plain));
         let Ok(before) = before else { continue };
@@ -79,6 +93,9 @@ fn every_case_in_every_style() {
         // only comments, blank lines and indentation differ
         let code = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("-- ")).map(String::from).collect::<Vec<_>>();
         assert_eq!(code(&laid_out), code(&before), "{name}");
+        // (nothing but the comments: no string in the cases ends like one)
+        let without = |t: &str| t.lines().map(|l| l.rsplit_once(" -- ").filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(l, |(code, _)| code)).collect::<Vec<_>>().join("\n");
+        assert_eq!(without(&case(name, styles[7])), without(&before), "{name}");
         // broken in other places, but the same words
         let words = |t: &str| t.split_whitespace().collect::<String>().replace(",}", "}");
         assert_eq!(words(&case(name, styles[6])), words(&before), "{name}");

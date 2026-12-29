@@ -116,6 +116,7 @@ pub struct Naming<'a> {
 
 pub fn decompile_with(data: &[u8], key: u8, script: Naming) -> Result<String, Error> {
     let mut chunk = bytecode::read(data, key)?;
+    chunk.want_lines = script.style.line_comments;
     validate::validate(&chunk)?;
     if chunk.protos.iter().any(bytecode::Proto::debug_info_lies) {
         chunk.protos.iter_mut().for_each(bytecode::Proto::strip_debug_info);
@@ -836,7 +837,7 @@ pub(crate) fn name_called_closures(body: &mut Vec<ast::Stmt>, local: &mut dyn Fn
         }
         let n = found.len();
         for (k, (local, closure)) in found.into_iter().enumerate() {
-            body.insert(i + k, Stmt::Local { locals: vec![local], values: vec![closure] });
+            body.insert(i + k, Stmt::Local { locals: vec![local], values: vec![closure].into() });
         }
         i += n + 1;
     }

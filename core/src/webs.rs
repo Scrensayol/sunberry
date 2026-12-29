@@ -270,7 +270,7 @@ impl Flow {
                 let e = self.block(else_body, s);
                 join(t, e)
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 let mut exit = None;
                 let breaks = self.rounds(stmt, s, &mut |f, head| {
                     f.expr(cond, &head);
@@ -858,7 +858,7 @@ fn declare(body: &mut Vec<Stmt>, wanted: &HashSet<u32>, carried: &HashMap<u32, H
         }
     }
     for (i, l) in before.into_iter().rev() {
-        body.insert(i, Stmt::Local { locals: vec![l], values: Vec::new() });
+        body.insert(i, Stmt::Local { locals: vec![l], values: Vec::new().into() });
     }
 }
 

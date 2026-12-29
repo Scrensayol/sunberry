@@ -527,11 +527,11 @@ fn gathered(stmt: &Stmt, copies: usize, names: &mut u32) -> Option<Vec<Stmt>> {
     let mut part = parts[0].clone();
     fill(&mut part, var, &plan, &mut (0, 0));
     let start = match stmt {
-        Stmt::Local { locals, .. } => Stmt::Local { locals: locals.clone(), values: vec![rest.clone()] },
+        Stmt::Local { locals, .. } => Stmt::Local { locals: locals.clone(), values: vec![rest.clone()].into() },
         _ if *rest == target => Stmt::Do(Vec::new()),
-        _ => Stmt::Assign { targets: vec![target.clone()], values: vec![rest.clone()] },
+        _ => Stmt::Assign { targets: vec![target.clone()], values: vec![rest.clone()].into() },
     };
-    let step = Stmt::Assign { targets: vec![target.clone()], values: vec![Expr::Binary(*op, Box::new(target), Box::new(part))] };
+    let step = Stmt::Assign { targets: vec![target.clone()], values: vec![Expr::Binary(*op, Box::new(target), Box::new(part))].into() };
     let mut out = vec![start, plan.around(var, vec![step], copies)];
     out.retain(|s| !matches!(s, Stmt::Do(b) if b.is_empty()));
     Some(out)
@@ -663,6 +663,7 @@ impl Plan {
             to: Expr::Number(self.from + (copies - 1) as f64 * self.step),
             step: (self.step != 1.0).then_some(Expr::Number(self.step)),
             body,
+            at: crate::ast::At(0),
         }
     }
 }
@@ -708,11 +709,11 @@ fn same(a: &Expr, b: &Expr, c: usize, holes: &mut Holes, at: &mut (usize, usize)
             same(a2, b2, c, holes, at)?;
             same(a3, b3, c, holes, at)
         }
-        (Expr::Call { func: f, args: x, multret: m }, Expr::Call { func: g, args: y, multret: n }) if m == n => {
+        (Expr::Call { func: f, args: x, multret: m, .. }, Expr::Call { func: g, args: y, multret: n, .. }) if m == n => {
             same(f, g, c, holes, at)?;
             list(x, y, holes, at)
         }
-        (Expr::MethodCall { object: f, method: k, args: x, multret: m }, Expr::MethodCall { object: g, method: l, args: y, multret: n }) if m == n && k == l => {
+        (Expr::MethodCall { object: f, method: k, args: x, multret: m, .. }, Expr::MethodCall { object: g, method: l, args: y, multret: n, .. }) if m == n && k == l => {
             same(f, g, c, holes, at)?;
             list(x, y, holes, at)
         }
@@ -770,7 +771,7 @@ fn same_stmt(a: &Stmt, b: &Stmt, c: usize, holes: &mut Holes, at: &mut (usize, u
             body(t, u, holes, at)?;
             body(e, f, holes, at)
         }
-        (Stmt::NumericFor { var: v, from: f, to: t, step: s, body: x }, Stmt::NumericFor { var: w, from: g, to: u, step: r, body: y }) => {
+        (Stmt::NumericFor { var: v, from: f, to: t, step: s, body: x, .. }, Stmt::NumericFor { var: w, from: g, to: u, step: r, body: y, .. }) => {
             same(f, g, c, holes, at)?;
             same(t, u, c, holes, at)?;
             match (s, r) {
@@ -786,7 +787,7 @@ fn same_stmt(a: &Stmt, b: &Stmt, c: usize, holes: &mut Holes, at: &mut (usize, u
             holes.locals[c].extend(v.iter().copied().zip(w.iter().copied()));
             body(a, b, holes, at)
         }
-        (Stmt::While { cond: x, body: a }, Stmt::While { cond: y, body: b }) => {
+        (Stmt::While { cond: x, body: a, .. }, Stmt::While { cond: y, body: b, .. }) => {
             same(x, y, c, holes, at)?;
             body(a, b, holes, at)
         }
@@ -867,7 +868,7 @@ fn fill_stmt(s: &mut Stmt, var: u32, plan: &Plan, at: &mut (usize, usize)) {
             values.iter_mut().for_each(|v| fill(v, var, plan, at));
             body.iter_mut().for_each(|s| fill_stmt(s, var, plan, at));
         }
-        Stmt::While { cond, body } => {
+        Stmt::While { cond, body, .. } => {
             fill(cond, var, plan, at);
             body.iter_mut().for_each(|s| fill_stmt(s, var, plan, at));
         }
