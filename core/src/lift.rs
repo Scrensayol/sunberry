@@ -10,6 +10,8 @@
 
 use crate::map::{HashMap, HashSet};
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 use crate::{
     Error,
@@ -38,15 +40,59 @@ enum Span {
     All,
 }
 
+// Shared so a speculative lift's snapshot clones an expression tree in O(1) instead of
+// copying however long it has grown (a chain of one-line operations can be thousands deep).
+#[derive(Debug)]
+struct SharedExpr(Rc<Expr>);
+
+impl Clone for SharedExpr {
+    fn clone(&self) -> Self {
+        SharedExpr(self.0.clone())
+    }
+}
+
+impl Deref for SharedExpr {
+    type Target = Expr;
+    fn deref(&self) -> &Expr {
+        &self.0
+    }
+}
+
+impl DerefMut for SharedExpr {
+    fn deref_mut(&mut self) -> &mut Expr {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Expr> for SharedExpr {
+    fn from(e: Expr) -> Self {
+        SharedExpr(Rc::new(e))
+    }
+}
+
+impl PartialEq<Expr> for SharedExpr {
+    fn eq(&self, other: &Expr) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl SharedExpr {
+    fn into_inner(self) -> Expr {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Value {
-    Expr(Expr),
+    Expr(SharedExpr),
     // fields in the order their stores ran (Luau flushes positional values before each keyed
     // one, so that is the source order), how many positional values there are so far, and where the
-    // last field a store made ends: the rest are constants from a DUPTABLE's template
-    Table(Vec<Field>, u32, usize),
+    // last field a store made ends: the rest are constants from a DUPTABLE's template.
+    // Shared so closing a snapshot doesn't copy a table being built field by field; a real
+    // store copies it with make_mut only if a snapshot still sees the old fields.
+    Table(Rc<Vec<Field>>, u32, usize),
     // NAMECALL's method and self, waiting for their CALL
-    Method(Expr, Vec<u8>),
+    Method(SharedExpr, Vec<u8>),
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +136,7 @@ struct Lifter<'a> {
     emitted_id: u64,
     body: Vec<Stmt>,
     // statements taken off the end of `body` by an inlined call's optimization (see
-    // `call_inlined`), with the position they were at
+    // `call_inlined`), with the position they were at: only of the body being lifted now
     popped: Vec<(usize, Stmt)>,
     names: Vec<Option<Vec<u8>>>,
     regs: Vec<(u8, Put)>,
@@ -1420,12 +1466,12 @@ impl Lifter<'_> {
                 Span::All => return Err(self.unsupported("a value list can't become a local")),
             };
             let value = match pending.value {
-                Value::Expr(e) => e,
-                Value::Table(fields, ..) => table(fields),
+                Value::Expr(e) => e.into_inner(),
+                Value::Table(fields, ..) => table(Rc::unwrap_or_clone(fields)),
                 // the object becomes a local; CALL still knows the method from `namecall`
                 Value::Method(object, _) => {
                     self.slots[pending.reg as usize + 1] = Slot::Free;
-                    object
+                    object.into_inner()
                 }
             };
             let locals = (0..width)
@@ -1441,7 +1487,7 @@ impl Lifter<'_> {
             if self.keep
                 && self.nested == 0
                 && let [local] = locals[..]
-                && self.may_be_bare(&Value::Expr(value.clone()))
+                && self.may_be_bare(&Value::Expr(value.clone().into()))
                 && !self.live_in.get(self.at).is_some_and(|live| live.has(pending.reg))
                 && self.is_next_for_variable(pending.reg, self.at)
             {
@@ -1456,6 +1502,68 @@ impl Lifter<'_> {
         }
         kept.append(&mut self.pending);
         self.pending = kept;
+        Ok(())
+    }
+
+    // The metadata of flushing pending values into locals, without materializing them into
+    // statements. A sandbox restores its caller's snapshot after every candidate, so the
+    // flushed statements it would put in the outer body are thrown away; skipping their
+    // owned expressions avoids copying a long pending expression or a large table that a
+    // snapshot still shares.
+    #[track_caller]
+    fn flush_names(&mut self) -> Result<(), Error> {
+        if self.trace && !self.pending.is_empty() {
+            eprintln!("       flush names {}", self.pending.len());
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            let width = match pending.span {
+                Span::One => 1,
+                Span::Many(n) => n,
+                Span::All => return Err(self.unsupported("a value list can't become a local")),
+            };
+            if matches!(pending.value, Value::Method(..)) {
+                self.slots[pending.reg as usize + 1] = Slot::Free;
+            }
+            let maybe = match &pending.value {
+                Value::Expr(e) => self.may_be_bare(&Value::Expr(e.clone())),
+                Value::Method(object, _) => self.may_be_bare(&Value::Expr(object.clone())),
+                Value::Table(..) => false,
+            };
+            let closure = match &pending.value {
+                Value::Expr(e) => match &**e {
+                    Expr::Closure(c) => Some((c.proto, c.captures.clone())),
+                    _ => None,
+                },
+                Value::Method(object, _) => match &**object {
+                    Expr::Closure(c) => Some((c.proto, c.captures.clone())),
+                    _ => None,
+                },
+                Value::Table(..) => None,
+            };
+            let locals = (0..width)
+                .map(|i| {
+                    let reg = pending.reg + i;
+                    let local = self.new_local(reg, self.pc);
+                    self.regs[local as usize].1 = pending.put;
+                    self.slots[reg as usize] = Slot::Local(local);
+                    local
+                })
+                .collect::<Vec<_>>();
+            if self.keep
+                && self.nested == 0
+                && let [local] = locals[..]
+                && maybe
+                && !self.live_in.get(self.at).is_some_and(|live| live.has(pending.reg))
+                && self.is_next_for_variable(pending.reg, self.at)
+            {
+                self.bare.push(local);
+            }
+            if let (Some((proto, captures)), [local]) = (closure, &locals[..]) {
+                self.made.push((proto, *local, captures));
+            } else if let [local] = locals[..] {
+                self.declared.push((local, pending.reg, pending.from, pending.to));
+            }
+        }
         Ok(())
     }
 
@@ -1590,10 +1698,12 @@ impl Lifter<'_> {
             _ => return true,
         };
         match value {
-            Value::Expr(Expr::Global(g)) => GLOBALS.contains(&&g[..]),
-            Value::Expr(Expr::Index(t, _)) => matches!(t.as_ref(), Expr::Global(g) if LIBRARIES.contains(&&g[..])),
-            Value::Expr(Expr::Local(_) | Expr::Upvalue(_)) => true,
-            Value::Expr(_) => false,
+            Value::Expr(e) => match &**e {
+                Expr::Global(g) => GLOBALS.contains(&&g[..]),
+                Expr::Index(t, _) => matches!(t.as_ref(), Expr::Global(g) if LIBRARIES.contains(&&g[..])),
+                Expr::Local(_) | Expr::Upvalue(_) => true,
+                _ => false,
+            },
             _ => true,
         }
     }
@@ -1781,7 +1891,7 @@ impl Lifter<'_> {
             // global or a new closure evaluated after the copy can't change it)
             let runs_code = |j: usize| !matches!(&self.pending[j].value, Value::Expr(e) if calls_nothing(e));
             let volatile = used.iter().copied().filter(|&i| Some(i) != newest && !is_func(i)).filter(|&i| {
-                matches!(&self.pending[i].value, Value::Expr(Expr::Local(l)) if self.by_ref[*l as usize])
+                matches!(&self.pending[i].value, Value::Expr(e) if matches!(&**e, Expr::Local(l) if self.by_ref[*l as usize]))
                     && used.iter().any(|&j| j > i && !is_func(j) && runs_code(j))
             }).max();
             match volatile {
@@ -1850,15 +1960,15 @@ impl Lifter<'_> {
                     if let Value::Expr(e) = &pending.value
                         && duplicable(e)
                     {
-                        taken.push((reg, e.clone()));
+                        taken.push((reg, (**e).clone()));
                     }
                     out.push(match pending.value {
-                        Value::Expr(e) => Operand::Expr(e),
-                        Value::Table(fields, ..) => Operand::Expr(table(fields)),
+                        Value::Expr(e) => Operand::Expr(e.into_inner()),
+                        Value::Table(fields, ..) => Operand::Expr(table(Rc::unwrap_or_clone(fields))),
                         Value::Method(object, method) => {
                             self.slots[reg as usize + 1] = Slot::Free;
                             skip_to = reg as usize + 2;
-                            Operand::Method(object, method)
+                            Operand::Method(object.into_inner(), method)
                         }
                     });
                 }
@@ -1919,7 +2029,7 @@ impl Lifter<'_> {
             }
             None => {
                 self.slots[reg as usize] = Slot::Free;
-                self.push(reg, Span::One, Value::Expr(expr))
+                self.push(reg, Span::One, Value::Expr(expr.into()))
             }
         }
     }
@@ -2195,6 +2305,7 @@ impl Lifter<'_> {
                     let rank = |k: &Expr| order.and_then(|o| o.iter().position(|x| x == k));
                     self.pending[table_index].to = self.at;
                     if let Value::Table(fields, _, stored) = &mut self.pending[table_index].value {
+                        let fields = Rc::make_mut(fields);
                         // (never before another store: `{b = f(), a = g(), b = h()}` has b in its place already)
                         let at = rank(&key).and_then(|r| fields.iter().position(|f| matches!(f, Field::Keyed(k, _) if rank(k).is_some_and(|r2| r2 > r))));
                         let at = at.unwrap_or(fields.len()).max(*stored);
@@ -2659,7 +2770,7 @@ impl Lifter<'_> {
                     Slot::Pending(id) if b == a => {
                         let index = self.index_of(id);
                         let pending = &mut self.pending[index];
-                        let Value::Expr(object) = std::mem::replace(&mut pending.value, Value::Expr(Expr::Nil)) else {
+                        let Value::Expr(object) = std::mem::replace(&mut pending.value, Value::Expr(Expr::Nil.into())) else {
                             return Err(self.unsupported("NAMECALL on a value that isn't an expression"));
                         };
                         if pending.span != Span::One {
@@ -2684,7 +2795,7 @@ impl Lifter<'_> {
                         self.next_id += 1;
                         self.slots[a as usize] = Slot::Pending(id);
                         self.slots[a as usize + 1] = Slot::Pending(id);
-                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l), method), put: Put::Computed, from: at, to: at, complete: usize::MAX });
+                        self.pending.insert(index, Pending { id, reg: a, span: Span::One, value: Value::Method(Expr::Local(l).into(), method), put: Put::Computed, from: at, to: at, complete: usize::MAX });
                     }
                     _ => return Err(self.unsupported("NAMECALL on an object that is neither a local nor in its base")),
                 }
@@ -2724,7 +2835,7 @@ impl Lifter<'_> {
                 match c {
                     1 => self.emit(Stmt::Call(call))?,
                     2 => self.write(a, call)?,
-                    0 => self.push(a, Span::All, Value::Expr(call))?,
+                    0 => self.push(a, Span::All, Value::Expr(call.into()))?,
                     n => match self.spread(at, a, n - 1) {
                         Some(targets) => {
                             self.bare.retain(|&l| !targets.contains(&Expr::Local(l)));
@@ -2840,7 +2951,7 @@ impl Lifter<'_> {
             }
             SETLIST => self.set_list(a, b, c, i.aux)?,
             GETVARARGS => match b {
-                0 => self.push(a, Span::All, Value::Expr(Expr::VarArg { multret: true }))?,
+                0 => self.push(a, Span::All, Value::Expr(Expr::VarArg { multret: true }.into()))?,
                 2 => self.write(a, Expr::VarArg { multret: false })?,
                 n => self.results(a, n - 1, Expr::VarArg { multret: true })?,
             },
@@ -2883,7 +2994,7 @@ impl Lifter<'_> {
             self.clear(r)?;
         }
         if regs.clone().all(|r| self.slots[r as usize] == Slot::Free) {
-            return self.push(reg, Span::Many(count), Value::Expr(expr));
+            return self.push(reg, Span::Many(count), Value::Expr(expr.into()));
         }
         if regs.clone().any(|r| matches!(self.slots[r as usize], Slot::Pending(_))) {
             self.flush()?;
@@ -2900,7 +3011,7 @@ impl Lifter<'_> {
     fn new_table(&mut self, reg: u8, fields: Vec<Field>) -> Result<(), Error> {
         self.clear(reg)?;
         match self.slots[reg as usize] {
-            Slot::Free => self.push(reg, Span::One, Value::Table(fields, 0, 0))?,
+            Slot::Free => self.push(reg, Span::One, Value::Table(Rc::new(fields), 0, 0))?,
             _ => self.write(reg, table(fields))?,
         }
         // (ids come back when a try is taken back: what an earlier table left under this one isn't
@@ -2938,6 +3049,7 @@ impl Lifter<'_> {
                 let index = self.index_of(table_id);
                 self.pending[index].to = self.at;
                 let Value::Table(fields, positional, stored) = &mut self.pending[index].value else { unreachable!() };
+                let fields = Rc::make_mut(fields);
                 for value in values {
                     *positional += 1;
                     fields.push(Field::Positional(value));
@@ -3101,9 +3213,11 @@ impl Lifter<'_> {
     // lifts into a fresh statement list, which it returns; the current one is put back
     // whatever happens, so a failed attempt can be retried another way
     fn sub_body(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Vec<Stmt>, Error> {
-        let outer = std::mem::take(&mut self.body);
+        let (outer, popped) = (std::mem::take(&mut self.body), self.popped.len());
         let result = f(self);
         let inner = std::mem::replace(&mut self.body, outer);
+        // (what was taken off this body goes with it: the outer one never had it)
+        self.popped.truncate(popped);
         result.map(|_| inner)
     }
 
@@ -3159,12 +3273,17 @@ impl Lifter<'_> {
         self.pending.clone_from(&s.pending);
         self.next_id = s.next_id;
         self.emitted_id = s.emitted_id;
-        if self.popped.len() > s.popped {
-            let (index, stmt) = self.popped[s.popped].clone();
-            self.body.truncate(index);
-            self.body.push(stmt);
+        // (only what was there back then: something emitted since can have been taken off again)
+        let mut end = s.body;
+        let mut taken = Vec::new();
+        for (index, stmt) in self.popped.drain(s.popped.min(self.popped.len())..) {
+            if index < end {
+                end = index;
+                taken.push(stmt);
+            }
         }
-        self.popped.truncate(s.popped);
+        self.body.truncate(end);
+        self.body.extend(taken.into_iter().rev());
         self.body.truncate(s.body);
         self.names.truncate(s.names);
         self.regs.truncate(s.names);
@@ -3231,7 +3350,7 @@ impl Lifter<'_> {
             && *reg == next.a
         {
             let dropped = Expr::Binary(BinOp::And, Box::new(test.pred), Box::new(Expr::Nil));
-            *k = Expr::Binary(BinOp::Or, Box::new(dropped), Box::new(k.clone()));
+            *k = SharedExpr::from(Expr::Binary(BinOp::Or, Box::new(dropped), Box::new((**k).clone())));
             return Ok(Some(1 + used));
         }
         Err(self.unsupported("a dropped test before a constant that isn't a value of its own"))
@@ -4122,7 +4241,7 @@ impl Lifter<'_> {
         // `false` is there first
         let preset = |k: usize| match (first..k).rev().find(|&j| liveness::writes(&self.insns[j]).has(result)) {
             Some(j) => self.insns[j].op == Op::LOADB,
-            None => matches!(self.slots[result as usize], Slot::Pending(id) if matches!(&self.pending[self.index_of(id)].value, Value::Expr(Expr::Bool(_)))),
+            None => matches!(self.slots[result as usize], Slot::Pending(id) if matches!(&self.pending[self.index_of(id)].value, Value::Expr(e) if matches!(**e, Expr::Bool(_)))),
         };
         let own = |i: &Insn| matches!(i.op, Op::JUMPIF | Op::JUMPIFNOT) && i.a == result;
         // (whether what the register holds before each instruction can still be there at the join)
@@ -4248,7 +4367,7 @@ impl Lifter<'_> {
             && !self.inlining_off
         {
             let callees = (first..join_index).filter_map(|k| ctx.callees[self.proto_id].get(&k)).flatten().copied().collect::<Vec<_>>();
-            let closure = self.pending.iter().rposition(|p| p.span == Span::One && matches!(&p.value, Value::Expr(Expr::Closure(c)) if callees.contains(&c.proto)));
+            let closure = self.pending.iter().rposition(|p| p.span == Span::One && matches!(&p.value, Value::Expr(e) if matches!(&**e, Expr::Closure(c) if callees.contains(&c.proto))));
             if let Some(index) = closure {
                 self.flush_oldest(index + 1)?;
             }
@@ -4258,7 +4377,7 @@ impl Lifter<'_> {
         if let Some(l) = target {
             self.slots[result as usize] = Slot::Free;
             if self.live_in[first].has(result) {
-                self.push(result, Span::One, Value::Expr(Expr::Local(l)))?;
+                self.push(result, Span::One, Value::Expr(Expr::Local(l).into()))?;
             }
         }
         // paths that join again get copied into every branch of the expression: past a few
@@ -4304,7 +4423,7 @@ impl Lifter<'_> {
                         if let Some(form) = self.region_form.take() {
                             self.exact.push((self.next_id, expr.clone(), form));
                         }
-                        self.push(result, Span::One, Value::Expr(expr))?;
+                        self.push(result, Span::One, Value::Expr(expr.into()))?;
                         let pushed = self.pending.last_mut().unwrap();
                         (pushed.from, pushed.to) = (from.min(pushed.from), join_index - 1);
                     }
@@ -4393,7 +4512,7 @@ impl Lifter<'_> {
         let fall_captured = self.captured();
         self.rewind(&fork)?;
         if let Some(id) = test.subject {
-            self.push(result, Span::One, Value::Expr(Expr::Tested(id)))?;
+            self.push(result, Span::One, Value::Expr(Expr::Tested(id).into()))?;
         }
         let target = self.idx(self.insns[first].target().unwrap())?;
         let jump = self.value_path(target, join, result, &fork, &base, old, &mut budget)?;
@@ -4504,7 +4623,7 @@ impl Lifter<'_> {
                 let fall_captured = self.captured();
                 self.rewind(&here)?;
                 if let Some(id) = test.subject {
-                    self.push(result, Span::One, Value::Expr(Expr::Tested(id)))?;
+                    self.push(result, Span::One, Value::Expr(Expr::Tested(id).into()))?;
                 }
                 let target = self.idx(insn.target().unwrap())?;
                 let jump = self.value_path(target, join, result, fork, base, old, budget)?;
@@ -4557,8 +4676,8 @@ impl Lifter<'_> {
             Pending { span: Span::One, value: Value::Expr(e), .. } if expr_size(e) > self.region_cap => {
                 Err(self.unsupported("value region too large"))
             }
-            Pending { span: Span::One, value: Value::Expr(e), .. } => Ok(e.clone()),
-            Pending { span: Span::One, value: Value::Table(fields, ..), .. } => Ok(table(fields.clone())),
+            Pending { span: Span::One, value: Value::Expr(e), .. } => Ok((**e).clone()),
+            Pending { span: Span::One, value: Value::Table(fields, ..), .. } => Ok(table(fields.as_ref().clone())),
             _ => Err(self.unsupported("a value region ending in a value list")),
         }
     }
@@ -4903,7 +5022,7 @@ impl Lifter<'_> {
                     self.slots[r as usize] = Slot::Free;
                 }
                 let Value::Expr(e) = pending.value else { return Err(self.unsupported("generic for over a value list")) };
-                vec![e]
+                vec![e.into_inner()]
             }
             _ => {
                 let header = [a, a + 1, a + 2];
@@ -5816,9 +5935,20 @@ impl Lifter<'_> {
         if callee_flow {
             note(why, "callee has control flow");
         }
+        // A function whose body is only a return never starts with a store: after the sandbox
+        // flushed pending values, a store is a statement, while such a callee's copy has none.
+        if raw.body.iter().all(|s| matches!(s, Stmt::Return(_)))
+            && matches!(
+                self.insns[at].op,
+                Op::SETTABLE | Op::SETTABLEKS | Op::SETTABLEN | Op::SETLIST | Op::SETGLOBAL | Op::SETUPVAL | Op::CLOSEUPVALS
+            )
+        {
+            note(why, "a store can't start a copy of a returning function");
+            return Ok(None);
+        }
         // the callee's closure has to be somewhere the call can name it
         let mut named = false;
-        if let Some(index) = self.pending.iter().position(|p| matches!(&p.value, Value::Expr(Expr::Closure(c)) if c.proto == callee)) {
+        if let Some(index) = self.pending.iter().position(|p| matches!(&p.value, Value::Expr(e) if matches!(&**e, Expr::Closure(c) if c.proto == callee))) {
             if self.pending[index].span != Span::One {
                 return Ok(None);
             }
@@ -6217,7 +6347,7 @@ impl Lifter<'_> {
         };
         // values made since the last statement (an argument is evaluated just before the body)
         let fresh = self.pending.iter().filter(|p| p.id >= self.emitted_id).map(|p| p.reg).collect::<Vec<_>>();
-        self.flush()?;
+        self.flush_names()?;
         self.sandbox_from = self.names.len();
         let mut start = HashMap::default();
         for (r, slot) in self.slots.iter().enumerate() {
@@ -6308,11 +6438,11 @@ impl Lifter<'_> {
                 Slot::Pending(id) => {
                     let p = &self.pending[self.index_of(id)];
                     match (&p.span, &p.value) {
-                        (Span::One, Value::Expr(e)) => values.push(e.clone()),
-                        (Span::One, Value::Table(fields, ..)) => values.push(table(fields.clone())),
+                        (Span::One, Value::Expr(e)) => values.push((**e).clone()),
+                        (Span::One, Value::Table(fields, ..)) => values.push(table(fields.as_ref().clone())),
                         (Span::Many(n), Value::Expr(e)) if p.reg == targets[0] && *n as usize == targets.len() => {
                             if r == targets[0] {
-                                values.push(e.clone());
+                                values.push((**e).clone());
                                 many = true;
                             }
                         }
@@ -6337,8 +6467,8 @@ impl Lifter<'_> {
                 continue;
             }
             match (&p.span, &p.value) {
-                (Span::One, Value::Expr(e)) => dropped.push((p.reg, e.clone())),
-                (Span::One, Value::Table(fields, ..)) => dropped.push((p.reg, table(fields.clone()))),
+                (Span::One, Value::Expr(e)) => dropped.push((p.reg, (**e).clone())),
+                (Span::One, Value::Table(fields, ..)) => dropped.push((p.reg, table(fields.as_ref().clone()))),
                 _ => return Ok(None),
             }
         }
@@ -6438,7 +6568,9 @@ impl Lifter<'_> {
         let Some(ctx) = self.inline else { return Ok(()) };
         let calls = self.insns[at..end].iter().any(|i| matches!(i.op, Op::CALL | Op::CALLFB));
         let late = self.pending.iter().rposition(|p| {
-            let Value::Expr(Expr::Upvalue(u)) = p.value else { return false };
+            let Value::Expr(e) = &p.value else { return false };
+            let Expr::Upvalue(u) = &**e else { return false };
+            let u = *u;
             let sets = self.insns[at..end].iter().any(|i| i.op == Op::SETUPVAL && i.b == u);
             // (what a call is given, a list and what's joined get a register of their own)
             let own = self.insns[end..].iter().find(|i| i.target().is_some() || liveness::reads(i).has(p.reg)).is_some_and(|i| matches!(i.op, Op::CALL | Op::CALLFB | Op::CONCAT | Op::SETLIST | Op::RETURN));

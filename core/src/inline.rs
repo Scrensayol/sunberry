@@ -251,6 +251,22 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
     // the functions whose first instruction is on each line, where that isn't one of their own:
     // another function was pasted in there, and a copy of theirs starts with its line too
     let mut pasted_first = HashMap::<u32, Vec<usize>>::default();
+    // The least positive line defined by any descendant, and the protos ordered by line:
+    // answering the two "next line outside this function" questions without scanning all n
+    // protos for each one (quadratic on a chunk of thousands of small functions).
+    let mut line_order = (0..n).map(|q| (chunk.protos[q].line_defined, q)).collect::<Vec<_>>();
+    line_order.sort_unstable();
+    let mut subtree_min = vec![u32::MAX; n];
+    let mut desc_min = vec![u32::MAX; n];
+    for q in 0..n {
+        let line = chunk.protos[q].line_defined;
+        let mut least = if line > 0 { line } else { u32::MAX };
+        for &c in &chunk.protos[q].children {
+            least = least.min(subtree_min[c]);
+            desc_min[q] = desc_min[q].min(subtree_min[c]);
+        }
+        subtree_min[q] = least;
+    }
     for (q, proto) in chunk.protos.iter().enumerate() {
         let Some(lines) = &proto.lines else { continue };
         if proto.is_vararg || proto.code.is_empty() {
@@ -271,14 +287,17 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
             }
             false
         };
-        let next = (0..n).filter(|&o| !inside(o) && chunk.protos[o].line_defined > first).map(|o| chunk.protos[o].line_defined).min().unwrap_or(u32::MAX);
+        let next = line_order[line_order.partition_point(|&(l, _)| l <= first)..]
+            .iter()
+            .find(|&&(_, o)| !inside(o))
+            .map_or(u32::MAX, |&(l, _)| l);
         // (with no inlined function's lines in it, its own lines go as far as its instructions
         // say, whatever order the compiler put them in: an early return can come last)
         let own_only = insns.iter().all(|i| lines[i.pc] >= first && lines[i.pc] < next);
         if last < first || last < next && own_only {
             last = insns.iter().map(|i| lines[i.pc]).filter(|&l| l >= first && l < next).max().unwrap_or(first);
         }
-        if end < first || (0..n).any(|o| o != q && inside(o) && chunk.protos[o].line_defined <= end && chunk.protos[o].line_defined > 0) {
+        if end < first || desc_min[q] <= end {
             hidden[q] = last + 1..next;
         }
         span[q] = last.saturating_sub(first);
@@ -398,6 +417,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         .map(|(x, proto)| (0..proto.num_upvalues as usize).map(|u| resolve(x, u, &site, &captures, 0)).collect())
         .collect();
     // what each function calls through an upvalue, as the functions kept there
+    let held = (0..n).filter(|&q| holder[q].is_some()).collect::<Vec<_>>();
     let mut calls = Vec::with_capacity(n);
     let mut calls_param = Vec::with_capacity(n);
     for f in 0..n {
@@ -410,7 +430,8 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
             None => extras[f].get(u - origin[f].len()).and_then(|&p| holder[p]),
         };
         calls.push(
-            (0..n)
+            held.iter()
+                .copied()
                 .filter(|&q| holder[q].is_some_and(|h| funcs.iter().any(|e| matches!(e, Expr::Upvalue(u) if var(*u as usize) == Some(h)))))
                 .collect(),
         );
@@ -428,7 +449,8 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
                 called(stmt, &mut funcs);
             }
             fcalls.push(
-                (0..n)
+                held.iter()
+                    .copied()
                     .filter(|&q| {
                         holder[q].is_some_and(|h| {
                             funcs.iter().any(|e| {
@@ -1137,29 +1159,72 @@ fn named(stmts: &[Stmt], values: Option<&[Expr]>) -> (Vec<Stmt>, Vec<Expr>) {
 // follows its `if` is the `else` (`if c then return a end; rest` is
 // `if c then return a else rest end`); an `if` with only an `else` is the negated `if`.
 fn normalize(body: &[Stmt]) -> Vec<Stmt> {
+    // A split whose non-returning branch contains the rest of this body is followed
+    // iteratively, rather than cloning the whole tail into that branch at every returning
+    // `if` (an `if ... then return end; if ...` chain used to copy a quadratic amount).
+    struct Frame {
+        out: Vec<Stmt>,
+        cond: Expr,
+        done: Vec<Stmt>,
+        cont_is_else: bool,
+    }
+    let mut frames = Vec::<Frame>::new();
+    let mut pending = Vec::<&[Stmt]>::new();
+    let mut current = body;
+    let mut at = 0;
     let mut out = Vec::new();
-    for (i, stmt) in body.iter().enumerate() {
+    loop {
+        if at >= current.len() {
+            if let Some(next) = pending.pop() {
+                current = next;
+                at = 0;
+                continue;
+            }
+            let Some(Frame { out: prefix, cond, done, cont_is_else }) = frames.pop() else {
+                return out;
+            };
+            let node = if cont_is_else { if_stmt(cond, done, out) } else { if_stmt(cond, out, done) };
+            out = prefix;
+            out.push(node);
+            current = &[];
+            at = 0;
+            continue;
+        }
+        let stmt = &current[at];
+        at += 1;
         let Stmt::If { cond, then_body, else_body, .. } = stmt else {
             out.push(stmt.clone());
             continue;
         };
         let (t_ends, e_ends) = (ends_in_return(then_body), ends_in_return(else_body));
-        if (t_ends || e_ends) && i + 1 < body.len() {
-            let rest = &body[i + 1..];
-            let mut t = then_body.clone();
-            let mut e = else_body.clone();
-            if !t_ends {
-                t.extend(rest.iter().cloned());
+        if (t_ends || e_ends) && (at < current.len() || !pending.is_empty()) {
+            let rest = &current[at..];
+            if t_ends && e_ends {
+                let t = normalize(then_body);
+                let e = normalize(else_body);
+                out.push(if_stmt(cond.clone(), t, e));
+                pending.clear();
+                current = &[];
+                at = 0;
+                continue;
             }
-            if !e_ends {
-                e.extend(rest.iter().cloned());
+            let (continuation, done, cont_is_else) = if t_ends {
+                (else_body, normalize(then_body), true)
+            } else {
+                (then_body, normalize(else_body), false)
+            };
+            frames.push(Frame { out: std::mem::take(&mut out), cond: cond.clone(), done, cont_is_else });
+            if !rest.is_empty() {
+                pending.push(rest);
             }
-            out.push(if_stmt(cond.clone(), normalize(&t), normalize(&e)));
-            return out;
+            current = continuation;
+            at = 0;
+            continue;
         }
-        out.push(if_stmt(cond.clone(), normalize(then_body), normalize(else_body)));
+        let t = normalize(then_body);
+        let e = normalize(else_body);
+        out.push(if_stmt(cond.clone(), t, e));
     }
-    out
 }
 
 // A body's last `return` after an `if` goes into the branches that don't end in one
@@ -1272,18 +1337,38 @@ fn cond_tree(c: &Expr, t: CondTree, f: CondTree) -> CondTree {
 // whether `target` (a local of this body, or an upvalue) is assigned in it or by a closure
 // it creates
 fn assigned(raw: &[Raw], body: &[Stmt], target: &Expr) -> bool {
-    fn in_closure(raw: &[Raw], c: &Closure, target: &Expr) -> bool {
+    fn in_closure(raw: &[Raw], c: &Closure, target: &Expr, memo: &mut HashMap<(usize, u8), bool>) -> bool {
         c.captures.iter().enumerate().any(|(u, cap)| {
             let seen = match cap {
                 Capture::Local(l) => Expr::Local(*l),
                 Capture::Upvalue(k) => Expr::Upvalue(*k),
             };
-            seen == *target && (!raw[c.proto].ok || assigned(raw, &raw[c.proto].body, &Expr::Upvalue(u as u8)))
+            if seen != *target {
+                return false;
+            }
+            if !raw[c.proto].ok {
+                return true;
+            }
+            let key = (c.proto, u as u8);
+            if let Some(&found) = memo.get(&key) {
+                return found;
+            }
+            // (a closure graph has no cycles for valid bytecode; the key is what is checked)
+            let found = assigned_at(raw, &raw[c.proto].body, &Expr::Upvalue(u as u8), memo);
+            memo.insert(key, found);
+            found
         })
     }
-    let mut found = false;
-    visit_closures(body, &mut |c, _| found |= in_closure(raw, c, target));
-    found || assigns_directly(body, target)
+    fn assigned_at(raw: &[Raw], body: &[Stmt], target: &Expr, memo: &mut HashMap<(usize, u8), bool>) -> bool {
+        let mut found = false;
+        visit_closures(body, &mut |c, _| {
+            if !found {
+                found = in_closure(raw, c, target, memo);
+            }
+        });
+        found || assigns_directly(body, target)
+    }
+    assigned_at(raw, body, target, &mut HashMap::default())
 }
 
 fn assigns_directly(body: &[Stmt], target: &Expr) -> bool {

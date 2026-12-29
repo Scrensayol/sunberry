@@ -121,7 +121,13 @@ impl Flow {
 
     fn block(&mut self, body: &[Stmt], mut s: State) -> State {
         for stmt in body {
+            if self.steps > MOST_STEPS {
+                return None;
+            }
             s = self.stmt(stmt, s);
+            if self.steps > MOST_STEPS {
+                return None;
+            }
         }
         s
     }
@@ -158,7 +164,7 @@ impl Flow {
     }
 
     fn stmt(&mut self, stmt: &Stmt, mut s: State) -> State {
-        self.steps += 1 + s.as_ref().map_or(0, Vec::len);
+        self.steps += 1 + s.as_ref().map_or(0, |sets| sets.iter().map(|set| set.len()).sum());
         match stmt {
             Stmt::Local { locals, values } => {
                 values.iter().for_each(|v| self.expr(v, &s));

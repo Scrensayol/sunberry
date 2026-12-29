@@ -16,6 +16,10 @@ done
 for profile in O1g1 O2g2; do
 	"$rosetta" compile "$root/core/tests/deep/nested_chain.luau" --profile "$profile" -o "$root/core/tests/deep/nested_chain.$profile.luauc"
 done
+for name in deep_nested_functions deep_elseif_chain deep_calls_seq deep_small_functions; do
+	"$rosetta" compile "$root/core/tests/deep/$name.luau" --profile O2g2 -o "$root/core/tests/deep/$name.O2g2.luauc"
+done
+"$rosetta" compile "$root/core/tests/deep/deep_loops_seq.luau" --profile O1g1 -o "$root/core/tests/deep/deep_loops_seq.O1g1.luauc"
 "$rosetta" compile "$root/core/tests/deep/nested_chain.luau" --profile O2g0 -o "$root/core/tests/refused/too_long.luauc"
 # (at O0 nothing is folded, so a `return` is always one the source had)
 for name in laid_out flattened known_tests; do

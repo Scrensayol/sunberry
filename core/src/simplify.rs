@@ -438,18 +438,22 @@ fn merge(ns: &mut Vec<N>) -> bool {
         class[k] = usize::MAX - k;
     }
     let mut settled = false;
-    for _ in 0..400 {
-        let mut ids = HashMap::default();
-        let new = nodes
-            .iter()
-            .zip(&out)
-            .map(|(&k, o)| {
-                let next = ids.len();
-                *ids.entry((class[k], o.map(|s| s.map(|s| class[s])))).or_insert(next)
-            })
-            .collect::<Vec<_>>();
+    let mut ids = HashMap::default();
+    ids.reserve(nodes.len());
+    let mut new = vec![0usize; nodes.len()];
+    // Long chains of repeated labels take one refinement round each; sixteen rounds are
+    // already plenty for the compiler's own layouts in the corpus, while 400 rounds on
+    // rewritten junk is slow when none of the early shapes lift.
+    for _ in 0..16 {
+        ids.clear();
+        for (i, (&k, o)) in nodes.iter().zip(&out).enumerate() {
+            let next = ids.len();
+            new[i] = *ids.entry((class[k], o.map(|s| s.map(|s| class[s])))).or_insert(next);
+        }
         let now = ids.len();
-        nodes.iter().zip(new).for_each(|(&k, c)| class[k] = c);
+        for (i, &k) in nodes.iter().enumerate() {
+            class[k] = new[i];
+        }
         if now == count {
             settled = true;
             break;

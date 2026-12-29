@@ -27,3 +27,21 @@ fn too_long() {
         Ok(text) => panic!("{} lines", text.lines().count()),
     }
 }
+
+// Damaged bytecode is a clean read refusal, including a huge count and a cutoff file, not a
+// panic or a long try at repairing it.
+#[test]
+fn damaged_bytecode_is_refused() {
+    let mut huge = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/dead_code.O1g1.luauc")).unwrap();
+    huge[2] = 0x7f;
+    let mut cutoff = huge.clone();
+    cutoff[2] = 2;
+    cutoff.truncate(cutoff.len() / 2);
+    for (name, data) in [("huge count", huge), ("cutoff", cutoff)] {
+        match sunberry_core::decompile(&data, 1) {
+            Err(e) if e.is_broken() => {}
+            Err(e) => panic!("{name}: refused for another reason: {e}"),
+            Ok(text) => panic!("{name}: source for damaged bytecode ({} lines)", text.lines().count()),
+        }
+    }
+}

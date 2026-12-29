@@ -2,7 +2,7 @@
 // values folded into each. Every copy is the same instructions on the same registers and on the same
 // lines, which nothing else gives but a function inlined twice, whose lines are its own.
 
-use crate::map::HashMap;
+use crate::map::{HashMap, HashSet};
 
 use crate::{
     ast::{BinOp, Capture, Expr, Field, Function, Put, Stmt},
@@ -42,30 +42,58 @@ pub fn evidence(chunk: &Chunk, id: usize, ranges: &[Range], optimized: bool) -> 
     Evidence { counts: runs(chunk, id, ranges).into_iter().map(|r| (r.copies, r.says)).collect(), sure }
 }
 
+fn line_of(lines: Option<&[u32]>, i: &Insn) -> u32 {
+    lines.and_then(|l| l.get(i.pc).copied()).unwrap_or(0)
+}
+
+fn foreign_line(
+    foreign: &mut HashMap<(u32, bool), bool>,
+    ranges: &[Range],
+    id: usize,
+    own: Range,
+    line: u32,
+    made_here: bool,
+) -> bool {
+    *foreign.entry((line, made_here)).or_insert_with(|| {
+        ranges.iter().enumerate().any(|(other, r)| {
+            other != id
+                && r.is_some_and(|(from, to)| line >= from + u32::from(made_here) && line <= to && !own.is_some_and(|(f, t)| from <= f && t <= to))
+        })
+    })
+}
+
+fn body_inlined(
+    body: &[&Insn],
+    lines: Option<&[u32]>,
+    foreign: &mut HashMap<(u32, bool), bool>,
+    ranges: &[Range],
+    id: usize,
+    own: Range,
+) -> bool {
+    if lines.is_none() {
+        return false;
+    }
+    let made = if body.iter().any(|i| matches!(i.op, Op::NEWCLOSURE | Op::DUPCLOSURE)) {
+        body.iter().filter(|i| matches!(i.op, Op::NEWCLOSURE | Op::DUPCLOSURE)).map(|i| line_of(lines, i)).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    body.iter().any(|i| {
+        let line = line_of(lines, i);
+        foreign_line(foreign, ranges, id, own, line, made.contains(&line))
+    })
+}
+
 pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
     let p = &chunk.protos[id];
     let all = p.insns();
     // (a constant can be loaded for one round and part of the instruction in the next)
     let constant = |op: Op| matches!(op, Op::LOADN | Op::LOADK | Op::LOADKX | Op::LOADB | Op::LOADNIL);
     let insns = all.iter().filter(|i| !constant(i.op)).collect::<Vec<_>>();
-    let lines = p.lines.as_ref();
-    let line = |i: &Insn| lines.and_then(|l| l.get(i.pc).copied()).unwrap_or(0);
+    let lines = p.lines.as_deref();
+    let line = |i: &Insn| line_of(lines, i);
     let own = ranges[id];
-    // (lines inside another function belong to a copy of it, unless that one is around this one.
-    // One made right here can be all on the line that makes it)
     let mut foreign = HashMap::default();
-    let mut inlined = |body: &[&Insn]| {
-        let made = body.iter().filter(|i| matches!(i.op, Op::NEWCLOSURE | Op::DUPCLOSURE)).map(|i| line(i)).collect::<Vec<_>>();
-        lines.is_some()
-            && body.iter().any(|i| {
-                let line = line(i);
-                *foreign.entry((line, made.contains(&line))).or_insert_with(|| {
-                    ranges.iter().enumerate().any(|(other, r)| {
-                        other != id && r.is_some_and(|(from, to)| line >= from + u32::from(made.contains(&line)) && line <= to && !own.is_some_and(|(f, t)| from <= f && t <= to))
-                    })
-                })
-            })
-    };
     let tokens = insns
         .iter()
         .map(|i| {
@@ -94,6 +122,22 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
         .collect::<Vec<_>>();
     let mut on_line = HashMap::<u32, Vec<usize>>::default();
     tokens.iter().enumerate().for_each(|(j, t)| on_line.entry(t.3).or_default().push(j));
+    // Every distinct token on a line, so "is this whole body alone on its lines" is not
+    // quadratic in the number of tokens on a long one (a minified file can have all code on
+    // one line).
+    let mut unique_on_line = HashMap::<u32, Vec<(Op, u8, u32, u32)>>::default();
+    let mut seen_on_line = HashMap::<u32, HashSet<(Op, u8, u32, u32)>>::default();
+    for t in &tokens {
+        if seen_on_line.entry(t.3).or_default().insert(*t) {
+            unique_on_line.entry(t.3).or_default().push(*t);
+        }
+    }
+    let mut makers = Vec::with_capacity(tokens.len() + 1);
+    makers.push(0usize);
+    for t in &tokens {
+        let made = usize::from(matches!(t.0, Op::NEWCLOSURE | Op::DUPCLOSURE));
+        makers.push(makers.last().unwrap() + made);
+    }
     let least = if lines.is_some() { 2 } else { 3 };
     let mut out = Vec::new();
     let mut k = 0;
@@ -104,16 +148,28 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
             if tokens[k] != tokens[k + n] {
                 return None;
             }
+            // Most candidates on a line belonging to another function are rejected by the
+            // `inlined` check at the end. Do not compare long runs or scan the whole line for
+            // them first when the body cannot make a closure at all.
+            if lines.is_some() && makers[k] == makers[k + n] {
+                let line = tokens[k].3;
+                if foreign_line(&mut foreign, ranges, id, own, line, false) {
+                    return None;
+                }
+            }
             let mut copies = 1;
             while k + (copies + 1) * n <= tokens.len() && tokens[k..k + n] == tokens[k + copies * n..k + (copies + 1) * n] {
                 copies += 1;
+            }
+            if copies < least {
+                return None;
             }
             // (something has to happen in it)
             let does = |t: &(Op, u8, u32, u32)| matches!(t.0, Op::CALL | Op::CALLFB | Op::SETTABLE | Op::SETTABLEKS | Op::SETUPVAL | Op::SETGLOBAL | Op::SETLIST) || is_math(t.0);
             // (with other code on the same lines, as in a minified script, they tell nothing)
             let body = &tokens[k..k + n];
-            let alone = |t: &(Op, u8, u32, u32)| on_line.get(&t.3).is_none_or(|all| all.iter().all(|&j| body.contains(&tokens[j])));
-            (copies >= least && body.iter().any(does) && (lines.is_none() || body.iter().all(alone)) && !inlined(&insns[k..k + n])).then_some((n, copies))
+            let alone = |t: &(Op, u8, u32, u32)| unique_on_line.get(&t.3).is_none_or(|all| all.iter().all(|u| body.contains(u)));
+            (body.iter().any(does) && (lines.is_none() || body.iter().all(alone)) && !body_inlined(&insns[k..k + n], lines, &mut foreign, ranges, id, own)).then_some((n, copies))
         };
         // (with lines, only what's on the same one can be the same)
         let found = if lines.is_some() {

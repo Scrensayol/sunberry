@@ -1010,6 +1010,123 @@ pub(crate) fn invert(n: &mut N) -> bool {
 // that leads into it (but through a loop's back edge), successors from later source lines
 // placed after earlier ones, and a loop's own instructions kept with the blocks they fall into.
 // Conditions flip where that lets one side fall through; anything else that can't is a jump.
+// Forward-edge reachability as bitsets over strongly connected components, for the
+// merges-first tie-break below. Querying one block can otherwise walk the whole graph for
+// every branch, which is quadratic on a large rewritten function.
+struct ForwardReach {
+    comp: Vec<usize>,
+    bits: Vec<u64>,
+    words: usize,
+}
+
+impl ForwardReach {
+    fn new(fwd: &[Vec<usize>]) -> Self {
+        let n = fwd.len();
+        let mut rev = vec![Vec::new(); n];
+        for (x, ys) in fwd.iter().enumerate() {
+            for &y in ys {
+                rev[y].push(x);
+            }
+        }
+        let mut visited = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        let mut stack = Vec::new();
+        for root in 0..n {
+            if visited[root] {
+                continue;
+            }
+            visited[root] = true;
+            stack.push((root, 0usize));
+            while let Some((x, i)) = stack.last_mut() {
+                if *i < fwd[*x].len() {
+                    let y = fwd[*x][*i];
+                    *i += 1;
+                    if !visited[y] {
+                        visited[y] = true;
+                        stack.push((y, 0));
+                    }
+                } else {
+                    order.push(*x);
+                    stack.pop();
+                }
+            }
+        }
+        let mut stack2 = Vec::new();
+        let mut comp = vec![usize::MAX; n];
+        let mut nc = 0usize;
+        for &root in order.iter().rev() {
+            if comp[root] != usize::MAX {
+                continue;
+            }
+            comp[root] = nc;
+            stack2.push(root);
+            while let Some(x) = stack2.pop() {
+                for &y in &rev[x] {
+                    if comp[y] == usize::MAX {
+                        comp[y] = nc;
+                        stack2.push(y);
+                    }
+                }
+            }
+            nc += 1;
+        }
+        let mut cadj = vec![Vec::new(); nc];
+        for x in 0..n {
+            for &y in &fwd[x] {
+                if comp[x] != comp[y] {
+                    cadj[comp[x]].push(comp[y]);
+                }
+            }
+        }
+        for e in &mut cadj {
+            e.sort_unstable();
+            e.dedup();
+        }
+        let mut indeg = vec![0usize; nc];
+        for e in &cadj {
+            for &y in e {
+                indeg[y] += 1;
+            }
+        }
+        let mut topo = Vec::with_capacity(nc);
+        for c in 0..nc {
+            if indeg[c] == 0 {
+                topo.push(c);
+            }
+        }
+        let mut at = 0;
+        while at < topo.len() {
+            let c = topo[at];
+            at += 1;
+            for &y in &cadj[c] {
+                indeg[y] -= 1;
+                if indeg[y] == 0 {
+                    topo.push(y);
+                }
+            }
+        }
+        let words = nc.div_ceil(64);
+        let mut bits = vec![0u64; nc * words];
+        for &c in topo.iter().rev() {
+            bits[c * words + (c >> 6)] |= 1u64 << (c & 63);
+            for &y in &cadj[c] {
+                let (cb, yb) = (c * words, y * words);
+                for w in 0..words {
+                    let v = bits[yb + w];
+                    bits[cb + w] |= v;
+                }
+            }
+        }
+        ForwardReach { comp, bits, words }
+    }
+
+    fn can(&self, from: usize, to: usize) -> bool {
+        let c = self.comp[from];
+        let d = self.comp[to];
+        self.bits[c * self.words + (d >> 6)] & (1u64 << (d & 63)) != 0
+    }
+}
+
 fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
     let live = (0..ns.len()).filter(|&k| !ns[k].gone).collect::<Vec<_>>();
     if live.is_empty() {
@@ -1247,25 +1364,67 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
     // depth first from the entry: successors from later lines first, so they're placed later;
     // on a tie the one it falls into last, so it can still fall into it
     // (whether `from` gets to `to` along forward edges, not through `not`)
-    let reaches = |from: usize, to: usize, not: usize| {
-        let mut seen = vec![false; nb];
-        let mut work = vec![from];
-        while let Some(x) = work.pop() {
+    // Most pair queries are answered by the SCC bitsets; a path through `not` falls back to
+    // one shared scratch traversal, without allocating per query.
+    let fast_reach = merges_first.then(|| {
+        let fwd = (0..nb).map(|x| edges(x).into_iter().filter(|&y| !dominates(y, x)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        ForwardReach::new(&fwd)
+    });
+    let mut reach_seen = vec![0u32; nb];
+    let mut reach_gen = 0u32;
+    let mut reach_work = Vec::new();
+    let mut reaches = |from: usize, to: usize, not: usize| {
+        if let Some(fast) = &fast_reach {
+            if !fast.can(from, to) {
+                return false;
+            }
+            if !fast.can(from, not) {
+                return true;
+            }
+        }
+        reach_gen = reach_gen.wrapping_add(1);
+        if reach_gen == 0 {
+            reach_seen.fill(0);
+            reach_gen = 1;
+        }
+        let stamp = reach_gen;
+        reach_work.clear();
+        reach_work.push(from);
+        while let Some(x) = reach_work.pop() {
             if x == to {
                 return true;
             }
-            if x == not || std::mem::replace(&mut seen[x], true) {
+            if x == not || reach_seen[x] == stamp {
                 continue;
             }
-            work.extend(edges(x).into_iter().filter(|&y| !dominates(y, x)));
+            reach_seen[x] = stamp;
+            if forgprep(x) {
+                if let Some(y) = glued[x]
+                    && !dominates(y, x)
+                {
+                    reach_work.push(y);
+                }
+            } else {
+                if let Some(y) = fall[x]
+                    && !dominates(y, x)
+                {
+                    reach_work.push(y);
+                }
+                if let Some(y) = jump[x]
+                    && !dominates(y, x)
+                {
+                    reach_work.push(y);
+                }
+            }
         }
         false
     };
+    let mut tie = vec![None; nb];
     let mut post = Vec::with_capacity(nb);
     let mut seen = vec![false; nb];
     let mut stack = vec![(0usize, 0usize)];
     seen[0] = true;
-    let succs = |b: usize| {
+    let mut succs = |b: usize| {
         if forgprep(b) {
             // (and its FORGLOOP where nothing else gets there, the body always leaving: first,
             // so it's placed after the body)
@@ -1308,7 +1467,7 @@ fn relayout(ns: &[N], keep_chains: bool, merges_first: bool) -> Option<Vec<N>> {
             && merges_first
             && r0.0 == 2
             && r1.0 == 2
-            && reaches(s1, s0, b)
+            && *tie[b].get_or_insert_with(|| reaches(s1, s0, b))
         {
             v.swap(0, 1);
         }
