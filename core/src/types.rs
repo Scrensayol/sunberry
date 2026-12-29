@@ -31,12 +31,14 @@ pub fn loose_name(tag: u8, userdata: &[(u8, Vec<u8>)], roblox: bool) -> Option<S
 // functions, whose shape is gone
 pub fn name(tag: u8, userdata: &[(u8, Vec<u8>)], roblox: bool) -> Option<String> {
     let base = match tag & 0x7f {
+        0 => "nil".to_string(),
         1 => "boolean".to_string(),
         2 => "number".to_string(),
         3 => "string".to_string(),
         6 => "thread".to_string(),
         8 => if roblox { "Vector3" } else { "vector" }.to_string(),
         9 => "buffer".to_string(),
+        10 => "integer".to_string(),
         tag @ 64..=95 => {
             let name = &userdata.iter().find(|(index, _)| *index == tag - 63)?.1;
             let name = std::str::from_utf8(name).ok()?;
@@ -50,6 +52,7 @@ pub fn name(tag: u8, userdata: &[(u8, Vec<u8>)], roblox: bool) -> Option<String>
 // what a tag is in words, for a comment
 pub fn words(tag: u8) -> Option<&'static str> {
     Some(match tag {
+        0 => "nil",
         BOOLEAN => "a boolean",
         NUMBER => "a number",
         STRING => "a string",
@@ -58,6 +61,7 @@ pub fn words(tag: u8) -> Option<&'static str> {
         6 => "a thread",
         VECTOR => "a vector",
         9 => "a buffer",
+        10 => "an integer",
         _ => return None,
     })
 }

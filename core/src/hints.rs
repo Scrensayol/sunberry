@@ -549,7 +549,9 @@ fn lie(ns: &[N], p: &Proto, k: usize, call: usize, known: &Builtin, args: Option
     if honest {
         return None;
     }
-    let load = between().filter(|&j| ns[j].a == base).last()?;
+    // (every compiler loads the function after the fast call: one that was there already is a call
+    // the fast one stands in for)
+    let Some(load) = between().filter(|&j| ns[j].a == base).last() else { return Some(Lie::Rest) };
     if ns[load].op != Op::GETIMPORT {
         return doubt.then_some(Lie::Callee(load));
     }

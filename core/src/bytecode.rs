@@ -381,7 +381,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
         return Err(ReadError(format!("unsupported bytecode version {version}")));
     }
     let types_version = if version >= 4 { r.u8()? } else { 0 };
-    if types_version > 3 {
+    if version >= 4 && !(1..=3).contains(&types_version) {
         return Err(ReadError(format!("unsupported type info version {types_version}")));
     }
 
@@ -458,7 +458,8 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
                 }
                 10 => {
                     let name = r.varint()? as u32;
-                    let (private_fields, private_methods) = if version == CLASSES { (r.u8()?, r.u8()?) } else { (0, 0) };
+                    // (the loader reads these for every bytecode version that can hold class shapes)
+                    let (private_fields, private_methods) = (r.u8()?, r.u8()?);
                     let (fields, methods) = (r.count()?, r.count()?);
                     let (Some(fields), Some(methods)) = (fields.checked_sub(private_fields as usize), methods.checked_sub(private_methods as usize)) else {
                         return Err(ReadError("a class with more private members than members".into()));
@@ -515,11 +516,12 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
         }
 
         let mut templates = Vec::new();
-        if version == CLASSES {
+        if version >= 11 {
             for _ in 0..r.count()? {
-                let construct = r.u8()? == 1;
+                let kind = r.u8()?;
                 let value = r.varint()? as u32;
-                templates.push(construct.then_some(value));
+                // (LFT_CALLTARGET = 0, LFT_CONSTRUCT = 1)
+                templates.push((kind == 1).then_some(value));
             }
         }
 
@@ -530,12 +532,6 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
                     return Err(ReadError(format!("function {} is longer than it says", protos.len())));
                 }
                 r.at = start + size
-            }
-            None if version >= 11 => {
-                for _ in 0..r.count()? {
-                    r.u8()?;
-                    r.varint()?;
-                }
             }
             None => {}
         }
