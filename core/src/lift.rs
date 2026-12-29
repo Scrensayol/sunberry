@@ -42,8 +42,9 @@ enum Span {
 enum Value {
     Expr(Expr),
     // fields in the order their stores ran (Luau flushes positional values before each keyed
-    // one, so that is the source order), and how many positional values there are so far
-    Table(Vec<Field>, u32),
+    // one, so that is the source order), how many positional values there are so far, and where the
+    // last field a store made ends: the rest are constants from a DUPTABLE's template
+    Table(Vec<Field>, u32, usize),
     // NAMECALL's method and self, waiting for their CALL
     Method(Expr, Vec<u8>),
 }
@@ -1363,7 +1364,7 @@ impl Lifter<'_> {
         let keep = self
             .pending
             .iter()
-            .filter(|p| matches!(&p.value, Value::Table(fields, _) if fields.iter().all(constant)))
+            .filter(|p| matches!(&p.value, Value::Table(fields, ..) if fields.iter().all(constant)))
             .filter(|p| !self.keep || !self.is_complete(p))
             .map(|p| p.id)
             .collect::<Vec<_>>();
@@ -1383,7 +1384,7 @@ impl Lifter<'_> {
             self.pending[..count]
                 .iter()
                 .filter(|p| !reading.contains(&p.reg))
-                .filter(|p| matches!(&p.value, Value::Table(fields, _) if fields.iter().all(|f| self.pure_field(f))))
+                .filter(|p| matches!(&p.value, Value::Table(fields, ..) if fields.iter().all(|f| self.pure_field(f))))
                 .filter(|p| !self.keep || !self.is_complete(p))
                 .map(|p| p.id)
                 .collect()
@@ -1411,7 +1412,7 @@ impl Lifter<'_> {
             };
             let value = match pending.value {
                 Value::Expr(e) => e,
-                Value::Table(fields, _) => table(fields),
+                Value::Table(fields, ..) => table(fields),
                 // the object becomes a local; CALL still knows the method from `namecall`
                 Value::Method(object, _) => {
                     self.slots[pending.reg as usize + 1] = Slot::Free;
@@ -1835,7 +1836,7 @@ impl Lifter<'_> {
                     }
                     out.push(match pending.value {
                         Value::Expr(e) => Operand::Expr(e),
-                        Value::Table(fields, _) => Operand::Expr(table(fields)),
+                        Value::Table(fields, ..) => Operand::Expr(table(fields)),
                         Value::Method(object, method) => {
                             self.slots[reg as usize + 1] = Slot::Free;
                             skip_to = reg as usize + 2;
@@ -1914,7 +1915,7 @@ impl Lifter<'_> {
             }
             Some(Constant::Number(n)) => Ok(Expr::Number(*n)),
             Some(Constant::String(s)) => Ok(Expr::String(s.clone())),
-            Some(Constant::Vector(v)) if v[3] == 0.0 => Ok(Expr::Vector([v[0], v[1], v[2]])),
+            Some(Constant::Vector(v)) => Ok(Expr::Vector(*v)),
             other => Err(self.unsupported(format!("constant {other:?}"))),
         }
     }
@@ -2175,9 +2176,12 @@ impl Lifter<'_> {
                     let order = self.templates.iter().rev().find(|(id, _)| *id == table_id).map(|(_, o)| o);
                     let rank = |k: &Expr| order.and_then(|o| o.iter().position(|x| x == k));
                     self.pending[table_index].to = self.at;
-                    if let Value::Table(fields, _) = &mut self.pending[table_index].value {
+                    if let Value::Table(fields, _, stored) = &mut self.pending[table_index].value {
+                        // (never before another store: `{b = f(), a = g(), b = h()}` has b in its place already)
                         let at = rank(&key).and_then(|r| fields.iter().position(|f| matches!(f, Field::Keyed(k, _) if rank(k).is_some_and(|r2| r2 > r))));
-                        fields.insert(at.unwrap_or(fields.len()), Field::Keyed(key, value));
+                        let at = at.unwrap_or(fields.len()).max(*stored);
+                        fields.insert(at, Field::Keyed(key, value));
+                        *stored = at + 1;
                     }
                     return Ok(());
                 }
@@ -2874,7 +2878,7 @@ impl Lifter<'_> {
     fn new_table(&mut self, reg: u8, fields: Vec<Field>) -> Result<(), Error> {
         self.clear(reg)?;
         match self.slots[reg as usize] {
-            Slot::Free => self.push(reg, Span::One, Value::Table(fields, 0))?,
+            Slot::Free => self.push(reg, Span::One, Value::Table(fields, 0, 0))?,
             _ => self.write(reg, table(fields))?,
         }
         // (ids come back when a try is taken back: what an earlier table left under this one isn't
@@ -2891,7 +2895,7 @@ impl Lifter<'_> {
         let regs = if count == 0 { self.to_top(from)? } else { (from..from + count - 1).collect() };
         let constructing = match self.slots[table_reg as usize] {
             Slot::Pending(id) => match &self.pending[self.index_of(id)].value {
-                Value::Table(_, positional) if positional + 1 == start => Some(id),
+                Value::Table(_, positional, _) if positional + 1 == start => Some(id),
                 _ => None,
             },
             _ => None,
@@ -2911,11 +2915,12 @@ impl Lifter<'_> {
             if self.slots[table_reg as usize] == Slot::Pending(table_id) && self.index_of(table_id) + 1 == self.pending.len() {
                 let index = self.index_of(table_id);
                 self.pending[index].to = self.at;
-                let Value::Table(fields, positional) = &mut self.pending[index].value else { unreachable!() };
+                let Value::Table(fields, positional, stored) = &mut self.pending[index].value else { unreachable!() };
                 for value in values {
                     *positional += 1;
                     fields.push(Field::Positional(value));
                 }
+                *stored = fields.len();
                 return Ok(());
             }
             if count == 0 {
@@ -4524,7 +4529,7 @@ impl Lifter<'_> {
                 Err(self.unsupported("value region too large"))
             }
             Pending { span: Span::One, value: Value::Expr(e), .. } => Ok(e.clone()),
-            Pending { span: Span::One, value: Value::Table(fields, _), .. } => Ok(table(fields.clone())),
+            Pending { span: Span::One, value: Value::Table(fields, ..), .. } => Ok(table(fields.clone())),
             _ => Err(self.unsupported("a value region ending in a value list")),
         }
     }
@@ -6218,7 +6223,7 @@ impl Lifter<'_> {
                     let p = &self.pending[self.index_of(id)];
                     match (&p.span, &p.value) {
                         (Span::One, Value::Expr(e)) => values.push(e.clone()),
-                        (Span::One, Value::Table(fields, _)) => values.push(table(fields.clone())),
+                        (Span::One, Value::Table(fields, ..)) => values.push(table(fields.clone())),
                         (Span::Many(n), Value::Expr(e)) if p.reg == targets[0] && *n as usize == targets.len() => {
                             if r == targets[0] {
                                 values.push(e.clone());

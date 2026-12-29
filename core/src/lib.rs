@@ -130,6 +130,11 @@ pub fn decompile_with(data: &[u8], key: u8, script: Naming) -> Result<String, Er
         hints::settle(p, doubt, env).map_err(|(pc, what)| Error::Unsupported { proto: id, pc, what: what.into() })?;
     }
     let roblox = key != 1;
+    // (Vector3 has no fourth number to write)
+    let fourth = |c: &bytecode::Constant| matches!(c, bytecode::Constant::Vector(v) if v[3] != 0.0);
+    if let Some(id) = chunk.protos.iter().position(|p| roblox && p.constants.iter().any(fourth)) {
+        return Err(Error::Unsupported { proto: id, pc: 0, what: "a vector with a fourth number".into() });
+    }
     decompile_shapes(&chunk, script, roblox).or_else(|e| {
         let mut copied = chunk.clone();
         let mut changed = false;

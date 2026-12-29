@@ -8,7 +8,7 @@ pub enum Expr {
     Bool(bool),
     Number(f64),
     String(Vec<u8>),
-    Vector([f64; 3]),
+    Vector([f64; 4]),
     // `multret` when every value is used; otherwise a single value, which needs parentheses
     // wherever the position would expand it (last argument, last field, return list)
     VarArg { multret: bool },

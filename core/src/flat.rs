@@ -458,7 +458,7 @@ impl Flat<'_> {
             Some(Constant::Boolean(b)) => Ok(Expr::Bool(*b)),
             Some(Constant::Number(n)) if !n.is_nan() || matches!(n.to_bits(), 0xfff8_0000_0000_0000 | 0x7ff8_0000_0000_0000) => Ok(Expr::Number(*n)),
             Some(Constant::String(s)) => Ok(Expr::String(s.clone())),
-            Some(Constant::Vector(v)) if v[3] == 0.0 => Ok(Expr::Vector([v[0], v[1], v[2]])),
+            Some(Constant::Vector(v)) => Ok(Expr::Vector(*v)),
             other => self.err(k, format!("constant {other:?}")),
         }
     }

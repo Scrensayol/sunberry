@@ -1,0 +1,6 @@
+local v1 = vector.create(1, 2, 3, 4)
+print(v1.X, v1.Y, v1.Z, v1 == vector.create(1, 2, 3, 0))
+local v2 = vector.create(-0, 0, 0, -0)
+print(v2.X, v2.Y, v2.Z, v2 == vector.create(0, 0, 0, 0))
+local v3 = vector.create(0.1, 1e39, 16777217)
+print(v3.X, v3.Y, v3.Z)

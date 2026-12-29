@@ -1225,6 +1225,8 @@ impl Printer<'_> {
             Expr::Bool(b) => b.to_string(),
             Expr::Number(n) => hex(*n).filter(|_| self.style.hex).unwrap_or_else(|| number(*n)),
             Expr::String(s) | Expr::RuntimeKey(s) => self.string(s),
+            // (a build of Luau with a fourth. The sign of a 0 there comes from folding `-v`, and nobody wrote it)
+            Expr::Vector(v) if v[3] != 0.0 => format!("{}({}, {}, {}, {})", self.vector_ctor, number(v[0]), number(v[1]), number(v[2]), number(v[3])),
             Expr::Vector(v) => format!("{}({}, {}, {})", self.vector_ctor, number(v[0]), number(v[1]), number(v[2])),
             Expr::VarArg { .. } => "...".into(),
             Expr::Local(l) => self.local(*l),
