@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::map::{HashMap as QMap, HashSet as QSet};
+
 use crate::about;
 use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Member, Place, Stmt, UnOp};
 use crate::shape::ITSELF;
@@ -420,34 +422,34 @@ struct Printer<'a> {
     main: usize,
     // per function: anonymous in the source, so printed in a form that doesn't name it
     anonymous: &'a [bool],
-    reserved: HashSet<Vec<u8>>,
+    reserved: QSet<Vec<u8>>,
     // the names in sight, with how many variables have each, and in the order they came: with the
     // name each is a numbered copy of
-    taken: HashMap<String, usize>,
+    taken: QMap<String, usize>,
     visible: Vec<(String, Option<(String, usize)>)>,
     // for each name, the number its next numbered copy starts looking from: the smallest that may be
     // free (without this, n locals wanting one name take n² tries)
-    next_number: std::collections::HashMap<String, usize>,
+    next_number: QMap<String, usize>,
     counter: usize,
     scopes: Vec<Scope>,
     // names called with `:` somewhere: a function stored under one is likely a method
-    methods: HashSet<Vec<u8>>,
+    methods: QSet<Vec<u8>>,
     // tables set up as classes (`X.__index = X`), by printed name
-    class_tables: HashSet<String>,
+    class_tables: QSet<String>,
     // globals Luau won't import here: assigned somewhere in the chunk, or all of them when it
     // uses getfenv/setfenv (None)
-    no_imports: Option<HashSet<Vec<u8>>>,
+    no_imports: Option<QSet<Vec<u8>>>,
     // what a vector constant is built with: Roblox's spelling for Roblox's bytecode, the
     // vector library's elsewhere (plain Luau has no Vector3)
     vector_ctor: &'static str,
     // per function, the locals something reads, writes or captures
-    used: Vec<HashSet<u32>>,
+    used: Vec<QSet<u32>>,
     // what to call a local instead of the name it gets here (see `Naming`), and every name given
     renames: HashMap<String, String>,
     given: Vec<String>,
     // the functions about to be declared, by function and local, that can hide the variable of their
     // name (see `can_hide`), and how many times that was asked
-    hides: HashSet<(usize, u32)>,
+    hides: QSet<(usize, u32)>,
     asked: usize,
     // how much is on the line before the expression being printed, for `Style::width`
     lead: usize,
@@ -482,7 +484,7 @@ fn spaces(text: &str, each: usize) -> String {
 
 // The new names that can be used, each made different from every other name in the script: from
 // the locals that keep theirs, from the globals it reads, and from Luau's own
-fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &HashSet<Vec<u8>>) -> HashMap<String, String> {
+fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &QSet<Vec<u8>>) -> HashMap<String, String> {
     let wanted = |n: &String| renames.get(n).filter(|w| *w != n && is_identifier(w.as_bytes()) && w.len() <= 64);
     let mut taken = given.iter().filter(|n| wanted(n).is_none()).cloned().collect::<HashSet<_>>();
     let mut out = HashMap::new();
@@ -496,9 +498,9 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     out
 }
 
-fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, HashSet<Vec<u8>>) {
-    let mut reserved = HashSet::new();
-    let mut methods = HashSet::new();
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, QSet<Vec<u8>>) {
+    let mut reserved = QSet::default();
+    let mut methods = QSet::default();
     for function in functions {
         collect_globals(&function.body, &mut reserved);
         collect_methods(&function.body, &mut methods);
@@ -506,7 +508,7 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
     // printed for vector constants
     reserved.insert(b"Vector3".to_vec());
     reserved.insert(b"vector".to_vec());
-    let mut written = HashSet::new();
+    let mut written = QSet::default();
     for function in functions {
         collect_written_globals(&function.body, &mut written);
     }
@@ -518,13 +520,13 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
     let used = functions
         .iter()
         .map(|f| {
-            let mut used = HashSet::new();
+            let mut used = QSet::default();
             used_in(&f.body, &mut used);
             used
         })
         .collect();
     let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
-    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: HashMap::new(), visible: Vec::new(), next_number: Default::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: HashSet::new(), no_imports, renames, given: Vec::new(), hides: HashSet::new(), asked: 0, lead: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: QMap::default(), visible: Vec::new(), next_number: QMap::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: QSet::default(), no_imports, renames, given: Vec::new(), hides: QSet::default(), asked: 0, lead: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -553,8 +555,8 @@ fn mentions_in(e: &Expr, variables: &dyn Fn(Capture) -> bool) -> bool {
     found
 }
 
-fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
-    fn expr(e: &Expr, out: &mut HashSet<u32>) {
+fn used_in(body: &[Stmt], out: &mut QSet<u32>) {
+    fn expr(e: &Expr, out: &mut QSet<u32>) {
         match e {
             Expr::Local(l) => {
                 out.insert(*l);
@@ -589,7 +591,7 @@ fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
             Expr::Upvalue(_) | Expr::Global(_) | Expr::Tested(_) => {}
         }
     }
-    fn closure(c: &Closure, out: &mut HashSet<u32>) {
+    fn closure(c: &Closure, out: &mut QSet<u32>) {
         for capture in &c.captures {
             if let Capture::Local(l) = capture {
                 out.insert(*l);
@@ -620,7 +622,7 @@ fn used_in(body: &[Stmt], out: &mut HashSet<u32>) {
     }
 }
 
-fn collect_written_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
+fn collect_written_globals(body: &[Stmt], out: &mut QSet<Vec<u8>>) {
     for stmt in body {
         if let Stmt::Assign { targets, .. } = stmt {
             for target in targets {
@@ -644,8 +646,8 @@ fn called_on(body: &[Stmt], table: &Expr, name: &[u8]) -> bool {
     })
 }
 
-fn collect_methods(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
-    fn expr(e: &Expr, out: &mut HashSet<Vec<u8>>) {
+fn collect_methods(body: &[Stmt], out: &mut QSet<Vec<u8>>) {
+    fn expr(e: &Expr, out: &mut QSet<Vec<u8>>) {
         match e {
             Expr::MethodCall { object, method, args, .. } => {
                 out.insert(method.clone());
@@ -696,7 +698,7 @@ fn collect_methods(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
     }
 }
 
-fn collect_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
+fn collect_globals(body: &[Stmt], out: &mut QSet<Vec<u8>>) {
     for stmt in body {
         if let Stmt::Class { shape, .. } = stmt
             && shape.place == Place::Global
@@ -704,7 +706,7 @@ fn collect_globals(body: &[Stmt], out: &mut HashSet<Vec<u8>>) {
             out.insert(shape.name.clone());
         }
     }
-    fn expr(e: &Expr, out: &mut HashSet<Vec<u8>>) {
+    fn expr(e: &Expr, out: &mut QSet<Vec<u8>>) {
         match e {
             Expr::Global(name) => {
                 out.insert(name.clone());

@@ -42,16 +42,27 @@ impl Op {
     }
 
     // getOpLength in Common/include/Luau/BytecodeUtils.h
+    #[inline(always)]
     pub fn has_aux(self) -> bool {
-        use Op::*;
-        matches!(
-            self,
-            GETGLOBAL | SETGLOBAL | GETIMPORT | GETTABLEKS | SETTABLEKS | NAMECALL | JUMPIFEQ | JUMPIFLE
-                | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT | NEWTABLE | SETLIST | FORGLOOP | LOADKX
-                | FASTCALL2 | FASTCALL2K | FASTCALL3 | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS
-                | GETUDATAKS | SETUDATAKS | NAMECALLUDATA | NEWCLASSMEMBER | CALLFB | CMPPROTO | NEWCLASS
-                | CONSTRUCT | GETPRIVATEFIELD | SETPRIVATEFIELD
-        )
+        const fn mask() -> u128 {
+            use Op::*;
+            let ops = [
+                GETGLOBAL, SETGLOBAL, GETIMPORT, GETTABLEKS, SETTABLEKS, NAMECALL, JUMPIFEQ, JUMPIFLE,
+                JUMPIFLT, JUMPIFNOTEQ, JUMPIFNOTLE, JUMPIFNOTLT, NEWTABLE, SETLIST, FORGLOOP, LOADKX,
+                FASTCALL2, FASTCALL2K, FASTCALL3, JUMPXEQKNIL, JUMPXEQKB, JUMPXEQKN, JUMPXEQKS,
+                GETUDATAKS, SETUDATAKS, NAMECALLUDATA, NEWCLASSMEMBER, CALLFB, CMPPROTO, NEWCLASS,
+                CONSTRUCT, GETPRIVATEFIELD, SETPRIVATEFIELD,
+            ];
+            let mut m = 0u128;
+            let mut i = 0;
+            while i < ops.len() {
+                m |= 1u128 << (ops[i] as u8);
+                i += 1;
+            }
+            m
+        }
+        const MASK: u128 = mask();
+        (MASK >> (self as u8)) & 1 != 0
     }
 }
 
@@ -66,7 +77,7 @@ pub struct Insn {
     word: u32,
     // a target set by the lifter, for a jump threaded past one that only jumps on (it may be
     // further than the instruction's own field reaches)
-    pub jump: Option<usize>,
+    pub jump: usize,
     // registers no open list of values reaches into
     pub own: Regs,
 }
@@ -74,30 +85,34 @@ pub struct Insn {
 impl Insn {
     // (for rewriting code: an instruction from its fields, pc 0)
     pub fn from_parts(op: Op, a: u8, b: u8, c: u8, aux: u32, word: u32) -> Insn {
-        Insn { pc: 0, op, a, b, c, aux, word, jump: None, own: Regs::default() }
+        Insn { pc: 0, op, a, b, c, aux, word, jump: usize::MAX, own: Regs::default() }
     }
 
     pub fn besides(self, own: Regs) -> Insn {
         Insn { own, ..self }
     }
 
+    #[inline(always)]
     pub fn d(&self) -> i32 {
         (self.word as i32) >> 16
     }
 
+    #[inline(always)]
     pub fn e(&self) -> i32 {
         (self.word as i32) >> 8
     }
 
+    #[inline(always)]
     pub fn len(&self) -> usize {
         if self.op.has_aux() { 2 } else { 1 }
     }
 
     // where a jump lands, for every instruction that has one
+    #[inline(always)]
     pub fn target(&self) -> Option<usize> {
         use Op::*;
-        if self.jump.is_some() {
-            return self.jump;
+        if self.jump != usize::MAX {
+            return Some(self.jump);
         }
         let offset = match self.op {
             JUMP | JUMPBACK | JUMPIF | JUMPIFNOT | JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ
@@ -153,7 +168,7 @@ pub struct TypeInfo {
     pub locals: Vec<(u8, u8, usize, usize)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Proto {
     pub max_stack: u8,
     pub num_params: u8,
@@ -175,6 +190,29 @@ pub struct Proto {
     pub templates: Vec<Option<u32>>,
     // not in the file: registers added while undoing a rewrite, which hold no part of an open list
     pub own: Regs,
+    // decoded instructions, with the code and register mask they came from
+    insns_cache: std::sync::Arc<std::sync::Mutex<Option<(Vec<u32>, Regs, Vec<Insn>)>>>,
+}
+
+impl PartialEq for Proto {
+    fn eq(&self, o: &Self) -> bool {
+        self.max_stack == o.max_stack
+            && self.num_params == o.num_params
+            && self.num_upvalues == o.num_upvalues
+            && self.is_vararg == o.is_vararg
+            && self.code == o.code
+            && self.constants == o.constants
+            && self.children == o.children
+            && self.line_defined == o.line_defined
+            && self.debug_name == o.debug_name
+            && self.lines == o.lines
+            && self.locals == o.locals
+            && self.upvalue_names == o.upvalue_names
+            && self.type_info == o.type_info
+            && self.stripped == o.stripped
+            && self.templates == o.templates
+            && self.own == o.own
+    }
 }
 
 impl Proto {
@@ -246,17 +284,27 @@ impl Proto {
         let word = self.code[pc];
         let op = Op::from_byte(word as u8).expect("opcodes are checked when reading");
         let aux = if op.has_aux() { self.code.get(pc + 1).copied().unwrap_or(0) } else { 0 };
-        Insn { pc, op, a: (word >> 8) as u8, b: (word >> 16) as u8, c: (word >> 24) as u8, aux, word, jump: None, own: self.own }
+        Insn { pc, op, a: (word >> 8) as u8, b: (word >> 16) as u8, c: (word >> 24) as u8, aux, word, jump: usize::MAX, own: self.own }
     }
 
     pub fn insns(&self) -> Vec<Insn> {
+        let mut cache = self.insns_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((code, own, insns)) = cache.as_ref() {
+            if *own == self.own && *code == self.code {
+                return insns.clone();
+            }
+        }
         let mut out = Vec::with_capacity(self.code.len());
         let mut pc = 0;
         while pc < self.code.len() {
-            let insn = self.insn(pc);
-            pc += insn.len();
-            out.push(insn);
+            let word = self.code[pc];
+            let op = Op::from_byte(word as u8).expect("opcodes are checked when reading");
+            let aux_len = op.has_aux();
+            let aux = if aux_len { self.code.get(pc + 1).copied().unwrap_or(0) } else { 0 };
+            out.push(Insn { pc, op, a: (word >> 8) as u8, b: (word >> 16) as u8, c: (word >> 24) as u8, aux, word, jump: usize::MAX, own: self.own });
+            pc += if aux_len { 2 } else { 1 };
         }
+        *cache = Some((self.code.clone(), self.own, out.clone()));
         out
     }
 
@@ -553,6 +601,7 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
             stripped: false,
             own: Regs::default(),
             templates,
+            insns_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         });
     }
 

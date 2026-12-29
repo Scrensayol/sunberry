@@ -175,25 +175,65 @@ pub enum Stmt {
 
 impl Stmt {
     // the statement lists nested directly in this one
-    pub fn bodies(&self) -> Vec<&Vec<Stmt>> {
-        match self {
-            Stmt::If { then_body, else_body, .. } => vec![then_body, else_body],
-            Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::NumericFor { body, .. } | Stmt::GenericFor { body, .. } | Stmt::Do(body) => vec![body],
-            _ => Vec::new(),
-        }
+    #[inline(always)]
+    pub fn bodies(&self) -> Bodies<'_> {
+        let (first, second) = match self {
+            Stmt::If { then_body, else_body, .. } => (Some(then_body), Some(else_body)),
+            Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::NumericFor { body, .. } | Stmt::GenericFor { body, .. } | Stmt::Do(body) => (Some(body), None),
+            _ => (None, None),
+        };
+        Bodies { first, second }
     }
 
-    pub fn bodies_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
-        match self {
-            Stmt::If { then_body, else_body, .. } => vec![then_body, else_body],
-            Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::NumericFor { body, .. } | Stmt::GenericFor { body, .. } | Stmt::Do(body) => vec![body],
-            _ => Vec::new(),
-        }
+    #[inline(always)]
+    pub fn bodies_mut(&mut self) -> BodiesMut<'_> {
+        let (first, second) = match self {
+            Stmt::If { then_body, else_body, .. } => (Some(then_body), Some(else_body)),
+            Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::NumericFor { body, .. } | Stmt::GenericFor { body, .. } | Stmt::Do(body) => (Some(body), None),
+            _ => (None, None),
+        };
+        BodiesMut { first, second }
     }
 
     // control never continues past it
+    #[inline(always)]
     pub fn terminates(&self) -> bool {
         matches!(self, Stmt::Return(_) | Stmt::Break | Stmt::Continue)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Bodies<'a> {
+    first: Option<&'a Vec<Stmt>>,
+    second: Option<&'a Vec<Stmt>>,
+}
+
+impl<'a> Bodies<'a> {
+    pub fn iter(self) -> Self {
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.first.is_none() && self.second.is_none()
+    }
+}
+
+impl<'a> Iterator for Bodies<'a> {
+    type Item = &'a Vec<Stmt>;
+    fn next(&mut self) -> Option<&'a Vec<Stmt>> {
+        self.first.take().or_else(|| self.second.take())
+    }
+}
+
+pub struct BodiesMut<'a> {
+    first: Option<&'a mut Vec<Stmt>>,
+    second: Option<&'a mut Vec<Stmt>>,
+}
+
+impl<'a> Iterator for BodiesMut<'a> {
+    type Item = &'a mut Vec<Stmt>;
+    fn next(&mut self) -> Option<&'a mut Vec<Stmt>> {
+        self.first.take().or_else(|| self.second.take())
     }
 }
 

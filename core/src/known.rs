@@ -25,12 +25,15 @@ impl Val {
     }
 }
 
+const NOT_FOLLOWED: u16 = u16::MAX;
+
 struct Known<'a> {
     p: &'a Proto,
     // what upvalues certainly hold
     up: &'a [Option<Val>],
-    // the registers followed
-    index: HashMap<u8, usize>,
+    // the registers followed, and where each one's value is in the state
+    regs: Vec<u8>,
+    index: [u16; 256],
 }
 
 // what each followed register certainly holds
@@ -47,10 +50,13 @@ impl Known<'_> {
         }
     }
 
+    #[inline(always)]
     fn get(&self, s: &State, r: u8) -> Option<Val> {
-        self.index.get(&r).and_then(|&k| s[k])
+        let k = self.index[r as usize];
+        if k == NOT_FOLLOWED { None } else { s[k as usize] }
     }
 
+    #[inline(always)]
     fn load(&self, n: &N) -> Option<Val> {
         match n.op {
             Op::LOADNIL => Some(Val::Nil),
@@ -88,13 +94,14 @@ impl Known<'_> {
             _ => self.load(n),
         };
         let written = writes(n);
-        for (r, k) in &self.index {
-            if written.has(*r) {
-                s[*k] = None;
+        for &r in &self.regs {
+            if written.has(r) {
+                s[self.index[r as usize] as usize] = None;
             }
         }
-        if let Some(&k) = self.index.get(&n.a).filter(|_| written.has(n.a)) {
-            s[k] = value;
+        let k = self.index[n.a as usize];
+        if k != NOT_FOLLOWED && written.has(n.a) {
+            s[k as usize] = value;
         }
     }
 
@@ -131,12 +138,12 @@ fn is_test(op: Op) -> bool {
     )
 }
 
-fn tested(n: &N) -> Vec<u8> {
+fn tested(n: &N) -> ([u8; 2], usize) {
     use Op::*;
     match n.op {
-        JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT => vec![n.a, n.aux as u8],
-        op if is_test(op) => vec![n.a],
-        _ => Vec::new(),
+        JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT => ([n.a, n.aux as u8], 2),
+        op if is_test(op) => ([n.a, 0], 1),
+        _ => ([0, 0], 0),
     }
 }
 
@@ -145,7 +152,10 @@ fn follow<'a>(ns: &[N], p: &'a Proto, up: &'a [Option<Val>]) -> Option<Known<'a>
     let mut wanted = [false; 256];
     let mut loaded = [false; 256];
     for n in ns.iter().filter(|n| !n.gone) {
-        tested(n).into_iter().for_each(|r| wanted[r as usize] = true);
+        let (tested, count) = tested(n);
+        for &r in &tested[..count] {
+            wanted[r as usize] = true;
+        }
         if matches!(n.op, Op::LOADNIL | Op::LOADB | Op::LOADN | Op::LOADK | Op::LOADKX) || n.op == Op::GETUPVAL && up.get(n.b as usize).is_some_and(Option::is_some) {
             loaded[n.a as usize] = true;
         }
@@ -171,13 +181,20 @@ fn follow<'a>(ns: &[N], p: &'a Proto, up: &'a [Option<Val>]) -> Option<Known<'a>
     for n in ns.iter().filter(|n| !n.gone && n.op == Op::CAPTURE && n.a == 1) {
         wanted[n.b as usize] = false;
     }
-    let index = (0..=255u8).filter(|&r| wanted[r as usize]).enumerate().map(|(k, r)| (r, k)).collect::<HashMap<_, _>>();
-    (!index.is_empty()).then_some(Known { p, up, index })
+    let mut index = [NOT_FOLLOWED; 256];
+    let mut regs = Vec::new();
+    for r in 0..=255u8 {
+        if wanted[r as usize] {
+            index[r as usize] = regs.len() as u16;
+            regs.push(r);
+        }
+    }
+    (!regs.is_empty()).then_some(Known { p, up, regs, index })
 }
 
 // what's known on the way into each instruction control can get to, going only where it can
 fn flow(ns: &[N], known: &Known) -> Option<Vec<Option<State>>> {
-    let n = known.index.len();
+    let n = known.regs.len();
     if ns.len() * n > 4_000_000 {
         return None;
     }
@@ -192,13 +209,23 @@ fn flow(ns: &[N], known: &Known) -> Option<Vec<Option<State>>> {
         let next = next_of(ns, k).filter(|_| decided != Some(true));
         let jump = jump_of(ns, k).filter(|_| decided != Some(false));
         for t in next.into_iter().chain(jump) {
-            let joined = match &at[t] {
-                None => s.clone(),
-                Some(old) => old.iter().zip(&s).map(|(a, b)| if a == b { *a } else { None }).collect(),
-            };
-            if at[t].as_ref() != Some(&joined) {
-                at[t] = Some(joined);
-                work.push(t);
+            match &mut at[t] {
+                None => {
+                    at[t] = Some(s.clone());
+                    work.push(t);
+                }
+                Some(old) => {
+                    let mut changed = false;
+                    for (a, b) in old.iter_mut().zip(&s) {
+                        if *a != *b && a.is_some() {
+                            *a = None;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        work.push(t);
+                    }
+                }
             }
         }
     }
@@ -211,24 +238,39 @@ fn flow(ns: &[N], known: &Known) -> Option<Vec<Option<State>>> {
 fn fold(ns: &mut [N], p: &Proto, up: &[Option<Val>], sure: bool) -> bool {
     let Some(known) = follow(ns, p, up) else { return false };
     let Some(at) = flow(ns, &known) else { return false };
-    let mut only = HashMap::<u8, Option<Val>>::default();
+    let mut only = vec![None::<Option<Val>>; known.regs.len()];
     if sure {
         for n in ns.iter().filter(|n| !n.gone) {
             let (written, value) = (writes(n), known.load(n));
-            for &r in known.index.keys().filter(|&&r| written.has(r)) {
+            for &r in known.regs.iter().filter(|&&r| written.has(r)) {
                 let value = value.filter(|_| n.a == r);
-                only.entry(r).and_modify(|v| *v = if *v == value { value } else { None }).or_insert(value);
+                let slot = &mut only[known.index[r as usize] as usize];
+                *slot = Some(match *slot {
+                    Some(old) if old == value => value,
+                    Some(_) => None,
+                    None => value,
+                });
             }
         }
     }
-    let fine = |n: &N| !sure || tested(n).iter().all(|r| only.get(r).is_some_and(Option::is_some));
+    let fine = |n: &N| {
+        if !sure {
+            return true;
+        }
+        let (tested, count) = tested(n);
+        tested[..count].iter().all(|&r| {
+            let k = known.index[r as usize];
+            k != NOT_FOLLOWED && matches!(only[k as usize], Some(Some(_)))
+        })
+    };
     let mut folded = Vec::new();
     for k in 0..ns.len() {
         if !fine(&ns[k]) {
             continue;
         }
         let Some(jumps) = at[k].as_ref().filter(|_| !ns[k].gone).and_then(|s| known.test(&ns[k], s)) else { continue };
-        folded.extend(tested(&ns[k]).into_iter().map(|r| (k, r)));
+        let (tested, count) = tested(&ns[k]);
+        folded.extend(tested[..count].iter().map(|&r| (k, r)));
         if jumps {
             ns[k].op = Op::JUMP;
             ns[k].a = 0;
@@ -262,7 +304,7 @@ fn unflatten(ns: &mut Vec<N>, p: &Proto) -> bool {
     let Some(known) = follow(ns, p, &[]) else { return false };
     // registers that only ever hold constants, enough of them, and are only tested
     let seen = reached(ns);
-    let mut states = known.index.keys().map(|&r| (r, Vec::new())).collect::<HashMap<u8, Vec<Val>>>();
+    let mut states = known.regs.iter().map(|&r| (r, Vec::new())).collect::<HashMap<u8, Vec<Val>>>();
     for (k, n) in ns.iter().enumerate().filter(|(k, _)| seen[*k]) {
         let written = writes(n);
         states.retain(|&r, values| {
@@ -303,7 +345,7 @@ fn unflatten(ns: &mut Vec<N>, p: &Proto) -> bool {
                 let n = &ns[to];
                 let next = if let Some(jumps) = known.test(n, &s) {
                     if jumps { jump_of(ns, to) } else { next_of(ns, to) }
-                } else if known.load(n).is_some() && known.index.contains_key(&n.a) {
+                } else if known.load(n).is_some() && known.index[n.a as usize] != NOT_FOLLOWED {
                     scratch.push(n.a);
                     known.step(n, &mut s);
                     next_of(ns, to)
@@ -335,7 +377,13 @@ fn unflatten(ns: &mut Vec<N>, p: &Proto) -> bool {
         n.gone |= !seen;
     }
     // (every one of them has to be done with, or this is no flattened code)
-    if out.iter().any(|n| !n.gone && tested(n).iter().any(|r| states.contains_key(r))) {
+    if out.iter().any(|n| {
+        if n.gone {
+            return false;
+        }
+        let (tested, count) = tested(n);
+        tested[..count].iter().any(|r| states.contains_key(r))
+    }) {
         return false;
     }
     *ns = out;
@@ -380,8 +428,14 @@ pub fn upvalues(chunk: &crate::bytecode::Chunk) -> Vec<Vec<Option<Val>>> {
         let ns = crate::normalize::decode(p);
         let own = out[id].clone().unwrap_or_default();
         let index = ns.iter().filter(|n| n.op == Op::CAPTURE && n.a == 0).map(|n| n.b).collect::<std::collections::BTreeSet<_>>();
-        let known = Known { p, up: &own, index: index.into_iter().enumerate().map(|(k, r)| (r, k)).collect() };
-        let at = if known.index.is_empty() { None } else { flow(&ns, &known) };
+        let mut dense = [NOT_FOLLOWED; 256];
+        let mut regs = Vec::with_capacity(index.len());
+        for r in index {
+            dense[r as usize] = regs.len() as u16;
+            regs.push(r);
+        }
+        let known = Known { p, up: &own, regs, index: dense };
+        let at = if known.regs.is_empty() { None } else { flow(&ns, &known) };
         for (k, n) in ns.iter().enumerate() {
             let child = match n.op {
                 Op::NEWCLOSURE => p.children.get(n.d as usize).copied(),

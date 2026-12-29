@@ -292,16 +292,26 @@ fn block(body: &mut Vec<Stmt>, left: &mut Vec<(usize, Says)>, sure: bool, uses: 
         let found = order.iter().find_map(|&at| {
             let (copies, says) = &left[at];
             let copies = *copies;
-            let fits = |stmts: &[Stmt]| {
-                let mut here = Says::default();
-                stmts.iter().for_each(|s| says_stmt(s, &mut here));
-                here.calls == says.calls && here.makes == says.makes && says.names.iter().all(|s| here.names.contains(s))
-            };
-            (1..=MOST_STMTS)
-                .take_while(|n| i + n * copies <= body.len())
-                .filter(|n| fits(&body[i..i + n]))
-                .find_map(|n| copy(&body[i..i + n * copies], n, copies, sure, uses, names).map(|s| (n * copies, at, vec![s])))
-                .or_else(|| gathered(&body[i], copies, names).filter(|_| fits(&body[i..i + 1])).map(|s| (1, at, s)))
+            let max_n = MOST_STMTS.min((body.len() - i) / copies);
+            let mut seen = SaysSeen::new(says);
+            seen.add(&body[i]);
+            let fits1 = seen.matches();
+            if fits1 && max_n >= 1 && let Some(s) = copy(&body[i..i + copies], 1, copies, sure, uses, names) {
+                return Some((copies, at, vec![s]));
+            }
+            for n in 2..=max_n {
+                seen.add(&body[i + n - 1]);
+                if !seen.matches() {
+                    continue;
+                }
+                if let Some(s) = copy(&body[i..i + n * copies], n, copies, sure, uses, names) {
+                    return Some((n * copies, at, vec![s]));
+                }
+            }
+            if fits1 && let Some(s) = gathered(&body[i], copies, names) {
+                return Some((1, at, s));
+            }
+            None
         });
         if let Some((n, at, stmts)) = found {
             left.remove(at);
@@ -317,45 +327,88 @@ fn block(body: &mut Vec<Stmt>, left: &mut Vec<(usize, Says)>, sure: bool, uses: 
     }
 }
 
-// the globals, fields and methods a statement names
-fn says_stmt(s: &Stmt, out: &mut Says) {
-    fn says(e: &Expr, out: &mut Says) {
-        match e {
-            Expr::Global(name) | Expr::String(name) | Expr::RuntimeKey(name) => out.names.push(name.clone()),
-            Expr::Index(a, b) | Expr::Binary(_, a, b) => {
-                says(a, out);
-                says(b, out);
+// Whether the statements read so far call and make what a copy does, and name everything it names
+struct SaysSeen<'a> {
+    says: &'a Says,
+    calls: bool,
+    makes: bool,
+    listed: u128,
+    extra: Vec<bool>,
+}
+
+impl<'a> SaysSeen<'a> {
+    fn new(says: &'a Says) -> Self {
+        let extra = if says.names.len() > 128 { vec![false; says.names.len() - 128] } else { Vec::new() };
+        SaysSeen { says, calls: false, makes: false, listed: 0, extra }
+    }
+
+    fn matches(&self) -> bool {
+        self.calls == self.says.calls
+            && self.makes == self.says.makes
+            && if self.says.names.len() <= 128 {
+                let want = if self.says.names.len() == 128 { u128::MAX } else { (1u128 << self.says.names.len()) - 1 };
+                self.listed & want == want
+            } else {
+                self.listed == u128::MAX && self.extra.iter().all(|&b| b)
             }
-            Expr::Unary(_, a) => says(a, out),
+    }
+
+    fn add(&mut self, s: &Stmt) {
+        crate::lift::stmt_exprs(s, &mut |e| self.expr(e));
+        for b in s.bodies() {
+            for s in b {
+                self.add(s);
+            }
+        }
+    }
+
+    fn name(&mut self, name: &[u8]) {
+        for (i, s) in self.says.names.iter().enumerate() {
+            if s.as_slice() == name {
+                if i < 128 {
+                    self.listed |= 1 << i;
+                } else {
+                    self.extra[i - 128] = true;
+                }
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Global(name) | Expr::String(name) | Expr::RuntimeKey(name) => self.name(name),
+            Expr::Index(a, b) | Expr::Binary(_, a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Unary(_, a) => self.expr(a),
             Expr::IfElse(a, b, c) => {
-                says(a, out);
-                says(b, out);
-                says(c, out);
+                self.expr(a);
+                self.expr(b);
+                self.expr(c);
             }
             Expr::Call { func, args, .. } => {
-                out.calls = true;
-                says(func, out);
-                args.iter().for_each(|a| says(a, out));
+                self.calls = true;
+                self.expr(func);
+                args.iter().for_each(|a| self.expr(a));
             }
             Expr::MethodCall { object, method, args, .. } => {
-                out.calls = true;
-                out.names.push(method.clone());
-                says(object, out);
-                args.iter().for_each(|a| says(a, out));
+                self.calls = true;
+                self.name(method);
+                self.expr(object);
+                args.iter().for_each(|a| self.expr(a));
             }
             Expr::Table(fields) => fields.iter().for_each(|f| match f {
-                Field::Positional(v) => says(v, out),
+                Field::Positional(v) => self.expr(v),
                 Field::Keyed(k, v) => {
-                    says(k, out);
-                    says(v, out);
+                    self.expr(k);
+                    self.expr(v);
                 }
             }),
-            Expr::Closure(_) => out.makes = true,
+            Expr::Closure(_) => self.makes = true,
             _ => {}
         }
     }
-    crate::lift::stmt_exprs(s, &mut |e| says(e, out));
-    s.bodies().into_iter().flatten().for_each(|s| says_stmt(s, out));
 }
 
 // What differs between copies: numbers, by where they come up, and texts

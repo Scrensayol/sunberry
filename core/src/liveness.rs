@@ -8,7 +8,7 @@ use crate::bytecode::{Insn, Op};
 pub struct Regs([u64; 4]);
 
 impl Regs {
-    #[inline]
+    #[inline(always)]
     pub fn add(&mut self, r: usize) {
         if r < 256 {
             self.0[r / 64] |= 1 << (r % 64);
@@ -16,40 +16,77 @@ impl Regs {
     }
 
     pub fn add_range(&mut self, from: usize, to: usize) {
-        for r in from..to.min(256) {
-            self.add(r);
+        let to = to.min(256);
+        let mut r = from;
+        while r < to {
+            let word = r / 64;
+            let start = r % 64;
+            let end = (to - word * 64).min(64);
+            let width = end - start;
+            let bits = if width >= 64 { u64::MAX } else { ((1u64 << width) - 1) << start };
+            self.0[word] |= bits;
+            r = (word + 1) * 64;
         }
     }
 
-    #[inline]
+    #[inline(always)]
+    pub fn one(r: u8) -> Regs {
+        let bit = 1u64 << (r & 63);
+        let mut out = [0u64; 4];
+        match r >> 6 {
+            0 => out[0] = bit,
+            1 => out[1] = bit,
+            2 => out[2] = bit,
+            _ => out[3] = bit,
+        }
+        Regs(out)
+    }
+
+    #[inline(always)]
     pub fn has(&self, r: u8) -> bool {
         self.0[r as usize / 64] & (1 << (r % 64)) != 0
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0.iter().enumerate().flat_map(|(word, &bits)| {
-            let mut left = bits;
-            std::iter::from_fn(move || {
-                let bit = (left != 0).then(|| left.trailing_zeros())?;
-                left &= left - 1;
-                Some((word * 64) as u8 + bit as u8)
-            })
-        })
+    #[inline(always)]
+    pub fn iter(&self) -> RegsIter {
+        RegsIter { bits: *self, at: 0 }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn without(self, other: Regs) -> Regs {
-        Regs([0, 1, 2, 3].map(|i| self.0[i] & !other.0[i]))
+        Regs([self.0[0] & !other.0[0], self.0[1] & !other.0[1], self.0[2] & !other.0[2], self.0[3] & !other.0[3]])
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn union(self, other: Regs) -> Regs {
-        Regs([0, 1, 2, 3].map(|i| self.0[i] | other.0[i]))
+        Regs([self.0[0] | other.0[0], self.0[1] | other.0[1], self.0[2] | other.0[2], self.0[3] | other.0[3]])
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn intersect(self, other: Regs) -> Regs {
-        Regs([0, 1, 2, 3].map(|i| self.0[i] & other.0[i]))
+        Regs([self.0[0] & other.0[0], self.0[1] & other.0[1], self.0[2] & other.0[2], self.0[3] & other.0[3]])
+    }
+}
+
+pub struct RegsIter {
+    bits: Regs,
+    at: usize,
+}
+
+impl Iterator for RegsIter {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        while self.at < 256 {
+            let word = self.at >> 6;
+            let bits = self.bits.0[word] >> (self.at & 63);
+            if bits != 0 {
+                let r = self.at + bits.trailing_zeros() as usize;
+                self.at = r + 1;
+                return Some(r as u8);
+            }
+            self.at = (word + 1) << 6;
+        }
+        None
     }
 }
 
@@ -68,17 +105,20 @@ pub fn private_call(i: &Insn) -> bool {
 pub fn reads(i: &Insn) -> Regs {
     use Op::*;
     let (a, b, c) = (i.a as usize, i.b as usize, i.c as usize);
-    let mut r = Regs::default();
     match i.op {
         MOVE | GETTABLEKS | GETTABLEN | GETUDATAKS | NAMECALL | NAMECALLUDATA | NOT | MINUS | LENGTH | ADDK | SUBK
-        | MULK | DIVK | MODK | POWK | IDIVK | ANDK | ORK | CONSTRUCT | GETPRIVATEFIELD => r.add(b),
-        NEWCLASS if b != 255 => r.add(b),
+        | MULK | DIVK | MODK | POWK | IDIVK | ANDK | ORK | CONSTRUCT | GETPRIVATEFIELD => return Regs::one(i.b),
+        NEWCLASS if b != 255 => return Regs::one(i.b),
+        SUBRK | DIVRK => return Regs::one(i.c),
+        SETGLOBAL | SETUPVAL | JUMPIF | JUMPIFNOT | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS | CMPPROTO => return Regs::one(i.a),
+        _ => {}
+    }
+    let mut r = Regs::default();
+    match i.op {
         NEWCLASSMEMBER => {
             r.add(a);
             r.add(c);
         }
-        SUBRK | DIVRK => r.add(c),
-        SETGLOBAL | SETUPVAL | JUMPIF | JUMPIFNOT | JUMPXEQKNIL | JUMPXEQKB | JUMPXEQKN | JUMPXEQKS | CMPPROTO => r.add(a),
         GETTABLE | ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR => {
             r.add(b);
             r.add(c);
@@ -121,12 +161,15 @@ pub fn reads(i: &Insn) -> Regs {
 pub fn writes(i: &Insn) -> Regs {
     use Op::*;
     let (a, b, c) = (i.a as usize, i.b as usize, i.c as usize);
-    let mut r = Regs::default();
     match i.op {
         LOADNIL | LOADB | LOADN | LOADK | LOADKX | MOVE | GETGLOBAL | GETUPVAL | GETIMPORT | GETTABLE | GETTABLEKS
         | GETTABLEN | GETUDATAKS | NEWCLOSURE | DUPCLOSURE | NEWTABLE | DUPTABLE | ADD | SUB | MUL | DIV | MOD | POW
         | IDIV | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK | SUBRK | DIVRK | AND | OR | ANDK | ORK | CONCAT
-        | NOT | MINUS | LENGTH | NEWCLASS | CONSTRUCT => r.add(a),
+        | NOT | MINUS | LENGTH | NEWCLASS | CONSTRUCT => return Regs::one(i.a),
+        _ => {}
+    }
+    let mut r = Regs::default();
+    match i.op {
         GETPRIVATEFIELD => r.add_range(a, a + 1 + private_call(i) as usize),
         NAMECALL | NAMECALLUDATA => r.add_range(a, a + 2),
         // an open result list replaces everything from its base up
@@ -142,18 +185,46 @@ pub fn writes(i: &Insn) -> Regs {
     r
 }
 
-// where control can go after insns[index]
-pub fn successors(insns: &[Insn], index_of: &[usize], index: usize) -> Vec<usize> {
+// where control can go after insns[index] (into `out`, returns how many)
+pub fn successors_into(insns: &[Insn], index_of: &[usize], index: usize, out: &mut [usize; 3]) -> usize {
     use Op::*;
     let insn = &insns[index];
     let next = (index + 1 < insns.len()).then_some(index + 1);
     let target = insn.target().and_then(|t| index_of.get(t).copied()).filter(|&t| t != usize::MAX);
+    let mut n = 0;
     match insn.op {
-        RETURN => Vec::new(),
-        JUMP | JUMPBACK | JUMPX | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => target.into_iter().collect(),
-        LOADB if insn.c != 0 => target.into_iter().collect(),
-        _ => next.into_iter().chain(target).collect(),
+        RETURN => {}
+        JUMP | JUMPBACK | JUMPX | FORGPREP | FORGPREP_INEXT | FORGPREP_NEXT => {
+            if let Some(t) = target {
+                out[n] = t;
+                n += 1;
+            }
+        }
+        LOADB if insn.c != 0 => {
+            if let Some(t) = target {
+                out[n] = t;
+                n += 1;
+            }
+        }
+        _ => {
+            if let Some(t) = next {
+                out[n] = t;
+                n += 1;
+            }
+            if let Some(t) = target {
+                out[n] = t;
+                n += 1;
+            }
+        }
     }
+    n
+}
+
+// where control can go after insns[index]
+pub fn successors(insns: &[Insn], index_of: &[usize], index: usize) -> Vec<usize> {
+    let mut out = [0; 3];
+    let n = successors_into(insns, index_of, index, &mut out);
+    out[..n].to_vec()
 }
 
 pub struct Liveness {
@@ -161,27 +232,51 @@ pub struct Liveness {
     pub live_in: Vec<Regs>,
     // the same, from just after the instruction
     pub live_after: Vec<Regs>,
+    // each instruction's (reads, writes)
+    pub effects: Vec<(Regs, Regs)>,
 }
 
 pub fn analyze(insns: &[Insn], index_of: &[usize]) -> Liveness {
-    let mut successors = (0..insns.len()).map(|i| successors(insns, index_of, i)).collect::<Vec<_>>();
+    // (at most a fall through, a jump target, and the code after an unreachable one)
+    let mut succs: Vec<([usize; 3], u8)> = Vec::with_capacity(insns.len());
+    let mut has_back = false;
+    for i in 0..insns.len() {
+        let mut a = [0usize; 3];
+        let n = successors_into(insns, index_of, i, &mut a) as u8;
+        if a[..n as usize].iter().any(|&t| t <= i) {
+            has_back = true;
+        }
+        succs.push((a, n));
+    }
     // code nothing reaches (the body of `while x and false do`) is still printed where it
     // stands, so what it reads has to be there: it counts as following the code before it
     let mut reached = vec![false; insns.len()];
-    for s in successors.iter().flatten() {
-        reached[*s] = true;
+    for (s, n) in &succs {
+        for &t in &s[..*n as usize] {
+            reached[t] = true;
+        }
     }
     for i in 1..insns.len() {
         if !reached[i] {
-            successors[i - 1].push(i);
+            let (a, n) = &mut succs[i - 1];
+            if (*n as usize) < 3 {
+                a[*n as usize] = i;
+                *n += 1;
+            }
         }
     }
     let effects = insns.iter().map(|i| (reads(i), writes(i))).collect::<Vec<_>>();
     let mut live_in = vec![Regs::default(); insns.len()];
+    let mut live_after = vec![Regs::default(); insns.len()];
     loop {
         let mut changed = false;
         for i in (0..insns.len()).rev() {
-            let out = successors[i].iter().fold(Regs::default(), |acc, &s| acc.union(live_in[s]));
+            let (a, n) = &succs[i];
+            let mut out = Regs::default();
+            for &s in &a[..*n as usize] {
+                out = out.union(live_in[s]);
+            }
+            live_after[i] = out;
             let (reads, writes) = effects[i];
             let inn = reads.union(out.without(writes));
             if inn != live_in[i] {
@@ -189,10 +284,9 @@ pub fn analyze(insns: &[Insn], index_of: &[usize]) -> Liveness {
                 changed = true;
             }
         }
-        if !changed {
+        if !changed || !has_back {
             break;
         }
     }
-    let live_after = successors.iter().map(|s| s.iter().fold(Regs::default(), |acc, &s| acc.union(live_in[s]))).collect();
-    Liveness { live_in, live_after }
+    Liveness { live_in, live_after, effects }
 }

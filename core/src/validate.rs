@@ -48,19 +48,19 @@ fn proto(chunk: &Chunk, id: usize, rewritten: bool) -> Result<(), Error> {
     }
 
     let insns = p.insns();
-    let mut index = vec![None; p.code.len()];
+    let mut index = vec![usize::MAX; p.code.len()];
     for (i, insn) in insns.iter().enumerate() {
-        index[insn.pc] = Some(i);
+        index[insn.pc] = i;
     }
     // (instruction, whether an open value list may be waiting there)
     let mut seen = vec![[false; 2]; insns.len()];
     let mut work = Vec::new();
     let go = |work: &mut Vec<(usize, bool)>, from: usize, to: usize, open: bool| match index.get(to) {
-        Some(Some(i)) => {
-            work.push((*i, open));
+        Some(&i) if i != usize::MAX => {
+            work.push((i, open));
             Ok(())
         }
-        Some(None) => fail(from, "a jump into the middle of an instruction"),
+        Some(_) => fail(from, "a jump into the middle of an instruction"),
         None => fail(from, "code that runs past the function's end"),
     };
     go(&mut work, 0, 0, false)?;
@@ -105,7 +105,7 @@ fn proto(chunk: &Chunk, id: usize, rewritten: bool) -> Result<(), Error> {
             None if insn.op == Op::RETURN => None,
             None => Some(insn.pc + insn.len()),
         };
-        at = next.and_then(|pc| index[pc]);
+        at = next.and_then(|pc| index.get(pc).copied().filter(|&i| i != usize::MAX));
     }
     // (with the branches that always go one way worked out)
     let kept = std::cell::OnceCell::<Option<std::collections::HashSet<usize>>>::new();

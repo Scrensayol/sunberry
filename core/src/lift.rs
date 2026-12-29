@@ -9,7 +9,6 @@
 // computed it, which is what keeps the output's side effects in the original order.
 
 use crate::map::{HashMap, HashSet};
-use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -129,6 +128,7 @@ struct Lifter<'a> {
     proto: &'a Proto,
     chunk: &'a Chunk,
     slots: Vec<Slot>,
+    slot_len: usize,
     pending: Vec<Pending>,
     next_id: u64,
     // next_id when the last statement was emitted: pending values from before it were made
@@ -164,10 +164,11 @@ struct Lifter<'a> {
     // registers read again after each instruction, and on entry to it
     live: Vec<Regs>,
     live_in: Vec<Regs>,
+    effects: Vec<(Regs, Regs)>,
     insns: Vec<Insn>,
     // for each instruction, the backward jumps (JUMPBACK, JUMP, JUMPX) that land on it, in order:
     // looking for a loop's back-edge by scanning the region was quadratic in a long function
-    jumps_back_to: Vec<Vec<usize>>,
+    jumps_back_to: Vec<(usize, Vec<usize>)>,
     // pc -> instruction index (usize::MAX on AUX words); code.len() maps to insns.len()
     index_of: Vec<usize>,
     // registers each enclosing branch writes that are read after it joins: writes to them
@@ -227,7 +228,7 @@ struct Lifter<'a> {
     bare: Vec<u32>,
     // ifs that turned out to have an else after all (by the then branch's first instruction):
     // trying each again in every attempt at the ifs around it would take forever
-    with_else: HashSet<usize>,
+    with_else: Vec<usize>,
     // the highest line up to each instruction
     lines_up_to: Vec<u32>,
     // the last test that turned out to be an `if` assigning a variable (see value_region)
@@ -241,7 +242,9 @@ struct Lifter<'a> {
     jumps_back: Vec<usize>,
     returns: Vec<usize>,
     // the debug info's locals: where each register's start and end, and the starts and ends by pc
-    locals_of: Vec<Vec<(usize, usize)>>,
+    locals_of: Vec<Vec<(usize, usize, usize)>>,
+    // the compiler's type info locals, by register
+    type_locals_of: Vec<Vec<(u8, usize, usize)>>,
     starts_at: Vec<(usize, u8)>,
     ends_at: Vec<(usize, usize, u8)>,
     // the candidates whose sandboxes this is inside: (where, callee)
@@ -318,6 +321,60 @@ const FAR: usize = usize::MAX - 3;
 // nested copy an unlimited budget finds
 const NESTED_BUDGET: usize = 8;
 
+// a few pending indices, without allocating for the common case
+struct Used {
+    small: [usize; 16],
+    len: usize,
+    big: Vec<usize>,
+}
+
+impl Used {
+    fn new() -> Used {
+        Used { small: [0; 16], len: 0, big: Vec::new() }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn get(&self, i: usize) -> usize {
+        if self.len <= 16 { self.small[i] } else { self.big[i] }
+    }
+    fn contains(&self, x: usize) -> bool {
+        (0..self.len).any(|i| self.get(i) == x)
+    }
+    fn push(&mut self, x: usize) {
+        if self.len < 16 {
+            self.small[self.len] = x;
+        } else {
+            if self.big.is_empty() {
+                self.big.extend_from_slice(&self.small);
+            }
+            self.big.push(x);
+        }
+        self.len += 1;
+    }
+    fn as_slice(&self) -> &[usize] {
+        if self.len <= 16 { &self.small[..self.len] } else { &self.big }
+    }
+    fn sort_dedup(&mut self) {
+        if self.len <= 16 {
+            let s = &mut self.small[..self.len];
+            s.sort_unstable();
+            let mut w = 0;
+            for i in 0..s.len() {
+                if w == 0 || s[w - 1] != s[i] {
+                    s[w] = s[i];
+                    w += 1;
+                }
+            }
+            self.len = w;
+        } else {
+            self.big.sort_unstable();
+            self.big.dedup();
+            self.len = self.big.len();
+        }
+    }
+}
+
 struct Snapshot {
     slots: Vec<Slot>,
     pending: Vec<Pending>,
@@ -372,10 +429,12 @@ struct CondNode {
     f: Succ,
 }
 
+#[inline(always)]
 fn is_jump(op: Op) -> bool {
     matches!(op, Op::JUMP | Op::JUMPX)
 }
 
+#[inline(always)]
 fn is_test(op: Op) -> bool {
     use Op::*;
     matches!(
@@ -386,6 +445,7 @@ fn is_test(op: Op) -> bool {
 }
 
 // instructions that only ever compute values into registers
+#[inline(always)]
 fn is_expression(insn: &Insn) -> bool {
     use Op::*;
     match insn.op {
@@ -531,13 +591,29 @@ fn most_registers(body: &[Stmt], outer: usize) -> usize {
 
 fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_idle, bounded, rescue }: Way, folded: Option<&Lifted>) -> Result<Lifted, Error> {
     let proto = &chunk.protos[proto_id];
-    let mut locals_of = vec![Vec::new(); 256];
+    let info = proto.types(chunk.types_version);
+    let regs = proto
+        .locals
+        .iter()
+        .map(|l| l.register as usize + 1)
+        .chain(info.locals.iter().map(|&(_, r, _, _)| r as usize + 1))
+        .max()
+        .unwrap_or(0)
+        .max(proto.max_stack as usize)
+        .min(256);
+    let mut locals_of = vec![Vec::new(); regs];
     let mut starts_at = Vec::new();
     let mut ends_at = Vec::new();
-    for l in &proto.locals {
-        locals_of[l.register as usize].push((l.start_pc, l.end_pc));
+    for (index, l) in proto.locals.iter().enumerate() {
+        locals_of[l.register as usize].push((l.start_pc, l.end_pc, index));
         starts_at.push((l.start_pc, l.register));
         ends_at.push((l.end_pc, l.start_pc, l.register));
+    }
+    let mut type_locals_of = vec![Vec::new(); regs];
+    for &(tag, reg, start, end) in &info.locals {
+        if let Some(list) = type_locals_of.get_mut(reg as usize) {
+            list.push((tag, start, end));
+        }
     }
     starts_at.sort_unstable();
     ends_at.sort_unstable();
@@ -546,6 +622,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         proto,
         chunk,
         slots: vec![Slot::Free; 256],
+        slot_len: regs.clamp(1, 256),
         pending: Vec::new(),
         next_id: 0,
         emitted_id: 0,
@@ -553,7 +630,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         popped: Vec::new(),
         names: Vec::new(),
         regs: Vec::new(),
-        info: proto.types(chunk.types_version),
+        info,
         types: Vec::new(),
         by_value: Vec::new(),
         by_ref: Vec::new(),
@@ -566,6 +643,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         at: 0,
         live: Vec::new(),
         live_in: Vec::new(),
+        effects: Vec::new(),
         insns: Vec::new(),
         jumps_back_to: Vec::new(),
         index_of: Vec::new(),
@@ -600,7 +678,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         kept: false,
         from: 0,
         bare: Vec::new(),
-        with_else: HashSet::default(),
+        with_else: Vec::new(),
         taking_arguments: false,
         exact: Vec::new(),
         declared: Vec::new(),
@@ -614,6 +692,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         jumps_back: Vec::new(),
         returns: Vec::new(),
         locals_of,
+        type_locals_of,
         starts_at,
         ends_at,
     };
@@ -657,7 +736,8 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
     let liveness = liveness::analyze(&insns, &index_of);
     lifter.live = liveness.live_after;
     lifter.live_in = liveness.live_in;
-    let mut jumps_back_to = vec![Vec::new(); insns.len()];
+    lifter.effects = liveness.effects;
+    let mut jumps_back_to: Vec<(usize, Vec<usize>)> = Vec::new();
     for (b, i) in insns.iter().enumerate() {
         if matches!(i.op, Op::JUMPBACK | Op::JUMP | Op::JUMPX)
             && let Some(t) = i.target()
@@ -665,7 +745,10 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
             && let Some(&h) = index_of.get(t)
             && h < insns.len()
         {
-            jumps_back_to[h].push(b);
+            match jumps_back_to.iter_mut().find(|(head, _)| *head == h) {
+                Some((_, list)) => list.push(b),
+                None => jumps_back_to.push((h, vec![b])),
+            }
         }
     }
     lifter.jumps_back_to = jumps_back_to;
@@ -697,7 +780,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
     lifter.flush()?;
     let beside = lifter.declared_together();
     lifter.kept |= !beside.is_empty();
-    let raw = lifter.body.clone();
+    let raw = if folded.is_some() { Vec::new() } else { lifter.body.clone() };
     let too_many = lifter.unsupported(TOO_MANY_LOCALS);
     let body = pin_constants(lifter.body, &lifter.ever_by_ref, chunk.has_powers());
     let body = limit_locals(body, proto.num_params as usize, &[]);
@@ -921,7 +1004,7 @@ fn thread_long_jumps(insns: &mut [Insn], index_of: &[usize]) {
             }
         }
         if moved {
-            insns[k].jump = Some(target);
+            insns[k].jump = target;
         }
     }
     let mut reached = vec![false; insns.len()];
@@ -1143,6 +1226,7 @@ pub(crate) fn foldable(expr: &Expr) -> bool {
 }
 
 // the ones of a sorted list from one on, up to another
+#[inline(always)]
 fn between(sorted: &[usize], from: usize, to: usize) -> &[usize] {
     let start = sorted.partition_point(|&k| k < from);
     &sorted[start..start.max(sorted.partition_point(|&k| k < to))]
@@ -1155,19 +1239,17 @@ impl Lifter<'_> {
 
     fn new_local(&mut self, reg: u8, pc: usize) -> u32 {
         let name = self
-            .proto
-            .locals
-            .iter()
-            .filter(|l| l.register == reg && l.start_pc <= pc + 1 && pc < l.end_pc.max(l.start_pc + 1))
-            .max_by_key(|l| l.start_pc)
-            .map(|l| l.name.clone());
+            .locals_of
+            .get(reg as usize)
+            .and_then(|list| list.iter().filter(|&&(start, end, _)| start <= pc + 1 && pc < end.max(start + 1)).max_by_key(|&&(start, _, _)| start))
+            .map(|&(_, _, index)| self.proto.locals[index].name.clone());
         self.names.push(name);
         self.regs.push((reg, Put::Computed));
         // (the stretch starts where the register is set aside, before the value is worked out)
         let tag = match self.info.params.get(self.types.len()) {
             Some(&t) if pc == 0 && reg as usize == self.types.len() => t,
             _ if self.chunk.retry => types::ANY,
-            _ => self.info.locals.iter().filter(|&&(_, r, start, end)| r == reg && start <= pc && pc < end).max_by_key(|l| l.2).map_or(types::ANY, |l| l.0),
+            _ => self.type_locals_of.get(reg as usize).and_then(|list| list.iter().filter(|&&(_, start, end)| start <= pc && pc < end).max_by_key(|l| l.1)).map_or(types::ANY, |l| l.0),
         };
         self.types.push(tag);
         self.by_value.push(false);
@@ -1179,10 +1261,10 @@ impl Lifter<'_> {
     // debug info (level 2) says exactly where locals live: a local starting here means what
     // its register holds is declared now, and one ending frees its register
     fn scope_changes(&mut self) -> Result<(), Error> {
+        if self.starts_at.is_empty() && self.ends_at.is_empty() {
+            return Ok(());
+        }
         let pc = self.pc;
-        // an inlined call's parameters are declared where its body starts: if it turns back
-        // into a call, they're its arguments, not locals
-        let candidate = self.inline.is_some_and(|c| c.callees[self.proto_id].contains_key(&self.at)) && !self.inlining_off;
         let first = self.starts_at.partition_point(|l| l.0 < pc);
         let starting = self.starts_at[first..]
             .iter()
@@ -1191,10 +1273,14 @@ impl Lifter<'_> {
                 Slot::Pending(id) => Some((self.index_of(id), reg)),
                 _ => None,
             })
-            .max()
-            .filter(|_| !candidate);
+            .max();
         if let Some((index, reg)) = starting {
-            self.flush_keeping(index + 1, &[reg])?;
+            // an inlined call's parameters are declared where its body starts: if it turns back
+            // into a call, they're its arguments, not locals
+            let candidate = self.inline.is_some_and(|c| c.callees[self.proto_id].contains_key(&self.at)) && !self.inlining_off;
+            if !candidate {
+                self.flush_keeping(index + 1, &[reg])?;
+            }
         }
         // `local b = a` can share a's register when neither is assigned again (an alias),
         // so a local ending only frees its register if no other one still holds it
@@ -1221,7 +1307,7 @@ impl Lifter<'_> {
 
     // does the debug info have a local in `reg` at `pc`
     fn named_at(&self, reg: u8, pc: usize) -> bool {
-        self.locals_of[reg as usize].iter().any(|&(start, end)| start <= pc && pc < end)
+        self.locals_of.get(reg as usize).is_some_and(|list| list.iter().any(|&(start, end, _)| start <= pc && pc < end))
     }
 
     // an instruction that is a statement whatever surrounds it: a call whose results nobody
@@ -1238,9 +1324,9 @@ impl Lifter<'_> {
         // Luau 0.746+ can put an inlined call's argument straight into the variable its result
         // is assigned to: the callee's parameter starts there while the variable goes on, and
         // the write is an assignment to the variable
-        let continues = self.locals_of[reg as usize].iter().any(|&(start, end)| start <= pc && pc + 1 < end);
+        let continues = self.locals_of.get(reg as usize).is_some_and(|list| list.iter().any(|&(start, end, _)| start <= pc && pc + 1 < end));
         let inlined_next = self.inline.is_some_and(|c| c.run_at(self.proto_id, self.at + 1).is_some()) && !self.inlining_off;
-        self.locals_of[reg as usize].iter().any(|&(start, _)| start == pc + 1) && !(continues && inlined_next)
+        self.locals_of.get(reg as usize).is_some_and(|list| list.iter().any(|&(start, _, _)| start == pc + 1)) && !(continues && inlined_next)
     }
 
     // Whether a write to `reg` is an assignment to the local it holds. In straight-line code
@@ -1387,6 +1473,7 @@ impl Lifter<'_> {
         Ok(())
     }
 
+    #[inline(always)]
     fn index_of(&self, id: u64) -> usize {
         self.pending.iter().position(|p| p.id == id).expect("slots only name live pending values")
     }
@@ -1500,8 +1587,10 @@ impl Lifter<'_> {
             }
             self.body.push(Stmt::Local { locals, values: vec![value] });
         }
-        kept.append(&mut self.pending);
-        self.pending = kept;
+        if !kept.is_empty() {
+            kept.append(&mut self.pending);
+            self.pending = kept;
+        }
         Ok(())
     }
 
@@ -1600,7 +1689,7 @@ impl Lifter<'_> {
             let run = &all[from..=to];
             for (k, pair) in run.windows(2).enumerate() {
                 let (a, b) = (pair[0], pair[1]);
-                let above = (a.2..=a.3).flat_map(|k| liveness::writes(&self.insns[k]).iter().find(|&w| w > a.1)).min();
+                let above = (a.2..=a.3).flat_map(|k| self.effects[k].1.iter().find(|&w| w > a.1)).min();
                 let together = match above {
                     Some(w) => w > b.1,
                     None => {
@@ -1646,8 +1735,17 @@ impl Lifter<'_> {
     }
 
     // which pending values `regs` read, if they are the newest ones in creation order
-    fn foldable(&self, regs: &[u8]) -> Option<Vec<usize>> {
-        let mut used = Vec::new();
+    fn foldable_used(&self, regs: &[u8]) -> Option<Vec<usize>> {
+        let (used, _) = self.foldable_scan(regs)?;
+        Some(used.as_slice().to_vec())
+    }
+
+    fn foldable(&self, regs: &[u8]) -> bool {
+        self.foldable_scan(regs).is_some()
+    }
+
+    fn foldable_scan(&self, regs: &[u8]) -> Option<(Used, usize)> {
+        let mut used = Used::new();
         let mut skip_to = 0usize;
         for &reg in regs {
             if (reg as usize) < skip_to {
@@ -1657,10 +1755,10 @@ impl Lifter<'_> {
                 let index = self.index_of(id);
                 let p = &self.pending[index];
                 // (a variable or a constant read twice, `a == a`, is the same value both times)
-                if used.contains(&index) && p.span == Span::One && matches!(&p.value, Value::Expr(e) if duplicable(e)) {
+                if used.contains(index) && p.span == Span::One && matches!(&p.value, Value::Expr(e) if duplicable(e)) {
                     continue;
                 }
-                if p.reg != reg || matches!(p.span, Span::Many(_)) || used.contains(&index) {
+                if p.reg != reg || matches!(p.span, Span::Many(_)) || used.contains(index) {
                     return None;
                 }
                 if let Value::Method(..) = p.value {
@@ -1670,19 +1768,54 @@ impl Lifter<'_> {
             }
         }
         let first = self.pending.len() - used.len();
-        let mut sorted = used.clone();
+        let mut sorted = [0usize; 16];
+        let sorted = if used.len() <= 16 {
+            for i in 0..used.len() {
+                sorted[i] = used.get(i);
+            }
+            &mut sorted[..used.len()]
+        } else {
+            let mut v = used.as_slice().to_vec();
+            v.sort_unstable();
+            return self.finish_foldable(used, first, v);
+        };
         sorted.sort_unstable();
         if sorted.iter().enumerate().any(|(i, &index)| index != first + i) {
             return None;
         }
         let in_order = match &self.fastcall {
             Some(f) if f.call_pc == self.pc => {
-                let early = used.iter().filter(|&&i| self.pending[i].id < f.first_after).collect::<Vec<_>>();
+                let mut last = None;
+                let mut ok = true;
+                for i in 0..used.len() {
+                    let index = used.get(i);
+                    if self.pending[index].id < f.first_after {
+                        if let Some(l) = last && !(l < index) {
+                            ok = false;
+                            break;
+                        }
+                        last = Some(index);
+                    }
+                }
+                ok
+            }
+            _ => (1..used.len()).all(|i| used.get(i - 1) < used.get(i)),
+        };
+        in_order.then_some((used, first))
+    }
+
+    fn finish_foldable(&self, used: Used, first: usize, sorted: Vec<usize>) -> Option<(Used, usize)> {
+        if sorted.iter().enumerate().any(|(i, &index)| index != first + i) {
+            return None;
+        }
+        let in_order = match &self.fastcall {
+            Some(f) if f.call_pc == self.pc => {
+                let early = (0..used.len()).map(|i| used.get(i)).filter(|&i| self.pending[i].id < f.first_after).collect::<Vec<_>>();
                 early.windows(2).all(|w| w[0] < w[1])
             }
-            _ => used.windows(2).all(|w| w[0] < w[1]),
+            _ => (1..used.len()).all(|i| used.get(i - 1) < used.get(i)),
         };
-        in_order.then_some(used)
+        in_order.then_some((used, first))
     }
 
     // whether the function in `reg` could be one Luau compiles as a FASTCALL builtin
@@ -1744,7 +1877,7 @@ impl Lifter<'_> {
     // compiler takes the lowest free register, so something is still in it
     fn still_taken(&self, r: u8) -> bool {
         use Op::*;
-        if liveness::writes(&self.insns[self.at]).has(r) {
+        if self.effects[self.at].1.has(r) {
             return false;
         }
         let mut above = false;
@@ -1791,9 +1924,9 @@ impl Lifter<'_> {
     // arguments in its own frame, a loop its limits, and an operand is above where its result goes
     fn is_next_for_variable(&self, r: u8, from: usize) -> bool {
         use Op::*;
-        let Some(set) = (from..self.insns.len()).take(400).find(|&k| liveness::writes(&self.insns[k]).has(r)) else { return false };
+        let Some(set) = (from..self.insns.len()).take(400).find(|&k| self.effects[k].1.has(r)) else { return false };
         // (written by its call, or as part of a list: more than this one)
-        if !matches!(liveness::writes(&self.insns[set]).iter().count(), 1) {
+        if self.effects[set].1.iter().count() != 1 {
             return false;
         }
         self.insns.get(set + 1..).and_then(|rest| rest.iter().take(400).find(|i| liveness::reads(i).has(r))).is_some_and(|read| match read.op {
@@ -1835,11 +1968,11 @@ impl Lifter<'_> {
     }
 
     // `ignore`: registers whose later reads the caller accounts for itself
-    fn take_ignoring(&mut self, regs: &[u8], ignore: &[u8]) -> Result<Vec<Operand>, Error> {
+    fn prepare_operands(&mut self, regs: &[u8], ignore: &[u8]) -> Result<(), Error> {
         // a value read again later can't be folded into this reader: it becomes a local
         // (a register this instruction overwrites is read later only as its new value)
         let live = self.live[self.at];
-        let overwritten = liveness::writes(&self.insns[self.at]);
+        let overwritten = self.effects[self.at].1;
         if self.nested == 0
             && !self.taking_arguments
             && let Some(index) = self.was_local(regs)
@@ -1877,23 +2010,33 @@ impl Lifter<'_> {
                 break;
             }
             let is_func = |i: usize| func.is_some_and(|f| self.pending[i].reg == f);
-            let mut used = regs
-                .iter()
-                .filter_map(|&r| match self.slots[r as usize] {
-                    Slot::Pending(id) => Some(self.index_of(id)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            used.sort_unstable();
-            used.dedup();
-            let newest = used.last().copied();
+            let mut used = Used::new();
+            for &r in regs {
+                if let Slot::Pending(id) = self.slots[r as usize] {
+                    used.push(self.index_of(id));
+                }
+            }
+            used.sort_dedup();
+            let newest = (used.len() > 0).then(|| used.get(used.len() - 1));
             // (only something that can run code can call the closure: a constant, a local, a
             // global or a new closure evaluated after the copy can't change it)
             let runs_code = |j: usize| !matches!(&self.pending[j].value, Value::Expr(e) if calls_nothing(e));
-            let volatile = used.iter().copied().filter(|&i| Some(i) != newest && !is_func(i)).filter(|&i| {
-                matches!(&self.pending[i].value, Value::Expr(e) if matches!(&**e, Expr::Local(l) if self.by_ref[*l as usize]))
-                    && used.iter().any(|&j| j > i && !is_func(j) && runs_code(j))
-            }).max();
+            let mut volatile = None;
+            for k in 0..used.len() {
+                let i = used.get(k);
+                if Some(i) == newest || is_func(i) {
+                    continue;
+                }
+                if matches!(&self.pending[i].value, Value::Expr(e) if matches!(&**e, Expr::Local(l) if self.by_ref[*l as usize])) {
+                    for m in k + 1..used.len() {
+                        let j = used.get(m);
+                        if j > i && !is_func(j) && runs_code(j) {
+                            volatile = Some(i);
+                            break;
+                        }
+                    }
+                }
+            }
             match volatile {
                 Some(index) => {
                     let before = self.pending.len();
@@ -1918,17 +2061,19 @@ impl Lifter<'_> {
                 self.flush_keeping(index + 1, regs)?;
             }
         }
-        while self.foldable(regs).is_none() {
-            let used = regs
-                .iter()
-                .filter_map(|&r| match self.slots[r as usize] {
-                    Slot::Pending(id) => Some(self.index_of(id)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+        while !self.foldable(regs) {
+            let mut oldest = None;
+            for &r in regs {
+                if let Slot::Pending(id) = self.slots[r as usize] {
+                    let index = self.index_of(id);
+                    if oldest.is_none_or(|o| index < o) {
+                        oldest = Some(index);
+                    }
+                }
+            }
             // the oldest operand read out of order becomes a local with everything older;
             // what stays pending keeps its creation order, so it still evaluates in place
-            let Some(&oldest) = used.iter().min() else {
+            let Some(oldest) = oldest else {
                 return Err(self.unsupported("operands can't be folded"));
             };
             let before = self.pending.len();
@@ -1937,6 +2082,12 @@ impl Lifter<'_> {
                 return Err(self.unsupported("operands can't be folded"));
             }
         }
+        Ok(())
+    }
+
+    // `ignore`: registers whose later reads the caller accounts for itself
+    fn take_ignoring(&mut self, regs: &[u8], ignore: &[u8]) -> Result<Vec<Operand>, Error> {
+        self.prepare_operands(regs, ignore)?;
         let mut out = Vec::new();
         let mut skip_to = 0usize;
         // (what each register read so far gave: one read twice gives the same again)
@@ -1977,20 +2128,70 @@ impl Lifter<'_> {
         Ok(out)
     }
 
+    fn take_exprs(&mut self, regs: &[u8]) -> Result<Vec<Expr>, Error> {
+        self.prepare_operands(regs, &[])?;
+        let mut out = Vec::new();
+        let mut taken: Vec<(u8, Expr)> = Vec::new();
+        for &reg in regs {
+            if let Some((_, e)) = taken.iter().find(|(r, _)| *r == reg) {
+                out.push(e.clone());
+                continue;
+            }
+            match self.slots[reg as usize] {
+                Slot::Local(l) => out.push(Expr::Local(l)),
+                Slot::Free => return Err(self.unsupported(format!("R{reg} is read before it is written"))),
+                Slot::Pending(id) => {
+                    let index = self.index_of(id);
+                    let pending = self.pending.remove(index);
+                    self.from = self.from.min(pending.from);
+                    self.slots[reg as usize] = Slot::Free;
+                    if let Value::Expr(e) = &pending.value
+                        && duplicable(e)
+                    {
+                        taken.push((reg, (**e).clone()));
+                    }
+                    match pending.value {
+                        Value::Expr(e) => out.push(e.into_inner()),
+                        Value::Table(fields, ..) => out.push(table(Rc::unwrap_or_clone(fields))),
+                        Value::Method(_, _) => {
+                            self.slots[reg as usize + 1] = Slot::Free;
+                            return Err(self.unsupported("NAMECALL result read as a value"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn take1(&mut self, reg: u8) -> Result<Expr, Error> {
+        self.prepare_operands(&[reg], &[])?;
+        match self.slots[reg as usize] {
+            Slot::Local(l) => Ok(Expr::Local(l)),
+            Slot::Free => Err(self.unsupported(format!("R{reg} is read before it is written"))),
+            Slot::Pending(id) => {
+                let index = self.index_of(id);
+                let pending = self.pending.remove(index);
+                self.from = self.from.min(pending.from);
+                self.slots[reg as usize] = Slot::Free;
+                match pending.value {
+                    Value::Expr(e) => Ok(e.into_inner()),
+                    Value::Table(fields, ..) => Ok(table(Rc::unwrap_or_clone(fields))),
+                    Value::Method(_, _) => {
+                        self.slots[reg as usize + 1] = Slot::Free;
+                        Err(self.unsupported("NAMECALL result read as a value"))
+                    }
+                }
+            }
+        }
+    }
+
     // (only a CALL reads a method)
     fn plain(&self, o: Operand) -> Result<Expr, Error> {
         match o {
             Operand::Expr(e) => Ok(e),
             Operand::Method(..) => Err(self.unsupported("NAMECALL result read as a value")),
         }
-    }
-
-    fn take_exprs(&mut self, regs: &[u8]) -> Result<Vec<Expr>, Error> {
-        self.take(regs)?.into_iter().map(|o| self.plain(o)).collect()
-    }
-
-    fn take1(&mut self, reg: u8) -> Result<Expr, Error> {
-        Ok(self.take_exprs(&[reg])?.pop().unwrap())
     }
 
     // the registers from `from` up to the start of the open value list on top
@@ -2278,7 +2479,7 @@ impl Lifter<'_> {
             };
             let table_index = self.index_of(table_id);
             if matches!(self.pending[table_index].value, Value::Table(..))
-                && let Some(used) = self.foldable(&operands)
+                && let Some(used) = self.foldable_used(&operands)
                 && table_index < self.pending.len() - used.len()
             {
                 // values evaluated before this field but not stored yet (older compilers kept
@@ -2563,7 +2764,9 @@ impl Lifter<'_> {
                 return true;
             }
             if !liveness::writes(insn).has(r) {
-                work.extend(liveness::successors(&self.insns, &self.index_of, k));
+                let mut next = [0; 3];
+            let n = liveness::successors_into(&self.insns, &self.index_of, k, &mut next);
+            work.extend_from_slice(&next[..n]);
             }
         }
         false
@@ -3119,6 +3322,7 @@ impl Lifter<'_> {
 // Luau threads jumps through unconditional JUMPs, so a region's "end" is a set of pcs: where
 // it continues, and the targets of the JUMPs chained from there (`exits`).
 impl Lifter<'_> {
+    #[inline(always)]
     fn idx(&self, pc: usize) -> Result<usize, Error> {
         match self.index_of.get(pc) {
             Some(&i) if i != usize::MAX => Ok(i),
@@ -3191,6 +3395,7 @@ impl Lifter<'_> {
         self.jumps[first..].iter().take_while(|&&(t, _)| t < hi).any(|&(_, k)| k < from || k >= to)
     }
 
+    #[inline(always)]
     fn pc_at(&self, index: usize) -> usize {
         self.insns.get(index).map_or(self.proto.code.len(), |i| i.pc)
     }
@@ -3540,7 +3745,7 @@ impl Lifter<'_> {
                 };
                 // `x > y` compiles to y < x with the operands still evaluated x first; keep
                 // that order by printing it the way round it was evaluated
-                let swapped = self.foldable(&[a, b]).is_none() && self.foldable(&[b, a]).is_some();
+                let swapped = !self.foldable(&[a, b]) && self.foldable(&[b, a]);
                 let pred = if swapped {
                     let mut v = self.take_exprs(&[b, a])?.into_iter();
                     let (rb, ra) = (v.next().unwrap(), v.next().unwrap());
@@ -3580,15 +3785,17 @@ impl Lifter<'_> {
         let mut tests = vec![first];
         // a loop in the middle (an inlined body's) is one piece of a part's code: its own tests
         // aren't the condition's. Keyed by where it starts, its PREP included, to its back edge
-        let mut loops = HashMap::<usize, usize>::default();
+        let mut loops: Vec<(usize, usize)> = Vec::new();
         for &back in between(&self.jumps_back, first + 1, end) {
             if let Some(target) = self.insns[back].target()
                 && let Some(&head) = self.index_of.get(target).filter(|&&h| h != usize::MAX && h > first + 1)
             {
                 let prep = matches!(self.insns[head - 1].op, Op::FORNPREP | Op::FORGPREP | Op::FORGPREP_INEXT | Op::FORGPREP_NEXT);
                 let start = if prep { head - 1 } else { head };
-                let entry = loops.entry(start).or_insert(back);
-                *entry = (*entry).max(back);
+                match loops.iter_mut().find(|(s, _)| *s == start) {
+                    Some((_, b)) => *b = (*b).max(back),
+                    None => loops.push((start, back)),
+                }
             }
         }
         // a condition's tests jump to its then branch, its else, or the start of a later part:
@@ -3597,7 +3804,7 @@ impl Lifter<'_> {
         let mut reach = self.insns[first].target().unwrap_or(0);
         let mut j = first + 1;
         while j < end {
-            if let Some(&back) = loops.get(&j) {
+            if let Some(&(_, back)) = loops.iter().find(|(s, _)| *s == j) {
                 j = back + 1;
                 continue;
             }
@@ -3621,12 +3828,13 @@ impl Lifter<'_> {
         }
         let start = self.snapshot();
         let end_pc = exits[0];
-        let normalized = tests
+        let mut normalized = tests
             .iter()
             .filter_map(|&t| self.insns[t].target())
             .map(|t| (t, self.normalize(t, first, end, exits)))
-            .collect::<HashMap<_, _>>();
-        let normalize = move |t: usize| normalized.get(&t).copied().unwrap_or(t);
+            .collect::<Vec<_>>();
+        normalized.sort_unstable_by_key(|&(t, _)| t);
+        let normalize = move |t: usize| normalized.binary_search_by_key(&t, |&(a, _)| a).map_or(t, |i| normalized[i].1);
         // the longest condition that works: a nested `if` with the same exits is the same code.
         // One whose parts need no statements reads as the source did; parts with statements
         // (through a flag) are the fallback.
@@ -3636,7 +3844,7 @@ impl Lifter<'_> {
         let first_statement = (first + 1..end).find(|&i| self.statement_at(i)).unwrap_or(usize::MAX);
         // (and without the parts inside an inlined copy: once the copy is a call again, it is
         // the code before a later part, `a and not f(b)`, and its own tests are gone)
-        let mut lists = vec![tests.clone()];
+        let mut outside_list: Option<Vec<usize>> = None;
         if let Some(ctx) = self.inline
             && !self.inlining_off
         {
@@ -3650,9 +3858,13 @@ impl Lifter<'_> {
             };
             let outside = tests.iter().copied().filter(|&t| !inside(t)).collect::<Vec<_>>();
             if !outside.is_empty() && outside.len() < tests.len() && outside[0] == tests[0] {
-                lists.push(outside);
+                outside_list = Some(outside);
             }
         }
+        let lists: Vec<&[usize]> = match &outside_list {
+            Some(outside) => vec![&tests[..], &outside[..]],
+            None => vec![&tests[..]],
+        };
         let single = lists.iter().map(|list| self.single_else(list, end_pc, &normalize)).collect::<Vec<_>>();
         let order = |list: usize, len: usize| [false, true].into_iter().flat_map(move |s| (1..=len).rev().map(move |n| (list, s, n)));
         for (which, statements, n) in lists.iter().enumerate().flat_map(|(k, list)| order(k, list.len())) {
@@ -3718,33 +3930,50 @@ impl Lifter<'_> {
     // at the latest. In a long run of tests few do, and this finds them in one pass.
     fn single_else(&self, tests: &[usize], end_pc: usize, normalize: &dyn Fn(usize) -> usize) -> Vec<bool> {
         let first_pc = self.insns[tests[0]].pc;
-        // where the part after each test starts
-        let starts = tests.iter().map(|&t| self.pc_at(t + 1)).collect::<Vec<_>>();
         // A test that goes into the middle of a part is an expression's, and stays one in every
         // longer candidate. Then its own next part is the middle of one too, so what goes there
         // follows it
         let mut dropped = vec![false; tests.len()];
         let mut into = vec![Vec::new(); tests.len()];
         // the tests that go past the then branch, by where
-        let mut ahead = BTreeMap::<usize, Vec<usize>>::new();
+        let mut ahead: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut single = Vec::with_capacity(tests.len());
         for (n, &t) in tests.iter().enumerate() {
-            let then_pc = starts[n];
+            let then_pc = self.pc_at(t + 1);
             let target = normalize(self.insns[t].target().unwrap());
             let mut drop = Vec::new();
             if target >= then_pc {
-                ahead.entry(target).or_default().push(n);
+                match ahead.binary_search_by_key(&target, |(k, _)| *k) {
+                    Ok(i) => ahead[i].1.push(n),
+                    Err(i) => ahead.insert(i, (target, vec![n])),
+                }
             } else if target > first_pc {
-                match starts[..n].binary_search(&target) {
-                    Ok(part) if !dropped[part] => into[part].push(n),
+                let mut lo = 0;
+                let mut hi = n;
+                let mut found = None;
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let pc = self.pc_at(tests[mid] + 1);
+                    if pc < target {
+                        lo = mid + 1;
+                    } else if pc > target {
+                        hi = mid;
+                    } else {
+                        found = Some(mid);
+                        break;
+                    }
+                }
+                match found {
+                    Some(part) if !dropped[part] => into[part].push(n),
                     _ => drop.push(n),
                 }
             }
-            while let Some(next) = ahead.first_entry().filter(|e| *e.key() <= then_pc) {
-                if *next.key() == then_pc && !dropped[n] && !drop.contains(&n) {
-                    into[n].extend(next.remove());
+            while !ahead.is_empty() && ahead[0].0 <= then_pc {
+                let (key, removed) = ahead.remove(0);
+                if key == then_pc && !dropped[n] && !drop.contains(&n) {
+                    into[n].extend(removed);
                 } else {
-                    drop.extend(next.remove());
+                    drop.extend(removed);
                 }
             }
             while let Some(k) = drop.pop() {
@@ -3752,7 +3981,7 @@ impl Lifter<'_> {
                     drop.append(&mut into[k]);
                 }
             }
-            let to = ahead.first_key_value().map(|(&to, _)| to).filter(|&to| ahead.len() == 1 && (to <= end_pc || to >= FAR));
+            let to = ahead.first().map(|(to, _)| *to).filter(|&to| ahead.len() == 1 && (to <= end_pc || to >= FAR));
             single.push(!dropped[0] && !dropped[n] && to.is_some());
         }
         single
@@ -3764,15 +3993,26 @@ impl Lifter<'_> {
     fn condition_nodes(&self, tests: &[usize], then_pc: usize, normalize: &dyn Fn(usize) -> usize) -> Option<Vec<usize>> {
         let mut nodes = tests.to_vec();
         loop {
-            let starts = nodes
-                .iter()
-                .enumerate()
-                .map(|(n, &t)| if n == 0 { self.insns[t].pc } else { self.pc_at(nodes[n - 1] + 1) })
-                .collect::<Vec<_>>();
             let first_pc = self.insns[nodes[0]].pc;
             let inner = nodes.iter().copied().find(|&t| {
                 let target = normalize(self.insns[t].target().unwrap());
-                target > first_pc && target < then_pc && starts.binary_search(&target).is_err()
+                if target <= first_pc || target >= then_pc {
+                    return false;
+                }
+                let mut lo = 0;
+                let mut hi = nodes.len();
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let start = if mid == 0 { first_pc } else { self.pc_at(nodes[mid - 1] + 1) };
+                    if start < target {
+                        lo = mid + 1;
+                    } else if start > target {
+                        hi = mid;
+                    } else {
+                        return false;
+                    }
+                }
+                true
             });
             match inner {
                 // the last test decides the then branch; the first starts the condition
@@ -3791,7 +4031,6 @@ impl Lifter<'_> {
         normalize: &dyn Fn(usize) -> usize,
         statements: bool,
     ) -> Result<(Vec<Stmt>, Expr), Error> {
-        let starts = tests.iter().enumerate().map(|(n, &t)| if n == 0 { self.insns[t].pc } else { self.pc_at(tests[n - 1] + 1) }).collect::<Vec<_>>();
         let mut nodes = Vec::new();
         for (n, &k) in tests.iter().enumerate() {
             let constant = Test { pred: Expr::Bool(true), jump_when: true, subject: None };
@@ -3809,13 +4048,13 @@ impl Lifter<'_> {
                 // from inside the flag's `if` is fine
                 let mut written = Regs::default();
                 for i in tests[n - 1] + 1..k {
-                    written = written.union(liveness::writes(&self.insns[i]));
+                    written = written.union(self.effects[i].1);
                 }
                 // (later parts of the condition count too: an inlined body's `local kind = ...`
                 // that the next tests compare against)
                 let after = [then_pc, else_pc]
                     .into_iter()
-                    .chain(starts[n + 1..].iter().copied())
+                    .chain((n + 1..tests.len()).map(|j| if j == 0 { self.insns[tests[0]].pc } else { self.pc_at(tests[j - 1] + 1) }))
                     .filter_map(|pc| self.index_of.get(pc).filter(|&&i| i != usize::MAX))
                     .fold(Regs::default(), |acc, &i| acc.union(self.live_in.get(i).copied().unwrap_or_default()));
                 let out = written.intersect(after).iter().collect::<Vec<_>>();
@@ -3866,7 +4105,7 @@ impl Lifter<'_> {
                     for stmt in &pre {
                         declared_deep(stmt, &mut declared);
                     }
-                    for slot in &mut self.slots {
+                    for slot in &mut self.slots[..self.slot_len] {
                         if let Slot::Local(l) = slot
                             && declared.contains(l)
                         {
@@ -3883,7 +4122,7 @@ impl Lifter<'_> {
                 } else if pc == else_pc {
                     Ok(Succ::Else)
                 } else {
-                    match starts.iter().position(|&s| s == pc) {
+                    match (0..tests.len()).find(|&j| if j == 0 { self.insns[tests[0]].pc } else { self.pc_at(tests[j - 1] + 1) } == pc) {
                         Some(m) if m > n => Ok(Succ::Node(m)),
                         _ => Err(self.unsupported("a condition jump to the middle of a test")),
                     }
@@ -3911,24 +4150,28 @@ impl Lifter<'_> {
 
     fn finish_if(&mut self, (pre, cond): (Vec<Stmt>, Expr), then_index: usize, else_pc: usize, end: usize, exits: &[usize]) -> Result<usize, Error> {
         let start = self.snapshot();
+        let jump_before = self.loop_jump_before(else_pc);
         // (the jump over an else is on the line of whatever came before it, a `continue` or `break`
         // that was written is on its own)
-        if self.nested == 0 && self.loop_jump_before(else_pc) && self.idx(else_pc).is_ok_and(|k| k > then_index + 1 && self.on_a_line_of_its_own(k - 1)) {
+        if self.nested == 0 && jump_before && self.idx(else_pc).is_ok_and(|k| k > then_index + 1 && self.on_a_line_of_its_own(k - 1)) {
             self.kept = true;
             if self.keep && !self.with_else.contains(&then_index) {
                 match self.finish_if_with((pre.clone(), cond.clone()), then_index, else_pc, end, exits, true) {
                     Ok(next) => return Ok(next),
                     Err(_) => {
-                        self.with_else.insert(then_index);
+                        self.with_else.push(then_index);
                         self.restore(&start);
                     }
                 }
             }
         }
+        if !jump_before {
+            return self.finish_if_with((pre, cond), then_index, else_pc, end, exits, false);
+        }
         match self.finish_if_with((pre.clone(), cond.clone()), then_index, else_pc, end, exits, false) {
             // the then branch's last jump can be a `continue` or `break` rather than the jump
             // over an else: then what follows is no else, just the code after the `if`
-            Err(e) if self.loop_jump_before(else_pc) => {
+            Err(e) => {
                 self.restore(&start);
                 self.finish_if_with((pre, cond), then_index, else_pc, end, exits, true).map_err(|_| e)
             }
@@ -3965,7 +4208,8 @@ impl Lifter<'_> {
         exits: &[usize],
         no_else: bool,
     ) -> Result<usize, Error> {
-        self.body.extend(pre.iter().cloned());
+        let pre_empty = pre.is_empty();
+        self.body.extend(pre);
         // `if c then break end` compiles to one jump to the loop's end when c holds
         if else_pc >= FAR {
             let stmts = match else_pc {
@@ -3984,7 +4228,7 @@ impl Lifter<'_> {
         // but the lines of the former leave room for it)
         if self.nested == 0
             && !no_else
-            && pre.is_empty()
+            && pre_empty
             && else_pc == end_pc
             && self.loops.last().is_some_and(|l| l.cont == end_pc)
             && self.has_lines_between(then_index - 1, then_index)
@@ -4030,11 +4274,11 @@ impl Lifter<'_> {
         // both paths, declared before the `if`
         let mut written = Regs::default();
         for i in then_index..then_end {
-            written = written.union(liveness::writes(&self.insns[i]));
+            written = written.union(self.effects[i].1);
         }
         if let Some((s, e)) = else_range {
             for i in s..e {
-                written = written.union(liveness::writes(&self.insns[i]));
+                written = written.union(self.effects[i].1);
             }
         }
         let live = self.live_in.get(join).copied().unwrap_or_default();
@@ -4064,13 +4308,24 @@ impl Lifter<'_> {
                 return Err(e);
             }
         };
-        let then_slots = std::mem::replace(&mut self.slots, before.clone());
-        let then_by_ref = self.by_ref.clone();
-        self.by_ref[..by_ref_before.len()].copy_from_slice(&by_ref_before);
-        let then_by_value = self.by_value.clone();
-        self.by_value[..by_value_before.len()].copy_from_slice(&by_value_before);
+        let then_slots = std::mem::replace(&mut self.slots, before);
+        let ref_len = by_ref_before.len();
+        let value_len = by_value_before.len();
+        let mut then_by_ref = std::mem::take(&mut self.by_ref);
+        let mut then_by_value = std::mem::take(&mut self.by_value);
+        let mut restored_ref = by_ref_before;
+        if then_by_ref.len() > ref_len {
+            restored_ref.extend_from_slice(&then_by_ref[ref_len..]);
+        }
+        let mut restored_value = by_value_before;
+        if then_by_value.len() > value_len {
+            restored_value.extend_from_slice(&then_by_value[value_len..]);
+        }
+        self.by_ref = restored_ref;
+        self.by_value = restored_value;
+        then_by_ref.truncate(ref_len);
+        then_by_value.truncate(value_len);
         let mut else_body = Vec::new();
-        let mut else_slots = before;
         if let Some((s, e)) = else_range {
             let else_exits = if e == end { exits.to_vec() } else { self.exits_from(e) };
             match self.sub_body(|l| {
@@ -4083,13 +4338,12 @@ impl Lifter<'_> {
                     return Err(e);
                 }
             }
-            else_slots = self.slots.clone();
         }
         let (then_returns, else_returns) = (then_body.last().is_some_and(Stmt::terminates), else_body.last().is_some_and(Stmt::terminates));
-        for l in 0..by_value_before.len() {
+        for l in 0..value_len {
             self.by_value[l] |= then_by_value[l];
         }
-        for l in 0..by_ref_before.len() {
+        for l in 0..ref_len {
             let (then_ref, else_ref) = (then_by_ref[l], self.by_ref[l]);
             self.by_ref[l] = if then_returns {
                 else_ref
@@ -4099,11 +4353,13 @@ impl Lifter<'_> {
                 then_ref || else_ref
             };
         }
-        for r in 0..self.slots.len() {
+        for r in 0..self.slot_len {
+            let then = then_slots[r];
+            let other = self.slots[r];
             self.slots[r] = if then_returns {
-                else_slots[r]
-            } else if else_returns || then_slots[r] == else_slots[r] {
-                then_slots[r]
+                other
+            } else if else_returns || then == other {
+                then
             } else {
                 Slot::Free
             };
@@ -4217,7 +4473,7 @@ impl Lifter<'_> {
         }
         let mut written = Regs::default();
         for i in first..join_index {
-            written = written.union(liveness::writes(&self.insns[i]));
+            written = written.union(self.effects[i].1);
         }
         // (`x and y` tests the temporary it leaves its result in, and writes y there too)
         let live = self.live_in.get(join_index).copied().unwrap_or_default();
@@ -4225,7 +4481,7 @@ impl Lifter<'_> {
         // a value nothing reads still has to be computed: the register the last instruction
         // before the join writes
         if results.is_empty() && join_index > first + 1 {
-            results = liveness::writes(&self.insns[join_index - 1]).iter().collect();
+            results = self.effects[join_index - 1].1.iter().collect();
         }
         let [result] = results[..] else {
             if self.trace {
@@ -4690,7 +4946,7 @@ impl Lifter<'_> {
 impl Lifter<'_> {
     // a backward jump to here from inside the region: a while or repeat loop starts here
     fn back_edge(&self, head: usize, end: usize) -> Option<usize> {
-        self.jumps_back_to.get(head)?.iter().rev().copied().find(|&b| b >= head && b < end)
+        self.jumps_back_to.iter().find(|(h, _)| *h == head)?.1.iter().rev().copied().find(|&b| b >= head && b < end)
     }
 
     // Lifts a loop's body. Registers it writes that the next iteration or the code after the
@@ -4709,7 +4965,7 @@ impl Lifter<'_> {
         self.flush()?;
         let mut written = Regs::default();
         for i in start..back {
-            written = written.union(liveness::writes(&self.insns[i]));
+            written = written.union(self.effects[i].1);
         }
         let mut live = self.live_in[start].union(self.live_in.get(exit).copied().unwrap_or_default());
         if let Some((_, landing, _)) = far {
@@ -4904,7 +5160,7 @@ impl Lifter<'_> {
             let region_exits = if landing == end { exits.to_vec() } else { self.exits_from(landing) };
             let mut written = Regs::default();
             for i in exit..landing {
-                written = written.union(liveness::writes(&self.insns[i]));
+                written = written.union(self.effects[i].1);
             }
             let live = self.live_in.get(landing).copied().unwrap_or_default();
             let joined = written.intersect(live).iter().collect::<Vec<_>>();
@@ -5604,6 +5860,7 @@ fn literal_value(e: &Expr) -> Option<f64> {
 
 // a constant that storing under can't fail: a nil or NaN key raises an error, and so might
 // a key only known when it runs
+#[inline(always)]
 fn safe_key(e: &Expr) -> bool {
     match e {
         Expr::Number(n) => !n.is_nan(),
@@ -5613,6 +5870,7 @@ fn safe_key(e: &Expr) -> bool {
 }
 
 // reading it a second time right away gives the same value and runs nothing
+#[inline(always)]
 fn duplicable(e: &Expr) -> bool {
     matches!(e, Expr::Local(_) | Expr::Upvalue(_)) || pure_constant(e)
 }
@@ -5623,6 +5881,14 @@ fn duplicable(e: &Expr) -> bool {
 // jump, the body of `while x and false do`, statements after `do return end`), and lifting junk
 // as if it ran can put it on a path that does run, so it goes before anything else.
 fn drop_junk(insns: &mut [Insn], index_of: &[usize]) {
+    let junk_op = |i: &Insn| {
+        matches!(i.op, Op::LOADN | Op::LOADK | Op::MOVE | Op::ADD | Op::SUB | Op::MUL | Op::NOT | Op::LOADNIL | Op::JUMPIF | Op::JUMPIFNOT | Op::NOP)
+            || (i.op == Op::LOADB && i.c == 0)
+    };
+    let after_end = |i: &Insn| matches!(i.op, Op::JUMP | Op::JUMPX | Op::JUMPBACK | Op::RETURN) || i.op == Op::LOADB && i.c != 0;
+    if !insns.windows(2).any(|w| after_end(&w[0]) && junk_op(&w[1])) {
+        return;
+    }
     let n = insns.len();
     let mut seen = vec![false; n];
     let mut work = vec![0];
@@ -5631,7 +5897,9 @@ fn drop_junk(insns: &mut [Insn], index_of: &[usize]) {
             continue;
         }
         seen[k] = true;
-        work.extend(liveness::successors(insns, index_of, k));
+        let mut next = [0; 3];
+        let n = liveness::successors_into(insns, index_of, k, &mut next);
+        work.extend_from_slice(&next[..n]);
         // (a fast call's fallback runs too)
         if let Some(i) = insns.get(k)
             && matches!(i.op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL)
@@ -5639,10 +5907,6 @@ fn drop_junk(insns: &mut [Insn], index_of: &[usize]) {
             work.push(k + 1);
         }
     }
-    let junk_op = |i: &Insn| {
-        matches!(i.op, Op::LOADN | Op::LOADK | Op::MOVE | Op::ADD | Op::SUB | Op::MUL | Op::NOT | Op::LOADNIL | Op::JUMPIF | Op::JUMPIFNOT | Op::NOP)
-            || (i.op == Op::LOADB && i.c == 0)
-    };
     let mut k = 0;
     while k < n {
         if seen[k] {
@@ -5733,10 +5997,12 @@ fn drop_idle_code(insns: &mut [Insn], index_of: &[usize]) -> bool {
     insns.iter().filter(|i| i.op == Op::NOP).count() > before
 }
 
+#[inline(always)]
 fn pure_constant(e: &Expr) -> bool {
     matches!(e, Expr::Nil | Expr::Bool(_) | Expr::Number(_) | Expr::String(_) | Expr::Vector(_) | Expr::Tested(_))
 }
 
+#[inline(always)]
 fn table(fields: Vec<Field>) -> Expr {
     Expr::Table(fields)
 }
@@ -5792,14 +6058,15 @@ impl Lifter<'_> {
         // (anywhere in a run: the caller's own code around an inlined call keeps the callee's
         // line until the next statement)
         let run_end = run.end;
-        let again = |callee: usize| self.nested > 0 || self.first_found.is_none_or(|found| found.iter().any(|f| f.at == at && f.callee == callee));
+        let nested = self.nested;
+        let first_found = self.first_found;
+        let again = |callee: usize| nested > 0 || first_found.is_none_or(|found| found.iter().any(|f| f.at == at && f.callee == callee));
         if at == run.start {
             inline::RUNS_TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let mut callees = ctx.callees[self.proto_id].get(&at).cloned().unwrap_or_default();
-        callees.retain(|&c| again(c));
+        let callees: &[usize] = ctx.callees[self.proto_id].get(&at).map_or(&[], |v| v.as_slice());
         if ctx.trace {
-            eprintln!("   try f{} at {at} (pc {}) nested {} callees {:?} run {}..{}", self.proto_id, self.insns[at].pc, self.nested, callees, run.start, run.end);
+            eprintln!("   try f{} at {at} (pc {}) nested {} callees {:?} run {}..{}", self.proto_id, self.insns[at].pc, self.nested, callees.iter().copied().filter(|&c| again(c)).collect::<Vec<_>>(), run.start, run.end);
         }
         // diagnostics: the first callee's reason when nothing matches
         let mut why: Option<&'static str> = None;
@@ -5817,7 +6084,7 @@ impl Lifter<'_> {
         let mut found_any = false;
         // the first bodies first, exactly as before
         for (ci, &callee) in callees.iter().enumerate() {
-            if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+            if !again(callee) || self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
                 continue;
             }
             let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
@@ -5837,7 +6104,7 @@ impl Lifter<'_> {
                 }
                 // nothing after this can take more of the run: keep the call already made
                 let rest = callees.iter().skip(ci + 1).any(|&q| {
-                    if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == q) {
+                    if !again(q) || self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == q) {
                         return false;
                     }
                     let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[q].code.len() + 8);
@@ -5857,8 +6124,8 @@ impl Lifter<'_> {
         // with their own inlined calls made back into calls
         let mut alt_why: Option<&'static str> = None;
         if !found_any {
-            for &callee in &callees {
-                if self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
+            for &callee in callees {
+                if !again(callee) || self.known_only && !ctx.known[self.proto_id].iter().any(|f| f.at == at && f.callee == callee) {
                     continue;
                 }
                 // (the latest first: it has the most calls back)
@@ -5915,8 +6182,6 @@ impl Lifter<'_> {
         if self.trying.contains(&(at, callee)) {
             return Ok(None);
         }
-        // (at the top of a loop, a copy shorter than the loop is in its body)
-        let back = self.back_edge(at, limit);
         let note = |why: &mut Option<&'static str>, w: &'static str| {
             if why.is_none() {
                 *why = Some(w);
@@ -5928,9 +6193,11 @@ impl Lifter<'_> {
             return Ok(None);
         }
         let raw = ctx.raw_of(callee, alt);
-        if alt.is_some() && (!raw.ok || raw.is_vararg) {
+        if !raw.ok || raw.is_vararg {
             return Ok(None);
         }
+        // (at the top of a loop, a copy shorter than the loop is in its body)
+        let back = self.back_edge(at, limit);
         let callee_flow = flow(&raw.body);
         if callee_flow {
             note(why, "callee has control flow");
@@ -6138,7 +6405,7 @@ impl Lifter<'_> {
                 },
                 _ => None,
             }
-            .filter(|&r| self.live_in.get(end).is_some_and(|live| live.has(r)) && (at..end).all(|k| !liveness::writes(&self.insns[k]).has(r)));
+            .filter(|&r| self.live_in.get(end).is_some_and(|live| live.has(r)) && (at..end).all(|k| !self.effects[k].1.has(r)));
             // calls made back inside are only for matching: the new upvalues they took go
             // (the subject still names them, so matching sees them)
             let seen_extra = self.extra.clone();
@@ -6197,7 +6464,7 @@ impl Lifter<'_> {
                 // writes it through its upvalue)
                 let live_after = self.live_in.get(end).copied().unwrap_or_default();
                 let clobbers = |r: u8| plan.binds.contains(&Bind::Reg(r)) && !sub.targets.contains(&r);
-                if (at..end).any(|k| liveness::writes(&self.insns[k]).intersect(live_after).iter().any(clobbers)) {
+                if (at..end).any(|k| self.effects[k].1.intersect(live_after).iter().any(clobbers)) {
                     note(why, "the copy writes a register read after it");
                     continue;
                 }
@@ -6357,7 +6624,7 @@ impl Lifter<'_> {
         }
         let mut written = Regs::default();
         for i in at..end {
-            written = written.union(liveness::writes(&self.insns[i]));
+            written = written.union(self.effects[i].1);
         }
         let live = self.live_in.get(end).copied().unwrap_or_default();
         let targets = written.intersect(live).iter().collect::<Vec<_>>();
@@ -6374,7 +6641,7 @@ impl Lifter<'_> {
             // register the last instruction writes, tried after the region as it stands
             let mut target_sets = vec![targets.clone()];
             if targets.is_empty()
-                && let [r] = liveness::writes(&self.insns[end - 1]).iter().collect::<Vec<_>>()[..]
+                && let [r] = self.effects[end - 1].1.iter().collect::<Vec<_>>()[..]
             {
                 target_sets.push(vec![r]);
             }
@@ -6692,7 +6959,7 @@ impl Lifter<'_> {
                 Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL => self.idx(i.pc + 1 + i.c as usize).unwrap_or(usize::MAX),
                 _ => 0,
             };
-            regions.upto.push((written.union(liveness::writes(&i)), call.max(guarded), reach.max(i.target().unwrap_or(0))));
+            regions.upto.push((written.union(self.effects[k].1), call.max(guarded), reach.max(i.target().unwrap_or(0))));
         }
         if regions.whole.len() < n {
             regions.whole.resize(n, [None; 2]);

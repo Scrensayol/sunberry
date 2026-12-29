@@ -82,6 +82,7 @@ pub(crate) fn decode(p: &Proto) -> Vec<N> {
 }
 
 // the surviving instruction control reaches from k on: k itself, or the next one that isn't gone
+#[inline(always)]
 pub(crate) fn live_from(ns: &[N], mut k: usize) -> usize {
     while k < ns.len() && ns[k].gone {
         k += 1;
@@ -91,33 +92,57 @@ pub(crate) fn live_from(ns: &[N], mut k: usize) -> usize {
 
 // the registers an instruction names: bit offsets in its word and its AUX word, and the run of
 // registers it reaches from its first one (first, how many; -1 for "to the top")
-fn reg_fields(n: &N) -> (Vec<u32>, Vec<u32>, Option<(u8, i32)>) {
+struct RegFields {
+    main: [u32; 4],
+    main_len: usize,
+    aux: [u32; 2],
+    aux_len: usize,
+    range: Option<(u8, i32)>,
+}
+
+fn reg_fields(n: &N) -> RegFields {
     use Op::*;
     let (a, b, c) = (8, 16, 24);
-    let mut main = Vec::new();
-    let mut aux = Vec::new();
+    let mut main = [0u32; 4];
+    let mut main_len = 0;
+    let mut aux = [0u32; 2];
+    let mut aux_len = 0;
+    let mut push_main = |s: u32| {
+        main[main_len] = s;
+        main_len += 1;
+    };
     let a_is_reg = !matches!(
         n.op,
         NOP | BREAK | JUMP | JUMPBACK | PREPVARARGS | JUMPX | COVERAGE | CAPTURE | FASTCALL | FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 | FASTPCALL
     );
     if a_is_reg {
-        main.push(a);
+        push_main(a);
     }
     match n.op {
         MOVE | GETTABLE | SETTABLE | GETTABLEKS | SETTABLEKS | GETTABLEN | SETTABLEN | NAMECALL | ADDK | SUBK | MULK | DIVK | MODK | POWK | IDIVK
-        | ANDK | ORK | NOT | MINUS | LENGTH | SETLIST => main.push(b),
-        ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR | CONCAT => main.extend([b, c]),
-        SUBRK | DIVRK => main.push(c),
-        FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 => main.push(b),
-        CAPTURE if n.a <= 1 => main.push(b),
+        | ANDK | ORK | NOT | MINUS | LENGTH | SETLIST => push_main(b),
+        ADD | SUB | MUL | DIV | MOD | POW | IDIV | AND | OR | CONCAT => {
+            push_main(b);
+            push_main(c);
+        }
+        SUBRK | DIVRK => push_main(c),
+        FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 => push_main(b),
+        CAPTURE if n.a <= 1 => push_main(b),
         _ => {}
     }
     if matches!(n.op, GETTABLE | SETTABLE) {
-        main.push(c);
+        push_main(c);
     }
     match n.op {
-        JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT | FASTCALL2 => aux.push(0),
-        FASTCALL3 => aux.extend([0, 8]),
+        JUMPIFEQ | JUMPIFLE | JUMPIFLT | JUMPIFNOTEQ | JUMPIFNOTLE | JUMPIFNOTLT | FASTCALL2 => {
+            aux[0] = 0;
+            aux_len = 1;
+        }
+        FASTCALL3 => {
+            aux[0] = 0;
+            aux[1] = 8;
+            aux_len = 2;
+        }
         _ => {}
     }
     let range = match n.op {
@@ -135,19 +160,21 @@ fn reg_fields(n: &N) -> (Vec<u32>, Vec<u32>, Option<(u8, i32)>) {
         LOADNIL => Some((n.a, 1)),
         _ => None,
     };
-    (main, aux, range)
+    RegFields { main, main_len, aux, aux_len, range }
 }
 
 // the run of registers it reaches from its first one, -1 long for "to the top"
 pub(crate) fn reg_run(n: &N) -> Option<(u8, i32)> {
-    reg_fields(n).2.filter(|&(_, count)| count != 1)
+    reg_fields(n).range.filter(|&(_, count)| count != 1)
 }
 
 pub(crate) fn regs_of(n: &N) -> Vec<u8> {
-    let (main, aux, range) = reg_fields(n);
+    let f = reg_fields(n);
     let w = word_of(n);
-    let mut out = main.iter().map(|&s| (w >> s) as u8).chain(aux.iter().map(|&s| (n.aux >> s) as u8)).collect::<Vec<_>>();
-    if let Some((s, k)) = range
+    let mut out = Vec::with_capacity(f.main_len + f.aux_len + f.range.map_or(0, |(_, k)| k.max(0) as usize));
+    out.extend(f.main[..f.main_len].iter().map(|&s| (w >> s) as u8));
+    out.extend(f.aux[..f.aux_len].iter().map(|&s| (n.aux >> s) as u8));
+    if let Some((s, k)) = f.range
         && k > 0
     {
         out.extend((s as u32..(s as u32 + k as u32).min(256)).map(|r| r as u8));
@@ -156,16 +183,16 @@ pub(crate) fn regs_of(n: &N) -> Vec<u8> {
 }
 
 pub(crate) fn remap(n: &mut N, map: &[u8; 256]) {
-    let (main, aux, _) = reg_fields(n);
+    let f = reg_fields(n);
     let mut w = word_of(n);
-    for s in main {
+    for &s in &f.main[..f.main_len] {
         let r = (w >> s) as u8;
         w = (w & !(0xff << s)) | (map[r as usize] as u32) << s;
     }
     n.a = (w >> 8) as u8;
     n.b = (w >> 16) as u8;
     n.c = (w >> 24) as u8;
-    for s in aux {
+    for &s in &f.aux[..f.aux_len] {
         let r = (n.aux >> s) as u8;
         n.aux = (n.aux & !(0xff << s)) | (map[r as usize] as u32) << s;
     }
@@ -506,7 +533,7 @@ fn reads(n: &N) -> Vec<u8> {
         Op::CONCAT => return (n.b..=n.c.max(n.b)).collect(),
         Op::NAMECALL => return vec![n.b],
         Op::RETURN | Op::SETLIST => {
-            if let (_, _, Some((s, -1))) = reg_fields(n) {
+            if let Some((s, -1)) = reg_fields(n).range {
                 out.extend(s..=255);
             }
         }
@@ -530,7 +557,7 @@ fn reads(n: &N) -> Vec<u8> {
 // which the instruction just before it (a call or GETVARARGS) wrote itself
 pub(crate) fn reads_at(ns: &[N], k: usize) -> Vec<u8> {
     let n = &ns[k];
-    if let (_, _, Some((s, -1))) = reg_fields(n)
+    if let Some((s, -1)) = reg_fields(n).range
         && matches!(n.op, Op::CALL | Op::RETURN | Op::SETLIST)
         && let Some(prev) = (0..k).rev().find(|&j| !ns[j].gone)
         && let producer = ns[prev]
@@ -790,7 +817,7 @@ fn renumber(ns: &mut [N], p: &mut Proto, sort: bool) {
         if n.op == Op::CONCAT {
             cuts.push(n.b as usize);
         }
-        if let (_, _, Some((s, count))) = reg_fields(n) {
+        if let Some((s, count)) = reg_fields(n).range {
             if count < 0 {
                 fixed_from = fixed_from.min(s as usize);
             } else if count > 1 {

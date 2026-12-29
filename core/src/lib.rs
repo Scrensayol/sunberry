@@ -496,14 +496,14 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     let created = created(chunk);
     let mut errors = Vec::new();
     let mut unaided = Vec::with_capacity(n);
-    let (mut functions, mut raw): (Vec<_>, Vec<_>) = lifted
+    let (mut functions, raw): (Vec<_>, Vec<_>) = lifted
         .into_iter()
         .enumerate()
         .map(|(id, l)| match l {
             Ok(mut l) => {
                 let body = std::mem::take(&mut l.raw);
                 let raw = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body };
-                let function = l.function.clone();
+                let function = std::mem::replace(&mut l.function, ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() });
                 unaided.push(Some(l));
                 (function, raw)
             }
@@ -519,16 +519,23 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
             }
         })
         .unzip();
-    let first = functions.clone();
     let first_failed = errors.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    // the first lift's function for a function whose first lift failed, or the one it still is
+    let original_first = |functions: &Vec<ast::Function>, id: usize| {
+        if first_failed.contains(&id) {
+            let proto = &chunk.protos[id];
+            ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() }
+        } else {
+            functions[id].clone()
+        }
+    };
     // the first failure by id that the second lift doesn't make up for
     let first_error = |ok: &dyn Fn(usize) -> bool| errors.iter().find(|(id, _)| !ok(*id)).map(|(_, e)| e.clone());
     let mut primary_extra = vec![Vec::new(); n];
     let mut second: Vec<Option<lift::Lifted>>;
-    let mut ctx;
+    let mut ctx = inline::context(chunk, raw, &functions, vec![Vec::new(); n], vec![Vec::new(); n], vec![Vec::new(); n]);
     let mut round = 0;
     loop {
-        ctx = inline::context(chunk, raw.clone(), &functions, vec![Vec::new(); n], vec![Vec::new(); n], vec![Vec::new(); n]);
         if let Some(e) = first_error(&|id| !ctx.runs[id].is_empty()) {
             return Err(e);
         }
@@ -539,16 +546,18 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
             second[id] = l;
         }
         round += 1;
-        let fixed = first_failed.iter().copied().filter(|&id| !raw[id].ok && second[id].is_some()).collect::<Vec<_>>();
+        let fixed = first_failed.iter().copied().filter(|&id| !ctx.raw[id].ok && second[id].is_some()).collect::<Vec<_>>();
         if fixed.is_empty() || round == 4 {
             break;
         }
         for id in fixed {
             let l = second[id].as_ref().unwrap();
             functions[id] = l.function.clone();
-            raw[id] = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body: l.raw.clone() };
+            ctx.raw[id] = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body: l.raw.clone() };
             primary_extra[id] = l.extra.clone();
         }
+        let raw = std::mem::take(&mut ctx.raw);
+        ctx = inline::context(chunk, raw, &functions, vec![Vec::new(); n], vec![Vec::new(); n], vec![Vec::new(); n]);
     }
     if let Some(e) = first_error(&|id| second[id].is_some()) {
         return Err(e);
@@ -559,54 +568,72 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
         }
     });
     let extra = second.iter().map(|l| l.as_ref().map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
-    let mut out = second
-        .iter()
-        .zip(&first)
-        .map(|(l, first)| l.as_ref().map_or_else(|| first.clone(), |l| l.function.clone()))
-        .collect::<Vec<_>>();
-    let ok = inline::add_captures(chunk, &ctx, &mut out, &extra);
-    if let Some(e) = first_error(&|id| ok[id]) {
-        return Err(e);
-    }
-    for (id, &ok) in ok.iter().enumerate() {
-        if !ok {
-            out[id] = first[id].clone();
+    let build_folded = |lifts: &[Option<lift::Lifted>]| -> Vec<ast::Function> {
+        (0..n).map(|id| lifts[id].as_ref().map_or_else(|| original_first(&functions, id), |l| l.function.clone())).collect()
+    };
+    let (base_ok, folded_out) = if extra.iter().all(Vec::is_empty) {
+        (vec![true; n], None)
+    } else {
+        let mut out = build_folded(&second);
+        let ok = inline::add_captures(chunk, &ctx, &mut out, &extra);
+        if let Some(e) = first_error(&|id| ok[id]) {
+            return Err(e);
         }
-    }
-    let base_ok = ok;
-    let base_out = out;
+        for (id, &ok) in ok.iter().enumerate() {
+            if !ok {
+                out[id] = original_first(&functions, id);
+            }
+        }
+        (ok, Some(out))
+    };
     // What's printed: every function again, now with the source's locals kept, from the lift that
     // was settled on (`lifts`, each with what it was lifted with; its first where that didn't work)
-    let keep = |folded: Vec<ast::Function>, lifts: &[Option<&lift::Lifted>], with: &[&inline::Ctx], last: &inline::Ctx| -> Vec<ast::Function> {
+    let keep = |folded: &dyn Fn() -> Vec<ast::Function>, lifts: &[Option<&lift::Lifted>], with: &[&inline::Ctx], last: &inline::Ctx| -> Vec<ast::Function> {
         let kept = (0..n).into_par_iter().map(|id| match lifts[id] {
             Some(l) => lift::keep(chunk, id, Some(with[id]), l),
             None => lift::keep(chunk, id, None, unaided[id].as_ref()?),
         });
         let kept = kept.collect::<Vec<_>>();
         if kept.iter().all(Option::is_none) {
-            return folded;
+            return folded();
         }
-        let as_is = |id: usize| lifts[id].map_or_else(|| first[id].clone(), |l| l.function.clone());
+        let as_is = |id: usize| lifts[id].map_or_else(|| original_first(&functions, id), |l| l.function.clone());
         let mut out = kept.into_iter().enumerate().map(|(id, f)| f.unwrap_or_else(|| as_is(id))).collect::<Vec<_>>();
         let extra = lifts.iter().map(|l| l.map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
-        if inline::add_captures(chunk, last, &mut out, &extra).contains(&false) { folded } else { out }
+        if extra.iter().any(|v| !v.is_empty()) && inline::add_captures(chunk, last, &mut out, &extra).contains(&false) {
+            folded()
+        } else {
+            out
+        }
     };
     let base = |second: &[Option<lift::Lifted>], ctx: &inline::Ctx| {
         let lifts = second.iter().zip(&base_ok).map(|(l, &ok)| l.as_ref().filter(|_| ok)).collect::<Vec<_>>();
-        keep(base_out.clone(), &lifts, &vec![ctx; n], ctx)
+        let folded = || folded_out.clone().unwrap_or_else(|| build_folded(second));
+        keep(&folded, &lifts, &vec![ctx; n], ctx)
     };
 
     // Copies of a function whose own inlined calls were made back into calls (one level deeper)
     // are matched against those later bodies too, but only after the first body finds nothing:
     // every call found before stays found, unchanged.
     let lift_raw = |l: &lift::Lifted| inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body: l.raw.clone() };
-    let same_raw = |a: &inline::Raw, b: &inline::Raw| a.ok == b.ok && a.params == b.params && a.is_vararg == b.is_vararg && a.flags == b.flags && a.body == b.body;
+    let same_flags = |raw: &inline::Raw, l: &lift::Lifted| {
+        raw.flags.len() == l.function.params.len()
+            && l.function.params.iter().enumerate().all(|(i, &p)| raw.flags[i] == (l.function.types.get(p as usize) == Some(&1)))
+    };
+    let same_lifted_raw = |raw: &inline::Raw, l: &lift::Lifted| {
+        raw.ok == true && raw.params == l.function.params && raw.is_vararg == l.function.is_vararg && same_flags(raw, l) && raw.body == l.raw
+    };
+    let same_lifted = |a: &lift::Lifted, b: &lift::Lifted| {
+        a.function.params == b.function.params
+            && a.function.is_vararg == b.function.is_vararg
+            && a.function.params.iter().all(|&p| (a.function.types.get(p as usize) == Some(&1)) == (b.function.types.get(p as usize) == Some(&1)))
+            && a.raw == b.raw
+    };
     let mut alts: Vec<Vec<inline::Alt>> = vec![Vec::new(); n];
     for id in 0..n {
         if let Some(l) = &second[id] {
-            let r = lift_raw(l);
-            if !same_raw(&raw[id], &r) {
-                alts[id].push(inline::Alt { raw: r, extra: l.extra.clone() });
+            if !same_lifted_raw(&ctx.raw[id], l) {
+                alts[id].push(inline::Alt { raw: lift_raw(l), extra: l.extra.clone() });
             }
         }
     }
@@ -642,7 +669,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
         if rounds >= 4 && work > 4_000_000 {
             break;
         }
-        let c = Arc::new(inline::context(chunk, raw.clone(), &functions, primary_extra.clone(), alts.clone(), known.clone()));
+        let c = Arc::new(inline::context(chunk, base_ctx.raw.clone(), &functions, primary_extra.clone(), alts.clone(), known.clone()));
         let todo = targeted(&c, &fresh, &grown, &|q| !alts[q].is_empty() || !primary_extra[q].is_empty());
         work += (0..n).map(size).sum::<usize>() + 50 * todo.iter().map(|&id| size(id)).sum::<usize>();
         if todo.is_empty() {
@@ -661,16 +688,25 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
                     grown[id] = true;
                 }
             }
-            let r = lift_raw(&l);
             let differs = match &best[id] {
-                Some(b) => !same_raw(&r, &lift_raw(b)) || b.extra != l.extra,
+                Some(b) => !same_lifted(b, &l) || b.extra != l.extra,
                 None => true,
             };
             let mut new_alt = false;
-            if !same_raw(&raw[id], &r) && !alts[id].iter().any(|a| same_raw(&a.raw, &r) && a.extra == l.extra) {
+            if !same_lifted_raw(&base_ctx.raw[id], &l)
+                && !alts[id].iter().any(|a| {
+                    a.raw.ok == true
+                        && a.raw.params == l.function.params
+                        && a.raw.is_vararg == l.function.is_vararg
+                        && a.raw.flags.len() == l.function.params.len()
+                        && l.function.params.iter().enumerate().all(|(i, &p)| a.raw.flags[i] == (l.function.types.get(p as usize) == Some(&1)))
+                        && a.raw.body == l.raw
+                        && a.extra == l.extra
+                })
+            {
                 // (the first later body, and the latest: the ones in between are half done)
                 alts[id].truncate(1);
-                alts[id].push(inline::Alt { raw: r, extra: l.extra.clone() });
+                alts[id].push(inline::Alt { raw: lift_raw(&l), extra: l.extra.clone() });
                 next_fresh[id] = true;
                 new_alt = true;
             }
@@ -691,14 +727,22 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     }
     if improved {
         let final_extra = best.iter().map(|l| l.as_ref().map(|l| l.extra.clone()).unwrap_or_default()).collect::<Vec<_>>();
-        let mut final_out = best
-            .iter()
-            .zip(&first)
-            .map(|(l, first)| l.as_ref().map_or_else(|| first.clone(), |l| l.function.clone()))
-            .collect::<Vec<_>>();
-        if !inline::add_captures(chunk, &ctx_final, &mut final_out, &final_extra).contains(&false) {
+        let mut final_out: Option<Vec<ast::Function>> = None;
+        let ok = if final_extra.iter().all(Vec::is_empty) {
+            true
+        } else {
+            let mut out = build_folded(&best);
+            if !inline::add_captures(chunk, &ctx_final, &mut out, &final_extra).contains(&false) {
+                final_out = Some(out);
+                true
+            } else {
+                false
+            }
+        };
+        if ok {
             let lifts = best.iter().map(Option::as_ref).collect::<Vec<_>>();
-            return Ok(keep(final_out, &lifts, &best_with.iter().map(|c| &**c).collect::<Vec<_>>(), &ctx_final));
+            let folded = || final_out.clone().unwrap_or_else(|| build_folded(&best));
+            return Ok(keep(&folded, &lifts, &best_with.iter().map(|c| &**c).collect::<Vec<_>>(), &ctx_final));
         }
     }
     for (id, l) in replaced {

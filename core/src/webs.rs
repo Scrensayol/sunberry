@@ -3,13 +3,53 @@
 // local here can stand for several: a number, then a function, then a string. Two values belong to
 // one variable when some read can see either of them. The groups that leaves each get a local.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::rc::Rc;
 
 use crate::map::{HashMap, HashSet};
 
 use crate::ast::{BinOp, Capture, Closure, Expr, Field, Function, Put, Stmt, UnOp};
 
-type Set = BTreeSet<u32>;
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct Set(Vec<u32>);
+
+impl Set {
+    fn single(def: u32) -> Self {
+        Set(vec![def])
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn first(&self) -> Option<&u32> {
+        self.0.first()
+    }
+    fn iter(&self) -> std::slice::Iter<'_, u32> {
+        self.0.iter()
+    }
+    fn contains(&self, x: &u32) -> bool {
+        self.0.binary_search(x).is_ok()
+    }
+    fn extend<'a>(&mut self, iter: impl IntoIterator<Item = &'a u32>) {
+        for &x in iter {
+            if let Err(i) = self.0.binary_search(&x) {
+                self.0.insert(i, x);
+            }
+        }
+    }
+    fn is_subset(&self, other: &Set) -> bool {
+        self.0.iter().all(|x| other.contains(x))
+    }
+}
+
+impl<'a> IntoIterator for &'a Set {
+    type Item = &'a u32;
+    type IntoIter = std::slice::Iter<'a, u32>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 // (mostly the same from one statement to the next, so it's only copied where it changes)
 type Held = Rc<Set>;
 // what each candidate may hold here; None where control can't be
@@ -115,7 +155,7 @@ impl Flow {
 
     fn set(&self, s: &mut State, local: u32, def: u32) {
         if let Some(s) = s {
-            s[self.index[&local]] = Rc::new(Set::from([def]));
+            s[self.index[&local]] = Rc::new(Set::single(def));
         }
     }
 
