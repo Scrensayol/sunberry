@@ -53,6 +53,7 @@ pub struct Options {
     pub rename_when_asked: Option<usize>,
     pub longest: u64,
     pub most_memory: Option<u64>,
+    pub in_process: bool,
     pub renamer: Renamer,
 }
 
@@ -115,7 +116,7 @@ enum At {
 type Answer = (StatusCode, String);
 
 pub async fn serve(options: Options) -> Result<(), std::io::Error> {
-    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, mut renamer } = options;
+    let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, in_process, mut renamer } = options;
     renamer.most_lines = rename_when_asked;
     let front = Arc::new(Front::new(cloudflare, captcha.as_deref())?);
     renamer.ai.check()?;
@@ -148,6 +149,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         Access::Key(_) => ", for requests made with the key",
         Access::Accounts(_) => ", for people with an account",
     };
+    let workers = Arc::new(if in_process { Workers::none() } else { Workers::new(Duration::from_secs(longest), most_memory)? });
     let server = Arc::new(Server {
         luau,
         lua51,
@@ -159,7 +161,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         renamer,
         when_asked: rename_when_asked,
         naming: Mutex::default(),
-        workers: Arc::new(Workers::new(Duration::from_secs(longest), most_memory)),
+        workers,
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         machine: history.is_some().then(Machine::watch),
@@ -270,7 +272,7 @@ async fn decompile_lua51(State(server): State<Arc<Server>>, body: Bytes) -> Answ
 // Bytecode with its options in the URL, when anyone can use the server. Otherwise the same encrypted
 // both ways (see `sealed.rs`): the options as in a URL's query, a line break, then the bytecode.
 // Base64 outside, since not every executor sends or reads raw bytes.
-async fn decompile_api(State(server): State<Arc<Server>>, Query(query): Query<LuauQuery>, body: Bytes) -> Answer {
+async fn decompile_api(State(server): State<Arc<Server>>, reading: Option<Extension<front::Reading>>, Query(query): Query<LuauQuery>, body: Bytes) -> Answer {
     if matches!(server.access, Access::Anyone) {
         return (StatusCode::OK, server.either(query, body, &Caller::anyone()).await);
     }
@@ -279,7 +281,7 @@ async fn decompile_api(State(server): State<Arc<Server>>, Query(query): Query<Lu
         Err(answer) => return answer,
     };
     // (it's in there twice now, and may have to wait)
-    drop(body);
+    drop((body, reading));
     let text = server.request(&opened.text, &opened.who).await;
     seal(&opened.key, &opened.salt, &text)
 }
@@ -663,7 +665,7 @@ impl Server {
                     naming.retain(|_, n| n.account != me.id || going(n));
                     naming.insert(id, Naming { account: me.id.clone(), at: At::Waiting });
                 }
-                tokio::spawn(self.clone().name(id, sent, renamer, history.clone()));
+                tokio::spawn(self.clone().name(id, me.id.clone(), sent, renamer, history.clone()));
                 Ok(json!({}))
             }
             Ask::Naming { id } => {
@@ -845,7 +847,7 @@ impl Server {
 
     // Decompiles a script again, now with names. In the background: it can take longer than a
     // tunnel lets a request take
-    async fn name(self: Arc<Self>, id: u64, sent: Sent, renamer: Renamer, history: Arc<History>) {
+    async fn name(self: Arc<Self>, id: u64, account: String, sent: Sent, renamer: Renamer, history: Arc<History>) {
         let _turn = self.renaming.acquire().await.ok();
         let now = |at: Option<At>| {
             let mut naming = self.naming.lock().unwrap_or_else(|e| e.into_inner());
@@ -857,7 +859,7 @@ impl Server {
         now(Some(At::Running));
         let model = renamer.model().to_string();
         let job = Job { encode_key: sent.encode_key, lua51: false, name: sent.name, core: Core::Next, options: sent.options, names: None };
-        let done = self.decompile_blocking(sent.body, job, Some(renamer)).await;
+        let done = self.decompile_blocking(sent.body, job, Some(renamer), &account).await;
         now(match &done {
             Decompiled { unnamed: Some(why), .. } => {
                 tracing::warn!("a script got no names: {why}");
@@ -895,7 +897,7 @@ impl Server {
         let job = Job { encode_key, lua51, name, core, options, names: None };
         let (Some(history), Access::Accounts(accounts), Some(account)) = (self.history.clone(), &self.access, &who.account) else {
             let _turn = if names.is_some() { self.renaming.acquire().await.ok() } else { None };
-            return self.decompile_blocking(body, job, names.map(|n| n.0)).await.text;
+            return self.decompile_blocking(body, job, names.map(|n| n.0), "").await.text;
         };
         let settings = accounts.book().settings.clone();
         if let Some(why) = too_big(&body, &settings) {
@@ -910,15 +912,15 @@ impl Server {
         let _running = history.running();
         let sent = (self.when_asked.is_some() && !lua51).then(|| Sent { body: body.clone(), encode_key, name: job.name.clone(), options: job.options.clone() });
         let name = job.name.clone();
-        let done = self.decompile_blocking(body, job, names.map(|n| n.0)).await;
+        let done = self.decompile_blocking(body, job, names.map(|n| n.0), &account.id).await;
         history.record(name.as_deref(), size, started.elapsed(), &done, &account.id, who.session.is_some(), &settings, sent);
         done.text
     }
 
     /// Big scripts take seconds, so keep them off the async workers
-    async fn decompile_blocking(&self, body: Bytes, job: Job, renamer: Option<Renamer>) -> Decompiled {
-        let workers = self.workers.clone();
-        tokio::task::spawn_blocking(move || decompile_no_io(body, job, renamer.as_ref(), |bytecode, job| workers.run(bytecode, job)))
+    async fn decompile_blocking(&self, body: Bytes, job: Job, renamer: Option<Renamer>, who: &str) -> Decompiled {
+        let (workers, who) = (self.workers.clone(), who.to_string());
+        tokio::task::spawn_blocking(move || decompile_no_io(body, job, renamer.as_ref(), |bytecode, job| workers.run(bytecode, job, &who)))
             .await
             .unwrap_or_else(|_| Decompiled::new("-- sunberry: this script broke the decompiler\n".to_string(), Outcome::Refused))
     }

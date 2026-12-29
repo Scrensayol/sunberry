@@ -163,6 +163,11 @@ pub enum Commands {
         #[arg(long, value_name = "MB", value_parser = clap::value_parser!(u64).range(64..=1048576))]
         most_memory: Option<u64>,
 
+        /// Decompile in the server itself instead of processes of their own, without those two
+        /// limits. A bad script can take the server down then
+        #[arg(long, default_value_t = false, conflicts_with_all = ["longest", "most_memory"])]
+        in_process: bool,
+
         #[command(flatten)]
         renamer: Renamer,
     },

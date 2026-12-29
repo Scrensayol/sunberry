@@ -20,7 +20,11 @@ const LOOK: Duration = Duration::from_millis(50);
 /// Every level of nesting takes some stack in every pass over the tree. Only what's used is real
 pub const STACK: usize = 256 << 20;
 /// A worker that grew bigger than this isn't kept: allocators hold on to what they had
-const KEPT: u64 = 256 << 20;
+const KEPT: u64 = 64 << 20;
+/// One that's bigger than this is stopped when the whole computer runs out
+const BIG: u64 = 256 << 20;
+/// After this long, a script lets quicker ones go first
+const SLOW: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
@@ -136,10 +140,24 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// (there's no way back up from this, so it isn't used for another script)
+#[cfg(target_os = "linux")]
+fn slow_down(process: u32) {
+    let threads = std::fs::read_dir(format!("/proc/{process}/task")).into_iter().flatten().flatten();
+    for thread in threads.filter_map(|t| t.file_name().to_str()?.parse::<u32>().ok()) {
+        // SAFETY: takes three numbers, and fails when there's no such thread
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, thread, 10) };
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn slow_down(_: u32) {}
+
 struct Watched {
     child: Arc<Mutex<Child>>,
     pid: u32,
-    until: Instant,
+    since: Instant,
+    slow: bool,
     stopped: Option<&'static str>,
 }
 
@@ -147,8 +165,8 @@ struct Watched {
 struct State {
     idle: Vec<Worker>,
     running: Vec<Watched>,
-    // the ones that are starting too
-    busy: usize,
+    // whose they are, the ones that are starting too
+    busy: Vec<String>,
 }
 
 struct Inner {
@@ -160,30 +178,35 @@ struct Inner {
     longest: Duration,
 }
 
-/// None when this system can't run them: then it all happens in the server itself
+/// None when it all happens in the server itself
 pub struct Workers(Option<Arc<Inner>>);
 
 impl Workers {
     /// `memory`: in MB, a quarter of what there is when left out
-    pub fn new(longest: Duration, memory: Option<u64>) -> Workers {
-        let most = std::thread::available_parallelism().map_or(4, |n| n.get()).max(2);
+    pub fn new(longest: Duration, memory: Option<u64>) -> Result<Workers, Error> {
+        let most = std::thread::available_parallelism().map_or(4, |n| n.get()).max(4);
         // (a script of 10 MB takes about 1 GB)
         let memory = memory.map(|mb| mb << 20).or_else(|| machine::memory().map(|(_, all)| (all / 4).clamp(512 << 20, 4 << 30)));
         let inner = Arc::new(Inner { state: Mutex::default(), changed: Condvar::new(), most, memory, longest });
         let watching = inner.clone();
         std::thread::spawn(move || watching.watch());
         let workers = Workers(Some(inner));
-        let (text, outcome) = workers.run(super::dashboard::SAMPLE, &Job::sample());
+        let (text, outcome) = workers.run(super::dashboard::SAMPLE, &Job::sample(), "");
         if outcome != Outcome::Exact {
-            tracing::warn!("scripts are decompiled in the server itself, where a bad one can take it down: {}", text.lines().next().unwrap_or_default());
-            return Workers(None);
+            let why = text.lines().next().unwrap_or_default().trim_start_matches("-- sunberry: ");
+            return Err(Error::other(format!("the processes scripts are decompiled in don't work here: {why}. (--in-process does it without them, but then a bad script can take the server down)")));
         }
-        workers
+        Ok(workers)
     }
 
-    pub fn run(&self, bytecode: &[u8], job: &Job) -> (String, Outcome) {
+    pub fn none() -> Workers {
+        Workers(None)
+    }
+
+    /// `who`: whose script it is, so nobody gets every worker
+    pub fn run(&self, bytecode: &[u8], job: &Job, who: &str) -> (String, Outcome) {
         match &self.0 {
-            Some(inner) => inner.run(bytecode, job),
+            Some(inner) => inner.run(bytecode, job, who),
             None => run(bytecode, job, &mut |_| ()),
         }
     }
@@ -198,17 +221,23 @@ impl Workers {
 }
 
 impl Inner {
-    fn run(&self, bytecode: &[u8], job: &Job) -> (String, Outcome) {
+    fn run(&self, bytecode: &[u8], job: &Job, who: &str) -> (String, Outcome) {
         let kept = {
             let mut state = lock(&self.state);
-            while state.busy >= self.most {
+            // (one place is always left for someone else)
+            while state.busy.len() >= self.most || !who.is_empty() && state.busy.iter().filter(|b| *b == who).count() + 1 >= self.most {
                 state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
             }
-            state.busy += 1;
+            state.busy.push(who.into());
             state.idle.pop()
         };
         let done = self.run_in(kept.filter(Worker::alive), bytecode, job);
-        lock(&self.state).busy -= 1;
+        {
+            let mut state = lock(&self.state);
+            if let Some(at) = state.busy.iter().position(|b| b == who) {
+                state.busy.swap_remove(at);
+            }
+        }
         self.changed.notify_all();
         done
     }
@@ -219,7 +248,7 @@ impl Inner {
             Ok(worker) => worker,
             Err(e) => return refused(format!("the decompiler couldn't be started ({e})")),
         };
-        lock(&self.state).running.push(Watched { child: worker.child.clone(), pid: worker.pid, until: Instant::now() + self.longest, stopped: None });
+        lock(&self.state).running.push(Watched { child: worker.child.clone(), pid: worker.pid, since: Instant::now(), slow: false, stopped: None });
         self.changed.notify_all();
         let mut why = None;
         let done = worker.give(bytecode, job).and_then(|()| {
@@ -230,14 +259,14 @@ impl Inner {
                 }
             }
         });
-        let stopped = {
+        let (stopped, slow) = {
             let mut state = lock(&self.state);
             let at = state.running.iter().position(|w| w.pid == worker.pid);
-            at.and_then(|at| state.running.swap_remove(at).stopped)
+            at.map(|at| state.running.swap_remove(at)).map_or((None, false), |w| (w.stopped, w.slow))
         };
         match done {
             Ok(done) => {
-                if stopped.is_none() && machine::memory_of(worker.pid).is_none_or(|m| m < KEPT) {
+                if stopped.is_none() && !slow && machine::memory_of(worker.pid).is_none_or(|m| m < KEPT) {
                     worker.since = Instant::now();
                     lock(&self.state).idle.push(worker);
                 }
@@ -258,13 +287,17 @@ impl Inner {
     fn watch(&self) {
         let mut state = lock(&self.state);
         loop {
-            let now = Instant::now();
             let low = !state.running.is_empty() && machine::memory().is_some_and(|(used, all)| all - used < all / 20);
             for w in state.running.iter_mut().filter(|w| w.stopped.is_none()) {
                 let memory = machine::memory_of(w.pid).unwrap_or(0);
-                w.stopped = if now > w.until {
+                let took = w.since.elapsed();
+                if took > SLOW && !w.slow {
+                    w.slow = true;
+                    slow_down(w.pid);
+                }
+                w.stopped = if took > self.longest {
                     Some("took too long")
-                } else if self.memory.is_some_and(|most| memory > most) || low && memory > KEPT {
+                } else if self.memory.is_some_and(|most| memory > most) || low && memory > BIG {
                     Some("needed too much memory")
                 } else {
                     continue;

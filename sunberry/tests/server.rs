@@ -88,3 +88,16 @@ fn hanging_up() {
     }
     assert!(server.decompile(SMALL).contains("function"));
 }
+
+// (it would be back to one bad script taking the server down, without anyone knowing)
+#[cfg(target_os = "linux")]
+#[test]
+fn no_helpers_no_server() {
+    let run = |more: &str| {
+        let script = format!("ulimit -v 200000; exec timeout 3 '{}' serve --port 0 {more}", env!("CARGO_BIN_EXE_sunberry"));
+        Command::new("bash").args(["-c", &script]).env("TOKIO_WORKER_THREADS", "1").output().unwrap()
+    };
+    let refused = run("");
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("--in-process"), "{refused:?}");
+    assert!(String::from_utf8_lossy(&run("--in-process").stdout).contains("Listening on"));
+}

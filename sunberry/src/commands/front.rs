@@ -224,7 +224,7 @@ pub struct Front {
     pub captcha: Option<Captcha>,
     seen: Mutex<HashMap<IpAddr, Seen>>,
     turns: Mutex<HashMap<String, Turns>>,
-    reading: Semaphore,
+    reading: Arc<Semaphore>,
     checking: Semaphore,
     // whether there's such a key
     known: OnceLock<Box<dyn Fn(&Id) -> bool + Send + Sync>>,
@@ -239,7 +239,7 @@ impl Front {
             captcha: captcha.map(Captcha::read).transpose()?,
             seen: Mutex::default(),
             turns: Mutex::default(),
-            reading: Semaphore::new(READING),
+            reading: Arc::new(Semaphore::new(READING)),
             checking: Semaphore::new(8),
             known: OnceLock::new(),
         })
@@ -387,11 +387,14 @@ pub async fn guard(State(front): State<Arc<Front>>, ConnectInfo(from): ConnectIn
         "/api/dashboard" => MAX_ASK,
         _ => SMALL,
     };
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     match tokio::time::timeout(BODY_TIME, front.read(body, visitor.ip, most)).await {
-        Ok(Ok(bytes)) => {
+        Ok(Ok((bytes, reading))) => {
             finish(async move {
                 let _place = place;
+                if let Some(reading) = reading {
+                    parts.extensions.insert(reading);
+                }
                 next.run(Request::from_parts(parts, Body::from(bytes))).await
             })
             .await
@@ -401,6 +404,11 @@ pub async fn guard(State(front): State<Arc<Front>>, ConnectInfo(from): ConnectIn
     }
 }
 
+/// A big request's place among those that are read. It keeps it until it's decrypted, or a lot of
+/// them could still be in memory at once
+#[derive(Clone)]
+pub struct Reading(#[expect(dead_code, reason = "held")] Arc<(Option<OwnedSemaphorePermit>, OwnedSemaphorePermit)>);
+
 // Someone who hangs up doesn't stop what they asked for halfway, so it also keeps its place and is
 // counted until it's done
 async fn finish(work: impl Future<Output = Response> + Send + 'static) -> Response {
@@ -408,7 +416,7 @@ async fn finish(work: impl Future<Output = Response> + Send + 'static) -> Respon
 }
 
 impl Front {
-    async fn read(&self, mut body: Body, from: IpAddr, most: usize) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+    async fn read(&self, mut body: Body, from: IpAddr, most: usize) -> Result<(Vec<u8>, Option<Reading>), (StatusCode, &'static str)> {
         const TOO_BIG: (StatusCode, &str) = (StatusCode::PAYLOAD_TOO_LARGE, "That's too big, or it was cut off.");
         let (mut bytes, mut places) = (Vec::new(), None);
         while let Some(frame) = body.frame().await {
@@ -427,10 +435,10 @@ impl Front {
                     Some(each) => Some(each.acquire_owned().await.map_err(stopping)?),
                     None => None,
                 };
-                places = Some((each, self.reading.acquire().await.map_err(stopping)?));
+                places = Some(Reading(Arc::new((each, self.reading.clone().acquire_owned().await.map_err(stopping)?))));
             }
         }
-        Ok(bytes)
+        Ok((bytes, places))
     }
 }
 
@@ -546,10 +554,10 @@ mod tests {
             };
             let from = IpAddr::from([203, 0, 113, 7]);
             assert!(front.read(sent(9, 1000), from, MAX_BODY).await.is_ok());
-            assert_eq!(front.read(sent(9, SMALL), from, MAX_BODY).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+            assert_eq!(front.read(sent(9, SMALL), from, MAX_BODY).await.err().unwrap().0, StatusCode::UNAUTHORIZED);
             assert!(front.read(sent(7, SMALL), from, MAX_BODY).await.is_ok());
-            assert_eq!(front.read(sent(7, SMALL), from, SMALL).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
-            assert_eq!(front.read(sent(7, MAX_BODY), from, MAX_BODY).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(front.read(sent(7, SMALL), from, SMALL).await.err().unwrap().0, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(front.read(sent(7, MAX_BODY), from, MAX_BODY).await.err().unwrap().0, StatusCode::PAYLOAD_TOO_LARGE);
         });
     }
 
