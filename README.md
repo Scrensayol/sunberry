@@ -115,6 +115,8 @@ sudo loginctl enable-linger "$USER"   # keep it running while you're logged out
 
 </details>
 
+The server decompiles in separate processes, so a broken or hostile script can't take it down. It gives up on a script after 60 seconds (`--longest`) or when it needs more than a quarter of the computer's memory (`--most-memory`, in MB, only on Linux).
+
 ### Names from an AI model
 
 Compiled scripts don't keep the names of local variables. Sunberry names what it can work out, and the rest stay `v1` or `p2`. An AI model can guess those, either one on your machine or one from a provider.
@@ -181,7 +183,7 @@ With "Public stats" on in the settings, `GET /api/stats` gives anyone the totals
 
 The Appearance page has themes, one you can make yourself, and can switch them by the time of day or with your system. Each device remembers its own.
 
-If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
+If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. The log has the newest 20,000 scripts. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
 
 #### On the internet, through Cloudflare
 
