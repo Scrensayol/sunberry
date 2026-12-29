@@ -132,11 +132,15 @@ local function send(options: { [string]: any }, bytecode: string): string
 		Method = "POST",
 		Body = encode64(message .. hmac(derive("request", "sign", salt), message)),
 	}).Body
-	-- refusals the server can't encrypt (a wrong key, say) come as a Lua comment
-	if string.sub(answer, 1, 2) == "--" then
-		return answer
+	-- refusals the server can't encrypt (a wrong key, say) come as a comment. Anyone on the way could
+	-- have written one, so it's only let through as a single line, which can't hold any code
+	local refusal = string.match(answer, "^%-%- sunberry: [^%c]+\n?$")
+	if refusal and #refusal < 300 then
+		return refusal
 	end
-	local sealed = decode64(answer)
+	-- (what isn't base64 at all makes this throw)
+	local read, sealed = pcall(decode64, answer)
+	sealed = if read then sealed else ""
 	local answerSalt = string.sub(sealed, 2, 17)
 	local body, sign = string.sub(sealed, 1, -33), string.sub(sealed, -32)
 	if #sealed < 49 or not sameText(hmac(derive("answer", "sign", salt .. answerSalt), body), sign) then

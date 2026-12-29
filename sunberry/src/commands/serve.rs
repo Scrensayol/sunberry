@@ -9,9 +9,9 @@ use std::{
 use axum::{
     Extension, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
-    middleware,
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -190,7 +190,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
 
     // output is a few MB of text that gzips ~7x, and clients that don't ask for it
     // (no Accept-Encoding) still get it plain
-    let app = app.layer(middleware::from_fn_with_state(front, front::guard)).layer(CompressionLayer::new()).layer(DefaultBodyLimit::max(MAX_BODY));
+    let app = app.layer(middleware::from_fn_with_state(front, front::guard)).layer(middleware::from_fn(unstored)).layer(CompressionLayer::new()).layer(DefaultBodyLimit::max(MAX_BODY));
 
     // Run the web server
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
@@ -225,6 +225,16 @@ struct LuauQuery {
     /// Lua 5.1 bytecode (on /api/decompile)
     #[serde(default)]
     lua51: bool,
+}
+
+// answers of the API are for whoever asked, now
+async fn unstored(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api/");
+    let mut answer = next.run(request).await;
+    if api {
+        answer.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    }
+    answer
 }
 
 fn no(status: StatusCode, why: &str) -> Answer {

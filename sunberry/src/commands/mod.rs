@@ -29,6 +29,27 @@ mod serve;
 mod session;
 pub use serve::*;
 
+/// Text without line breaks, control characters, and the invisible ones that make a name look like
+/// another (Unicode's Cc and Cf)
+fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|&c| {
+        !c.is_control()
+            && !matches!(c,
+                '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}' | '\u{891}' | '\u{8e2}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e007f}')
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn names_show_what_they_are() {
+    let shown = |text| visible(text).collect::<String>();
+    assert_eq!(shown("Ad\u{200b}min\u{202e}aul.\n\u{feff}x\u{e0041}"), "Adminaul.x");
+    assert_eq!(shown("Bảng điểm 日本 العربية ☀ {1}"), "Bảng điểm 日本 العربية ☀ {1}");
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Decompile a single bytecode file, either raw or base64 encoded

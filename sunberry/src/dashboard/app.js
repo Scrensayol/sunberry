@@ -40,7 +40,7 @@ async function enter(what, apiKey) {
   const agreed = Sealed.agree(Sealed.unbase64((await hello()).key), apiKey);
   unwrap(await send("/api/sign-in", Sealed.enter(agreed, utf8.encode(JSON.stringify(what))), agreed.key));
   key = agreed.key;
-  store.set(Sealed.base64(key), what.stay);
+  store.clear(); store.set(Sealed.base64(key), what.stay);
 }
 
 // ---- what's known ----
@@ -802,10 +802,13 @@ function captchaBox(site, answered) {
 let wanted = "/dashboard"; // where someone was going before they had to sign in
 async function signIn(why, joining) {
   clearTimeout(timer); drawing++;
-  store.clear(); pictures.clear(); document.querySelector("dialog.crop")?.close();
+  if (joining === undefined) joining = location.pathname === "/join";
+  // (opening an invite doesn't sign anyone out, only making the account does)
+  const kept = joining && store.get();
+  if (!kept) store.clear();
+  pictures.clear(); document.querySelector("dialog.crop")?.close();
   key = null; info = null; showMe(); all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
   document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
-  if (joining === undefined) joining = location.pathname === "/join";
   if (location.pathname.startsWith("/dashboard")) wanted = location.pathname;
   const invited = joining && location.hash.startsWith("#sba_") ? location.hash.slice(1) : "";
   let mode, site;
@@ -849,7 +852,7 @@ async function signIn(why, joining) {
   main.replaceChildren(el("div", { class: "gate" }, el("section", { class: "panel" },
     el("h1", null, joining ? "Create an account" : "Log in"), el("p", { class: "sub" }, joining ? "With the activation key you were given." : keys ? "With the key you were given. The key itself is never sent." : "To your sunberry server."),
     el("form", { class: "form", onsubmit: submit }, fields, el("label", { class: "check" }, stay, "Stay signed in on this device"), captcha && captcha.box, wrong, go),
-    keys ? null : el("div", { class: "other" }, joining ? "Have an account? " : "Have an activation key? ", el("button", { class: "link", onclick: () => signIn("", !joining) }, joining ? "Log in" : "Create an account"))),
+    keys ? null : el("div", { class: "other" }, joining ? "Have an account? " : "Have an activation key? ", el("button", { class: "link", onclick: () => kept ? location.assign("/dashboard") : signIn("", !joining) }, joining ? "Log in" : "Create an account"))),
     el("section", { class: "art", "aria-hidden": "true" }, sunArt(), el("p", null, "Bytecode in, source out."))));
   (invited ? $("name") : main.querySelector("input")).focus();
 }

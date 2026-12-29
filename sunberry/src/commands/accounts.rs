@@ -200,7 +200,7 @@ fn good_password(password: &str) -> Result<(), Error> {
 }
 
 fn label(text: &str) -> String {
-    text.trim().chars().filter(|c| !c.is_control()).take(MAX_LABEL).collect()
+    super::visible(text.trim()).take(MAX_LABEL).collect()
 }
 
 impl Book {

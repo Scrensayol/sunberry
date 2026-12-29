@@ -197,7 +197,7 @@ impl History {
         let entry = Entry {
             id: 0,
             time: now(),
-            name: name.filter(|_| settings.log_names).unwrap_or("").chars().take(MAX_NAME).collect(),
+            name: name.filter(|_| settings.log_names).map(super::visible).into_iter().flatten().take(MAX_NAME).collect(),
             lines: done.text.lines().count(),
             bytes_in,
             bytes_out: done.text.len(),
@@ -471,7 +471,7 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"time\": 1").unwrap();
         let history = History::new(Some(&path)).unwrap();
         let entries: Vec<_> = history.lock().entries.iter().map(|e| (e.id, e.name.clone(), e.lines, e.here)).collect();
-        assert_eq!(entries, [(1, "odd \" name\n".into(), 2, true), (2, "odd \" name\n".into(), 2, true)]);
+        assert_eq!(entries, [(1, "odd \" name".into(), 2, true), (2, "odd \" name".into(), 2, true)]);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("a\\nb"));
         std::fs::remove_file(path).unwrap();
     }

@@ -3,7 +3,7 @@ use std::{path::Path, time::Instant};
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{Core, Renamer, options::Options};
+use super::{Core, Renamer, options::Options, visible};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,7 +51,7 @@ where
 }
 
 fn header(name: Option<&str>, exact: bool, started: Instant) -> String {
-    let name = name.map(|n| n.chars().filter(|c| !c.is_control()).collect::<String>() + ", ").unwrap_or_default();
+    let name = name.map(|n| visible(n).collect::<String>() + ", ").unwrap_or_default();
     let result = if exact { "exact" } else { "old core, may not be exact" };
     format!("-- {name}{result}, {:.1} ms, sunberry {}\n", started.elapsed().as_secs_f64() * 1000.0, env!("CARGO_PKG_VERSION"))
 }
@@ -66,7 +66,7 @@ fn decompile_as(bytecode: Vec<u8>, encode_key: u8, lua51: bool, name: Option<&st
             Ok(text) => match renamer.map(|r| rename(&bytecode, encode_key, name, &text, options, r)) {
                 None => Decompiled::new(text, Outcome::Exact),
                 Some(Ok((renamed, named))) => Decompiled { named, ..Decompiled::new(renamed, Outcome::Exact) },
-                Some(Err(e)) => Decompiled { unnamed: Some(e.to_string()), ..Decompiled::new(format!("-- sunberry: no new names, {e}\n{text}"), Outcome::Exact) },
+                Some(Err(e)) => Decompiled { unnamed: Some(e.to_string()), ..Decompiled::new(format!("-- sunberry: no new names, {}\n{text}", visible(&e.to_string()).collect::<String>()), Outcome::Exact) },
             },
             Err((why, true)) => Decompiled::new(format!("-- sunberry: {why}\n"), Outcome::Refused),
             Err((why, false)) if !options.fallback => Decompiled::new(format!("-- sunberry: the new core refused this script ({why})\n"), Outcome::Refused),
