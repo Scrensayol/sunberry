@@ -43,8 +43,7 @@ local function __m982985(y2)
 	y2 = bit32.bxor(x, y2 + 19)
 	x = (x * 4 + y2) % 65521
 end
-local y2 = bit32.bxor(x, y + 19)
-x = (x * 4 + y2) % 65521
+__m982985(y)
 y = bit32.bxor(x, y + 21)
 x = (x * 6 + y) % 65521
 y = bit32.bxor(x, y + 22)
@@ -180,10 +179,10 @@ x = (x * 8 + y) % 65521
 y = bit32.bxor(x, y + 87)
 x = (x * 9 + y) % 65521
 y = bit32.bxor(x, y + 88)
-local function __m659601(x2, y3)
-	x2 = (x2 * 10 + y3) % 65521
-	y3 = bit32.bxor(x2, y3 + 89)
-	x2 = (x2 * 2 + y3) % 65521
+local function __m659601(x2, y2)
+	x2 = (x2 * 10 + y2) % 65521
+	y2 = bit32.bxor(x2, y2 + 89)
+	x2 = (x2 * 2 + y2) % 65521
 end
 __m659601(x, y)
 y = bit32.bxor(x, y + 90)

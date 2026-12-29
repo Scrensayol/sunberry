@@ -74,6 +74,8 @@ struct Fastcall {
     // pending values created before the FASTCALL keep their order; the fallback code after
     // it only loads locals, constants and the callee, so those can come in any order
     first_after: u64,
+    // FASTCALL1/2/2K/3 read local arguments in place; plain FASTCALL copies its arguments
+    special: bool,
 }
 
 struct Lifter<'a> {
@@ -1745,10 +1747,19 @@ impl Lifter<'_> {
         // of a local some closure can assign (captured by reference) can't fold past
         // anything evaluated after it: that might call the closure. It stays a snapshot.
         // A call's arguments are the exception: each is copied into its register in order.
+        // A FASTCALL reads a local operand in place at the call, unless the bytecode copied it
+        // into a register first, and that copy still has to survive the other operands.
+        let called = self.insns.get(self.at).filter(|i| matches!(i.op, Op::CALL | Op::CALLFB));
+        let fast = self.fastcall.as_ref().is_some_and(|f| {
+            f.call_pc == self.pc && (f.special || called.is_some_and(|i| i.b != 0))
+        });
+        // the call's function operand is looked up only on the slow path, not with the arguments
+        let func = fast.then(|| self.insns.get(self.at).map(|i| i.a)).flatten();
         loop {
-            if self.args_in_order {
+            if self.args_in_order && !fast {
                 break;
             }
+            let is_func = |i: usize| func.is_some_and(|f| self.pending[i].reg == f);
             let mut used = regs
                 .iter()
                 .filter_map(|&r| match self.slots[r as usize] {
@@ -1762,9 +1773,9 @@ impl Lifter<'_> {
             // (only something that can run code can call the closure: a constant, a local, a
             // global or a new closure evaluated after the copy can't change it)
             let runs_code = |j: usize| !matches!(&self.pending[j].value, Value::Expr(e) if calls_nothing(e));
-            let volatile = used.iter().copied().filter(|&i| Some(i) != newest).filter(|&i| {
+            let volatile = used.iter().copied().filter(|&i| Some(i) != newest && !is_func(i)).filter(|&i| {
                 matches!(&self.pending[i].value, Value::Expr(Expr::Local(l)) if self.by_ref[*l as usize])
-                    && used.iter().any(|&j| j > i && runs_code(j))
+                    && used.iter().any(|&j| j > i && !is_func(j) && runs_code(j))
             }).max();
             match volatile {
                 Some(index) => {
@@ -2827,7 +2838,11 @@ impl Lifter<'_> {
                 n => self.results(a, n - 1, Expr::VarArg { multret: true })?,
             },
             FASTCALL | FASTCALL1 | FASTCALL2 | FASTCALL2K | FASTCALL3 | FASTPCALL => {
-                self.fastcall = Some(Fastcall { call_pc: i.pc + 1 + c as usize, first_after: self.next_id });
+                self.fastcall = Some(Fastcall {
+                    call_pc: i.pc + 1 + c as usize,
+                    first_after: self.next_id,
+                    special: !matches!(i.op, FASTCALL | FASTPCALL),
+                });
             }
             op => return Err(self.unsupported(format!("{} (loops come in M3)", op.name()))),
         }
