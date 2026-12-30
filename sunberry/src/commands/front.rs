@@ -127,17 +127,21 @@ impl Turns {
         self.at_once = at_once;
     }
 
-    // counts one more script, unless that's too many
-    fn count(&mut self, most: Most) -> Result<(), Busy> {
-        while self.came.front().is_some_and(|c| c.elapsed() >= MINUTE) {
-            self.came.pop_front();
-        }
+    fn forget_old(&mut self) {
         let since = now().saturating_sub(DAY);
         while self.day.front().is_some_and(|&t| t < since) || self.day.len() > COUNTED {
             self.day.pop_front();
         }
+    }
+
+    // counts one more script, unless that's too many
+    fn count(&mut self, most: Most) -> Result<(), Busy> {
+        self.forget_old();
         if most.daily > 0 && self.day.len() >= (most.daily as usize).min(COUNTED) {
             return Err(Busy::Daily(most.daily));
+        }
+        while self.came.front().is_some_and(|c| c.elapsed() >= MINUTE) {
+            self.came.pop_front();
         }
         if most.per_minute > 0 {
             if self.came.len() >= most.per_minute as usize {
@@ -291,11 +295,12 @@ impl Front {
     }
 
     /// The same for all the scripts of a game. How many a minute doesn't matter there: a game is sent
-    /// once, and decompiled one after another
+    /// once, and decompiled one after another. None yet (0): only whether there are any left today
     pub fn count_game(&self, account: &str, scripts: usize, most: Most, today: impl FnOnce() -> VecDeque<u64>) -> Result<(), Busy> {
         self.turns(account, today, |t| {
             let most = Most { per_minute: 0, ..most };
-            if most.daily > 0 && t.day.len() + scripts > most.daily as usize {
+            t.forget_old();
+            if most.daily > 0 && t.day.len() + scripts.max(1) > most.daily as usize {
                 return Err(Busy::Daily(most.daily));
             }
             (0..scripts).try_for_each(|_| t.count(most))

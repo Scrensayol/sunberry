@@ -71,6 +71,18 @@ fn between(mut a: &[u64], mut b: &[u64], mut x: usize, mut y: usize, out: &mut V
             (i, j) = (p + 1, q + 1);
         }
         between(&a[i..], &b[j..], x + i, y + j, out);
+    } else if a.len().min(b.len()) > 1 && a.len().saturating_mul(b.len()) > 4_000_000 {
+        // too much to compare every line with every other: in two halves, cut where the most is the
+        // same (when that's too much as well, in the middle)
+        let half = a.len() / 2;
+        let cut = if a.len().saturating_mul(b.len()) > 100_000_000 {
+            (b.len() as u64 * half as u64 / a.len() as u64) as usize
+        } else {
+            let (up, down) = (shared(&a[..half], b, false), shared(&a[half..], b, true));
+            (0..=b.len()).max_by_key(|&j| (up[j] + down[b.len() - j], std::cmp::Reverse(j))).unwrap()
+        };
+        between(&a[..half], &b[..cut], x, y, out);
+        between(&a[half..], &b[cut..], x + half, y + cut, out);
     } else if a.is_empty() || b.is_empty() || a.len().saturating_mul(b.len()) > 4_000_000 {
         out.extend((0..a.len()).map(|i| Line::Gone(x + i)));
         out.extend((0..b.len()).map(|j| Line::New(y + j)));
@@ -98,6 +110,22 @@ fn between(mut a: &[u64], mut b: &[u64], mut x: usize, mut y: usize, out: &mut V
         }
     }
     out.extend((0..end).map(|i| Line::Same(tail.0 + i, tail.1 + i)));
+}
+
+// how many lines a shares with the first j of b, for every j (`back`: with the last j, from the end)
+fn shared(a: &[u64], b: &[u64], back: bool) -> Vec<u32> {
+    let of = |s: &[u64], i: usize| if back { s[s.len() - 1 - i] } else { s[i] };
+    let mut row = vec![0u32; b.len() + 1];
+    for i in 0..a.len() {
+        let line = of(a, i);
+        let mut corner = 0;
+        for j in 0..b.len() {
+            let above = row[j + 1];
+            row[j + 1] = if line == of(b, j) { corner + 1 } else { above.max(row[j]) };
+            corner = above;
+        }
+    }
+    row
 }
 
 // Lines there's only one of on both sides, as many as go in the same order
@@ -171,36 +199,51 @@ impl<'a> Read<'a> {
     }
 }
 
-// for each of b's variables, which of a's it is
-fn same_variables(a: &Read, b: &Read, hash: &RandomState) -> Vec<Option<usize>> {
+// for each of b's variables, which of a's it is: by how often they're in the same places, and with
+// what's in the place that declares it before everything else
+fn same_variables(a: &Read, b: &Read, hash: &RandomState) -> [Vec<Option<usize>>; 2] {
     let any = |_| (1, 0);
     let mut votes = HashMap::<(usize, usize), usize>::new();
+    let mut declared = HashSet::new();
+    let first = |r: &Read| {
+        let mut out = vec![usize::MAX; r.source.variables.len()];
+        r.source.names.iter().enumerate().rev().for_each(|(i, var)| var.iter().for_each(|&v| out[v] = i));
+        out
+    };
+    let (first_a, first_b) = (first(a), first(b));
     for line in diff(&a.keys(hash, any), &b.keys(hash, any)) {
         if let Line::Same(i, j) = line {
             for (s, t) in a.tokens[i].clone().zip(b.tokens[j].clone()) {
                 if let (Some(old), Some(new)) = (a.source.names[s], b.source.names[t]) {
                     *votes.entry((old, new)).or_default() += 1;
+                    if first_a[old] == s && first_b[new] == t {
+                        declared.insert((old, new));
+                    }
                 }
             }
         }
     }
     let mut votes = votes.into_iter().collect::<Vec<_>>();
-    votes.sort_unstable_by_key(|&((old, new), n)| (std::cmp::Reverse(n), old, new));
-    let mut out = vec![None; b.source.variables.len()];
-    let mut taken = HashSet::new();
-    for ((old, new), _) in votes {
-        if out[new].is_none() && taken.insert(old) {
-            out[new] = Some(old);
+    [true, false].map(|by_place| {
+        votes.sort_unstable_by_key(|&(pair, n)| (by_place && !declared.contains(&pair), std::cmp::Reverse(n), pair));
+        let mut out = vec![None; b.source.variables.len()];
+        let mut taken = HashSet::new();
+        for &((old, new), _) in &votes {
+            if out[new].is_none() && taken.insert(old) {
+                out[new] = Some(old);
+            }
         }
-    }
-    out
+        out
+    })
 }
 
 fn compare(old: &Script, new: &Script, hash: &RandomState) -> (Vec<Line>, Vec<Option<usize>>) {
     let (a, b) = (Read::new(&old.text, &old.source), Read::new(&new.text, &new.source));
-    let same = same_variables(&a, &b, hash);
-    let lines = diff(&a.keys(hash, |v| (2, v)), &b.keys(hash, |v| same[v].map_or((3, v), |v| (2, v))));
-    (lines, same)
+    let keys = a.keys(hash, |v| (2, v));
+    let with = |same: Vec<Option<usize>>| (diff(&keys, &b.keys(hash, |v| same[v].map_or((3, v), |v| (2, v)))), same);
+    let [one, other] = same_variables(&a, &b, hash).map(with);
+    let differ = |of: &(Vec<Line>, _)| of.0.iter().filter(|l| !matches!(l, Line::Same(..))).count();
+    if differ(&other) < differ(&one) { other } else { one }
 }
 
 // the names b's variables should get: those a's have
@@ -213,7 +256,7 @@ fn names(old: &Script, new: &Script, same: &[Option<usize>]) -> HashMap<String, 
             unclear.insert(&var.name);
         }
     }
-    out.into_iter().filter(|(from, to)| from != to && !unclear.contains(from)).map(|(from, to)| (from.clone(), to.clone())).collect()
+    out.into_iter().filter(|(from, to)| from != to && !unclear.contains(from) && *from != "_" && *to != "_").map(|(from, to)| (from.clone(), to.clone())).collect()
 }
 
 // a function's name, without what it's in when that only has a number: `v12.move` is `move`
@@ -306,18 +349,31 @@ pub fn changes(old: &Game, before: &[Script], new: &Game, after: &[Script], agai
     out.gone.sort_unstable();
     out.new.sort_unstable();
 
-    // the same code somewhere else: moved. When it was already there before, it's another copy
-    let mut gone = out.gone.iter().map(|&id| (old_bytes[code(old, id)], id)).collect::<HashMap<_, _>>();
-    let had = old_bytes.iter().copied().collect::<HashSet<_>>();
-    let has = new_bytes.iter().copied().collect::<HashSet<_>>();
-    out.new.retain(|&id| {
-        let b = new_bytes[code(new, id)];
-        if let Some(from) = gone.remove(&b) {
-            out.moved.push((from, id));
+    // of a script that's in the world many times only one was looked at, and that can be another
+    // one now: those that were there already aren't new
+    let copies = |game: &Game, bytes: &[u64]| game.scripts().1.keys().map(|&i| (game.path(i), game.nodes[i].class.clone(), bytes[code(game, i)])).collect::<HashSet<_>>();
+    let (had, has) = (copies(old, &old_bytes), copies(new, &new_bytes));
+    out.new.retain(|&id| !had.contains(&(new.path(id), new.nodes[id].class.clone(), new_bytes[code(new, id)])));
+    out.gone.retain(|&id| !has.contains(&(old.path(id), old.nodes[id].class.clone(), old_bytes[code(old, id)])));
+    // the same code somewhere else: moved, the ones that kept their name first
+    for by_name in [true, false] {
+        let key = |game: &Game, id: Id, bytes: u64| (bytes, game.nodes[id].class.clone(), by_name.then(|| game.nodes[id].name.clone()));
+        let mut gone = HashMap::<_, Vec<Id>>::new();
+        for &id in out.gone.iter().rev() {
+            gone.entry(key(old, id, old_bytes[code(old, id)])).or_default().push(id);
         }
-        !had.contains(&b)
-    });
-    out.gone.retain(|&id| !has.contains(&old_bytes[code(old, id)]));
+        let moved = &mut out.moved;
+        out.new.retain(|&id| match gone.get_mut(&key(new, id, new_bytes[code(new, id)])).and_then(Vec::pop) {
+            Some(from) => {
+                moved.push((from, id));
+                false
+            }
+            None => true,
+        });
+        let left = gone.into_values().flatten().collect::<HashSet<_>>();
+        out.gone.retain(|id| left.contains(id));
+    }
+    out.moved.sort_unstable_by_key(|m| m.1);
     // the only one of its name on both sides, and mostly the same: moved and changed
     let only = |game: &Game, ids: &[Id]| {
         let mut names = HashMap::<String, Vec<Id>>::new();
@@ -350,10 +406,18 @@ pub fn changes(old: &Game, before: &[Script], new: &Game, after: &[Script], agai
         }
     }
 
-    let remotes = |game: &Game| (0..game.nodes.len()).filter(|&i| game.nodes[i].is_remote()).map(|i| ((game.path(i), game.nodes[i].class.clone()), i)).collect::<HashMap<_, _>>();
+    let remotes = |game: &Game| {
+        let mut out = HashMap::<(String, String), Vec<Id>>::new();
+        for i in (0..game.nodes.len()).filter(|&i| game.nodes[i].is_remote()) {
+            out.entry((game.path(i), game.nodes[i].class.clone())).or_default().push(i);
+        }
+        out
+    };
     let (a, b) = (remotes(old), remotes(new));
-    out.new_remotes = b.iter().filter(|(k, _)| !a.contains_key(k)).map(|(_, &i)| i).collect();
-    out.gone_remotes = a.iter().filter(|(k, _)| !b.contains_key(k)).map(|(_, &i)| i).collect();
+    // (of several in one place, the ones there are more of)
+    let more = |of: &HashMap<_, Vec<Id>>, than: &HashMap<_, Vec<Id>>| of.iter().flat_map(|(k, ids)| ids.iter().skip(than.get(k).map_or(0, Vec::len)).copied()).collect::<Vec<_>>();
+    out.new_remotes = more(&b, &a);
+    out.gone_remotes = more(&a, &b);
     out.new_remotes.sort_unstable();
     out.gone_remotes.sort_unstable();
     out
@@ -375,10 +439,28 @@ pub fn hunks(lines: &[Line], around: usize) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// One file's part of a .diff
+// (a name with spaces ends at a tab, one with quotes or backslashes in it goes in quotes)
+fn file(name: &str) -> String {
+    if name.contains(['"', '\\']) {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else if name.contains(' ') {
+        format!("{name}\t")
+    } else {
+        name.into()
+    }
+}
+
+/// One file's part of a .diff. Lines that only have other names are as the old one has them
 pub fn patch(from: &str, to: &str, old: &str, new: &str, lines: &[Line]) -> String {
     let (a, b) = (old.lines().collect::<Vec<_>>(), new.lines().collect::<Vec<_>>());
-    let mut out = format!("--- {from}\n+++ {to}\n");
+    let mut out = format!("--- {}\n+++ {}\n", file(from), file(to));
+    // (only a file's last line can be without its end)
+    let open = |text: &str, line: usize, count: usize| line + 1 == count && !text.ends_with('\n');
+    // ends differently: gone and new
+    let lines = &lines.iter().flat_map(|l| match *l {
+        Line::Same(i, j) if open(old, i, a.len()) != open(new, j, b.len()) => vec![Line::Gone(i), Line::New(j)],
+        l => vec![l],
+    }).collect::<Vec<_>>()[..];
     for hunk in hunks(lines, 3) {
         let side = |of: fn(&Line) -> Option<usize>| {
             let count = lines[hunk.clone()].iter().filter_map(of).count();
@@ -390,11 +472,12 @@ pub fn patch(from: &str, to: &str, old: &str, new: &str, lines: &[Line]) -> Stri
         let (j, m) = side(|l| if let Line::Same(_, j) | Line::New(j) = l { Some(*j) } else { None });
         let _ = writeln!(out, "@@ -{i},{n} +{j},{m} @@");
         for line in &lines[hunk] {
-            let _ = match *line {
-                Line::Same(_, j) => writeln!(out, " {}", b[j]),
-                Line::Gone(i) => writeln!(out, "-{}", a[i]),
-                Line::New(j) => writeln!(out, "+{}", b[j]),
+            let (sign, text, open) = match *line {
+                Line::Same(i, _) => (' ', a[i], open(old, i, a.len())),
+                Line::Gone(i) => ('-', a[i], open(old, i, a.len())),
+                Line::New(j) => ('+', b[j], open(new, j, b.len())),
             };
+            let _ = writeln!(out, "{sign}{text}{}", if open { "\n\\ No newline at end of file" } else { "" });
         }
     }
     out
@@ -419,6 +502,68 @@ mod tests {
             script(&text)
         };
         changed(&script(old), &script(new), &RandomState::new(), again)
+    }
+
+    fn differ(old: &str, new: &str) -> Vec<String> {
+        let (text, lines, _) = check(old, new).unwrap();
+        patch("a b", "c\"", old, &text, &lines).lines().skip(3).filter(|l| !l.starts_with(' ')).map(Into::into).collect()
+    }
+
+    #[test]
+    fn swapped_variables() {
+        let old = "local function f(p1, p2)\n\tlocal v3 = p1.X\n\tlocal v4 = p2.X\n\tprint(v3 - v4)\nend\nlocal function g(p5, p6)\n\treturn p5 / p6\nend\n";
+        assert_eq!(differ(old, &old.replace("v3 - v4", "v4 - v3")), ["-\tprint(v3 - v4)", "+\tprint(v4 - v3)"]);
+        assert_eq!(differ(old, &old.replace("p5 / p6", "p6 / p5")), ["-\treturn p5 / p6", "+\treturn p6 / p5"]);
+    }
+
+    #[test]
+    fn patches() {
+        assert!(check("print(1)", "print(1)\n").is_none());
+        assert_eq!(differ("print(1)\nprint(2)", "print(1)\nprint(3)\n"), ["-print(2)", "\\ No newline at end of file", "+print(3)"]);
+        // (`_` isn't a name to give something that's used)
+        assert_eq!(differ("for _, v1 in x do\n\tprint(v1)\nend\n", "for k, v1 in x do\n\tprint(k, v1)\nend\n"), ["-\tprint(v1)", "+\tprint(k, v1)"]);
+        assert!(patch("a b", "c\\\"d", "", "", &[]).starts_with("--- a b\t\n+++ \"c\\\\\\\"d\"\n"));
+    }
+
+    #[test]
+    fn long_and_all_alike() {
+        // (its first line went to the end)
+        let a = (0..4200).map(|i| i % 2).collect::<Vec<u64>>();
+        let b = [&a[1..], &a[..1]].concat();
+        assert_eq!(diff(&a, &b).iter().filter(|l| !matches!(l, Line::Same(..))).count(), 2);
+        let (a, b) = ((0..12000).map(|i| i % 3).collect::<Vec<u64>>(), (0..15000).map(|i| i % 3 + i / 14000).collect::<Vec<u64>>());
+        let lines = diff(&a, &b);
+        assert_eq!(lines.iter().filter(|l| !matches!(l, Line::New(..))).count(), a.len());
+        assert!(lines.iter().filter(|l| matches!(l, Line::Same(..))).count() > 6000);
+    }
+
+    #[test]
+    fn copies_count() {
+        use crate::game::tests::made;
+        let game = |tree: &[(i64, &str, &str, usize)]| Game::read(&made(tree, &[b"a", b"b"])).unwrap();
+        let of = |old: &Game, new: &Game| {
+            let scripts = || (0..2).map(|_| script("print(1)\n")).collect::<Vec<_>>();
+            changes(old, &scripts(), new, &scripts(), |_, _| unreachable!())
+        };
+        let top = (0, "ReplicatedStorage", "ReplicatedStorage", 0);
+        let one = game(&[top, (1, "ModuleScript", "A", 1), (1, "RemoteEvent", "R", 0)]);
+        let two = game(&[top, (1, "ModuleScript", "A", 1), (1, "RemoteEvent", "R", 0), (1, "ModuleScript", "B", 1), (1, "ModuleScript", "A", 1), (1, "RemoteEvent", "R", 0)]);
+        let c = of(&one, &two);
+        assert_eq!((c.new, c.moved.len(), c.new_remotes.len()), (vec![3, 4], 0, 1));
+        let c = of(&two, &one);
+        assert_eq!((c.gone.len(), c.moved.len(), c.gone_remotes.len()), (2, 0, 1));
+        let moved = game(&[top, (1, "Folder", "F", 0), (2, "ModuleScript", "A", 1), (2, "ModuleScript", "B", 1)]);
+        assert_eq!(of(&one, &moved).moved, [(1, 2)]);
+        // (of the copies in the world the first is looked at, whichever that is)
+        let world = |names: &[&'static str]| {
+            let mut tree = vec![(0, "Workspace", "Workspace", 0)];
+            for (i, name) in names.iter().enumerate() {
+                tree.extend([(1, "Model", *name, 0), (i as i64 * 2 + 2, "Script", "Door", 2)]);
+            }
+            game(&tree)
+        };
+        let c = of(&world(&["X", "Y", "Z"]), &world(&["Y", "Z"]));
+        assert_eq!((c.new.len(), c.gone.len(), c.moved.len()), (0, 1, 0));
     }
 
     const OLD: &str = "local v1 = workspace\nlocal function hit(p2)\n\tlocal v3 = p2.Humanoid\n\tv3:TakeDamage(10)\n\treturn v3\nend\nhit(v1)\n";

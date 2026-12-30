@@ -62,10 +62,15 @@ pub fn find(game: &Game, scripts: &[Script], links: &Links, shown: &[Id], what: 
     };
     let mut groups = BTreeMap::<String, Group>::new();
     // (something nobody uses is still there)
+    let is_shown = shown.iter().copied().collect::<HashSet<_>>();
     for id in 0..game.nodes.len() {
         let node = &game.nodes[id];
-        if (node.is_remote() || node.is_bindable() || shown.contains(&id)) && ends(&game.path(id)) {
-            groups.insert(format!("0{}{id}", game.path(id)), Group { thing: Some(Thing::Node(id)), hits: Vec::new() });
+        if !(node.is_remote() || node.is_bindable() || is_shown.contains(&id)) {
+            continue;
+        }
+        let path = game.path(id);
+        if ends(&path) {
+            groups.insert(format!("0{path}{id}"), Group { thing: Some(Thing::Node(id)), hits: Vec::new() });
         }
     }
     let mut said = HashSet::new();

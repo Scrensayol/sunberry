@@ -7,7 +7,7 @@ pub mod project;
 pub mod source;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Error,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -22,7 +22,7 @@ const MAGIC: &[u8] = b"SBGAME1\n";
 /// What's in the tree of one game at most, how many places a script can be in, and how deep
 const MOST: usize = 2_000_000;
 const SCRIPTS: usize = 200_000;
-const DEEPEST: usize = 200;
+const DEEPEST: usize = 500;
 /// (Roblox doesn't take longer ones than 100)
 const LONGEST_NAME: usize = 200;
 
@@ -66,6 +66,8 @@ pub struct Game {
     tops: Vec<Id>,
     // the first child of each name, by what it's in (0 for the game itself)
     names: HashMap<(usize, String), Id>,
+    // the names of which there's more than one, and not just copies of one script
+    unclear: HashSet<(usize, String)>,
 }
 
 #[derive(Deserialize)]
@@ -84,11 +86,15 @@ impl Game {
     pub fn read(data: &[u8]) -> Result<Game, Error> {
         let broken = |why: &str| Error::other(format!("that isn't a game saved with scripts/dump.luau ({why})"));
         let rest = data.strip_prefix(MAGIC).ok_or_else(|| broken("it starts differently"))?;
+        let limit = |why: &str| Error::other(format!("that game can't be read: {why}"));
         let (size, rest) = rest.split_first_chunk::<4>().ok_or_else(|| broken("it's cut off"))?;
         let (index, mut rest) = rest.split_at_checked(u32::from_le_bytes(*size) as usize).ok_or_else(|| broken("it's cut off"))?;
         let index = serde_json::from_slice::<Index>(index).map_err(|e| broken(&e.to_string()))?;
         if index.tree.len() > MOST {
-            return Err(broken("it's too big"));
+            return Err(limit("there's too much in it"));
+        }
+        if index.sizes.len() > SCRIPTS {
+            return Err(limit("it has too many scripts"));
         }
         let mut codes = Vec::new();
         for size in index.sizes {
@@ -96,12 +102,15 @@ impl Game {
             codes.push(code.to_vec());
             rest = after;
         }
+        if !rest.is_empty() {
+            return Err(broken("there's more after its end"));
+        }
         if index.tree.iter().filter(|t| t.3 > 0).count() > SCRIPTS {
-            return Err(broken("it has too many scripts"));
+            return Err(limit("it has too many scripts"));
         }
         let mut nodes = Vec::<Node>::with_capacity(index.tree.len());
         let mut deep = Vec::with_capacity(index.tree.len());
-        let (mut tops, mut names) = (Vec::new(), HashMap::new());
+        let (mut tops, mut names, mut unclear) = (Vec::new(), HashMap::new(), HashSet::new());
         for (i, (parent, class, name, code)) in index.tree.into_iter().enumerate() {
             // (a parent always comes first, so nothing can contain itself)
             let above = usize::try_from(parent).ok().filter(|&p| p > 0).map(|p| p - 1);
@@ -110,7 +119,7 @@ impl Game {
             }
             deep.push(above.map_or(1, |p| deep[p] + 1));
             if deep[i] > DEEPEST {
-                return Err(broken("it's too deep"));
+                return Err(limit(&format!("something is in {DEEPEST} others")));
             }
             let short = |text: String| if text.len() > LONGEST_NAME { text.chars().take(LONGEST_NAME).collect() } else { text };
             let (class, name) = (short(class), short(name));
@@ -120,13 +129,22 @@ impl Game {
                 None => {}
             }
             if parent >= 0 {
-                names.entry((above.map_or(0, |p| p + 1), name.clone())).or_insert(i);
+                let key = (above.map_or(0, |p| p + 1), name.clone());
+                match names.get(&key) {
+                    None => drop(names.insert(key, i)),
+                    Some(&first) => {
+                        let first: &Node = &nodes[first];
+                        if code == 0 || first.code != code.checked_sub(1) || first.class != class {
+                            unclear.insert(key);
+                        }
+                    }
+                }
             }
             nodes.push(Node { parent: above, outside: parent < 0, class, name, code: code.checked_sub(1), children: Vec::new() });
         }
         let count = nodes.len();
         let points = index.points.into_iter().filter(|p| p.0 > 0 && p.1 > 0 && p.0 <= count && p.1 <= count).map(|p| (p.0 - 1, p.1 - 1)).collect();
-        Ok(Game { title: index.title, place: index.place, version: index.version, time: index.time, nodes, points, codes, tops, names })
+        Ok(Game { title: index.title, place: index.place, version: index.version, time: index.time, nodes, points, codes, tops, names, unclear })
     }
 
     pub fn open(path: &Path) -> Result<Game, Error> {
@@ -138,6 +156,11 @@ impl Game {
         let found = self.names.get(&(of.map_or(0, |id| id + 1), name.to_string())).copied();
         // (a service can be called something else than it is)
         found.or_else(|| if of.is_none() { self.tops().find(|&c| self.nodes[c].class == name) } else { None })
+    }
+
+    /// The same, unless there are several it could be
+    pub fn only_child(&self, of: Option<Id>, name: &str) -> Option<Id> {
+        self.child(of, name).filter(|_| !self.unclear.contains(&(of.map_or(0, |id| id + 1), name.to_string())))
     }
 
     /// The services
@@ -268,6 +291,10 @@ pub fn decompile(game: &Game, run: impl Fn(&[u8], &Job) -> (String, Outcome) + S
         }
     }
     each(game.codes.len(), |i| {
+        // (nothing in the game has this one)
+        if names[i].is_none() {
+            return Script::new(String::new(), Outcome::Exact);
+        }
         let (text, outcome) = run(&game.codes[i], &Job { name: names[i].cloned(), ..job.clone() });
         Script::new(text, outcome)
     })

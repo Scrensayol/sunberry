@@ -10,13 +10,17 @@
 // the same variables, and `f` the never-reassigned local holding the callee. Then the call
 // computes exactly what the region did, whatever the line numbers suggested.
 
-use std::sync::OnceLock;
+use std::{
+    cell::OnceCell,
+    hash::{BuildHasher, BuildHasherDefault},
+    sync::OnceLock,
+};
 
-use crate::map::{HashMap, HashSet};
+use crate::map::{self, HashMap, HashSet};
 
 use crate::{
     ast::{After, BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
-    bytecode::{Chunk, Constant, Op},
+    bytecode::{Chunk, Constant, Insn, Op, Proto},
 };
 
 // diagnostics: runs tried at their start, and calls made back
@@ -94,6 +98,155 @@ struct Ready {
     // the same where the copy returns too: with the `return` it ends in, and that one moved into
     // the branches before it
     returns: OnceLock<(Vec<Stmt>, Vec<Stmt>)>,
+    // what every copy of it names, whatever was folded in it
+    says: Vec<Box<[u8]>>,
+    // (the same as `Ctx::names` has them)
+    hashes: Vec<u64>,
+}
+
+fn hash(name: &[u8]) -> u64 {
+    BuildHasherDefault::<map::Quick>::default().hash_one(name)
+}
+
+// The names each copy of a function has in it too: its methods and the fields it reads, but not
+// what only one side of something has that can be known where it's copied (see `Matcher::stmts`)
+struct Says<'a> {
+    all: bool,
+    out: Vec<&'a [u8]>,
+}
+
+impl<'a> Says<'a> {
+    // could it be nothing but constants, once the parameters are?
+    fn foldable(e: &Expr) -> bool {
+        match e {
+            Expr::Local(_) => true,
+            // (`p and p.x`, and what's compared with it, is nothing for a p that's nil)
+            Expr::Unary(_, a) | Expr::Binary(BinOp::And | BinOp::Or, a, _) | Expr::IfElse(a, ..) => Self::foldable(a),
+            Expr::Binary(_, a, b) => Self::foldable(a) && Self::foldable(b),
+            e => literal(e),
+        }
+    }
+
+    // globals nothing of is ever worked out while compiling
+    fn stays(global: &[u8]) -> bool {
+        const STAY: [&[u8]; 27] = [
+            b"table", b"task", b"coroutine", b"os", b"debug", b"game", b"workspace", b"script", b"Instance", b"Enum", b"pairs", b"ipairs", b"next", b"error", b"assert", b"pcall", b"xpcall", b"print", b"warn", b"require",
+            b"setmetatable", b"getmetatable", b"rawget", b"rawset", b"unpack", b"tostring", b"tonumber",
+        ];
+        STAY.contains(&global)
+    }
+
+    fn expr(&mut self, e: &'a Expr) {
+        match e {
+            Expr::Global(g) if self.all || Self::stays(g) => self.out.push(g),
+            Expr::Index(t, k) => {
+                // (what's read from a library or a vector can be a constant)
+                if let Expr::String(k) = &**k
+                    && (self.all || !matches!(&**t, Expr::Global(g) if !Self::stays(g)) && !(k.len() == 1 && b"xyzwXYZW".contains(&k[0])))
+                {
+                    self.out.push(k);
+                }
+                if let Expr::RuntimeKey(k) = &**k
+                    && self.all
+                {
+                    self.out.push(k);
+                }
+                self.expr(t);
+                self.expr(k);
+            }
+            Expr::MethodCall { object, method, args, .. } => {
+                self.out.push(method);
+                self.expr(object);
+                args.iter().for_each(|a| self.expr(a));
+            }
+            Expr::Call { func, args, .. } => {
+                self.expr(func);
+                // (Luau works some of its own functions out)
+                let library = match &**func {
+                    Expr::Global(g) => Some(g),
+                    Expr::Index(t, _) => if let Expr::Global(g) = &**t { Some(g) } else { None },
+                    _ => None,
+                };
+                if self.all || library.is_none_or(|g| Self::stays(g)) {
+                    args.iter().for_each(|a| self.expr(a));
+                }
+            }
+            Expr::Binary(BinOp::And | BinOp::Or, a, b) => {
+                self.expr(a);
+                if self.all || !Self::foldable(a) {
+                    self.expr(b);
+                }
+            }
+            Expr::Binary(_, a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Unary(_, a) => self.expr(a),
+            Expr::IfElse(a, b, c) => {
+                self.expr(a);
+                if self.all || !Self::foldable(a) {
+                    self.expr(b);
+                    self.expr(c);
+                }
+            }
+            Expr::Table(fields) => {
+                for f in fields {
+                    match f {
+                        Field::Positional(v) => self.expr(v),
+                        Field::Keyed(k, v) => {
+                            if let Expr::String(k) = k
+                                && self.all
+                            {
+                                self.out.push(k);
+                            }
+                            self.expr(k);
+                            self.expr(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn body(&mut self, body: &'a [Stmt]) {
+        for s in body {
+            match s {
+                // (only one side of it may be there)
+                Stmt::If { cond, then_body, else_body, .. } if !self.all && Self::foldable(cond) => {
+                    let side = |body| {
+                        let mut says = Says { all: false, out: Vec::new() };
+                        says.body(body);
+                        says.out
+                    };
+                    let (a, b) = (side(then_body), side(else_body));
+                    self.out.extend(a.into_iter().filter(|n| b.contains(n)));
+                }
+                // (a table's first fields can be written with it)
+                Stmt::Assign { targets, values } if !self.all => {
+                    for t in targets {
+                        if let Expr::Index(t, k) = t {
+                            self.expr(t);
+                            self.expr(k);
+                        }
+                    }
+                    values.iter().for_each(|v| self.expr(v));
+                }
+                // (rounds of a loop can be written out, or be none)
+                Stmt::NumericFor { .. } if !self.all => {}
+                s => {
+                    match s {
+                        Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::Class { values, .. } | Stmt::GenericFor { values, .. } => values.iter().for_each(|v| self.expr(v)),
+                        Stmt::Assign { targets, values } => targets.iter().chain(values).for_each(|e| self.expr(e)),
+                        Stmt::Call(e) | Stmt::If { cond: e, .. } | Stmt::While { cond: e, .. } | Stmt::Repeat { cond: e, .. } => self.expr(e),
+                        Stmt::NumericFor { from, to, step, .. } => [from, to].into_iter().chain(step).for_each(|e| self.expr(e)),
+                        Stmt::LocalFunction { .. } | Stmt::Break | Stmt::Continue | Stmt::Do(_) => {}
+                    }
+                    s.bodies().into_iter().for_each(|b| self.body(b));
+                }
+            }
+        }
+    }
 }
 
 // instructions whose lines belong to other functions' bodies, in runs without control flow
@@ -129,6 +282,13 @@ pub struct Ctx {
     pub calls: Vec<Vec<usize>>,
     // how many of each kind its code has, and whether it never jumps
     pub kinds: Vec<([usize; KINDS], bool)>,
+    // the names in its code, and whether it has keys that aren't constants (a copy can know them)
+    names: Vec<(HashSet<u64>, bool)>,
+    // each constant of each function: the names it is
+    named: Vec<Vec<Vec<u64>>>,
+    // where each function's code has each name (None: it has instructions that name things in
+    // their own way)
+    places: Vec<OnceLock<Option<HashMap<u64, Vec<usize>>>>>,
     // whether another function may have a copy of it, or may get one when the output is compiled
     pasted: Vec<bool>,
     // the functions that change each variable as an upvalue
@@ -170,6 +330,39 @@ impl Ctx {
         self.runs[proto].iter().find(|r| r.start <= at && at < r.end)
     }
 
+    // whether everything that has to be in a copy of `callee` is named in insns[at..end] of `proto`
+    pub fn has_names(&self, chunk: &Chunk, proto: usize, at: usize, end: usize, callee: usize, alt: Option<usize>) -> bool {
+        use Op::*;
+        let places = self.places[proto].get_or_init(|| {
+            let mut out = HashMap::<u64, Vec<usize>>::default();
+            let p = &chunk.protos[proto];
+            for (k, i) in p.insns().iter().enumerate() {
+                let constant = match i.op {
+                    GETIMPORT | LOADK => i.d() as usize,
+                    NAMECALL | GETGLOBAL | SETGLOBAL | GETTABLEKS | SETTABLEKS | LOADKX => i.aux as usize,
+                    NAMECALLUDATA | GETUDATAKS | SETUDATAKS | GETPRIVATEFIELD | SETPRIVATEFIELD => return None,
+                    _ => continue,
+                };
+                self.named[proto].get(constant).into_iter().flatten().for_each(|&n| out.entry(n).or_default().push(k));
+            }
+            Some(out)
+        });
+        let Some(places) = places else { return true };
+        self.ready(callee, alt).hashes.iter().all(|n| places.get(n).is_some_and(|ks| ks.get(ks.partition_point(|&k| k < at)).is_some_and(|&k| k < end)))
+    }
+
+    // whether an instruction of `proto` names something `callee` never does: then it's in no copy
+    pub fn is_strange(&self, proto: usize, insn: &Insn, callee: usize) -> bool {
+        use Op::*;
+        let constant = match insn.op {
+            GETIMPORT => insn.d() as usize,
+            NAMECALL | GETGLOBAL | SETGLOBAL => insn.aux as usize,
+            GETTABLEKS | SETTABLEKS if !self.names[callee].1 => insn.aux as usize,
+            _ => return false,
+        };
+        self.named[proto].get(constant).is_some_and(|names| names.iter().any(|n| !self.names[callee].0.contains(n)))
+    }
+
     pub fn raw_of(&self, callee: usize, alt: Option<usize>) -> &Raw {
         match alt {
             Some(i) => &self.alts[callee][i].raw,
@@ -186,7 +379,13 @@ impl Ctx {
             let raw = self.raw_of(callee, alt);
             let mutated = raw.params.iter().map(|&p| assigned(&self.raw, &raw.body, &Expr::Local(p))).collect();
             let body = if self.makes_of(callee, alt).is_empty() { normalize(&raw.body) } else { normalize(&named(&raw.body, None).0) };
-            Ready { mutated, body, returns: OnceLock::new() }
+            let mut says = Says { all: false, out: Vec::new() };
+            says.body(&body);
+            says.out.sort_unstable();
+            says.out.dedup();
+            let hashes = says.out.iter().map(|n| hash(n)).collect();
+            let says = says.out.into_iter().map(Into::into).collect();
+            Ready { mutated, body, returns: OnceLock::new(), says, hashes }
         })
     }
 
@@ -497,6 +696,24 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
         (count, insns.iter().all(|i| i.target().is_none() || matches!(i.op, Op::FASTCALL | Op::FASTCALL1 | Op::FASTCALL2 | Op::FASTCALL2K | Op::FASTCALL3 | Op::FASTPCALL)))
     });
     let kinds = kinds.collect();
+    let named = |p: &Proto| {
+        let string = |k: u32| p.string(k).map(hash);
+        let names = |c: &Constant| match c {
+            Constant::String(s) => vec![hash(s)],
+            Constant::Import(path) => path.iter().filter_map(|&k| string(k)).collect(),
+            _ => Vec::new(),
+        };
+        p.constants.iter().map(names).collect::<Vec<_>>()
+    };
+    let named = chunk.protos.iter().map(named).collect::<Vec<_>>();
+    // (what's read from a table of constants can be written out in one and not in the other)
+    let folded = fields.values().flatten().map(|(k, _)| hash(k)).collect::<Vec<_>>();
+    let names = chunk.protos.iter().zip(&named).map(|(p, named)| {
+        let any = p.insns().iter().any(|i| matches!(i.op, Op::GETTABLE | Op::SETTABLE));
+        (named.iter().flatten().chain(&folded).copied().collect(), any)
+    });
+    let names = names.collect();
+    let places = chunk.protos.iter().map(|_| OnceLock::new()).collect();
     let ready = raw.iter().map(|_| OnceLock::new()).collect();
     let alt_ready = alts.iter().map(|a| a.iter().map(|_| OnceLock::new()).collect()).collect();
     let trace = std::env::var_os("SUNBERRY_TRACE_INLINE").is_some();
@@ -516,7 +733,7 @@ pub fn context(chunk: &Chunk, raw: Vec<Raw>, functions: &[Function], extras: Vec
             }
         }
     }
-    Ctx { trace, pasted, writers, ready, alt_ready, kinds, raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
+    Ctx { trace, pasted, writers, ready, alt_ready, kinds, names, named, places, raw, site, origin, holder, reassigned, orphan, runs, callees, calls, calls_param, extras, alts, known, makes, alt_makes, alt_calls, alt_calls_param, fields }
 }
 
 // Locals holding a table made with constant fields that is only ever read by field: never
@@ -833,6 +1050,16 @@ pub struct Sub {
     pub start: HashMap<u32, (u8, bool)>,
     // lifted with jumps to the end as `return`s of the results (see `Lifter::sandbox`)
     pub returns: bool,
+    pub laid: Laid,
+}
+
+// the same region as `unify` compares it, once it has been
+#[derive(Default)]
+pub struct Laid {
+    names: OnceCell<HashSet<Box<[u8]>>>,
+    named: OnceCell<(Vec<Stmt>, Vec<Expr>)>,
+    // (as it is and with closures in locals first, see `named`)
+    returns: [OnceCell<(Vec<Stmt>, Vec<Stmt>)>; 2],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -863,7 +1090,19 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
     if raw.is_vararg || !raw.ok {
         return None;
     }
-    let Ready { mutated, body, returns } = ctx.ready(callee, alt);
+    let Ready { mutated, body, returns, says, .. } = ctx.ready(callee, alt);
+    let said = sub.laid.names.get_or_init(|| {
+        let mut said = Says { all: true, out: Vec::new() };
+        said.body(&sub.stmts);
+        sub.values.iter().chain(sub.dropped.iter().map(|d| &d.1)).for_each(|e| said.expr(e));
+        said.out.into_iter().map(Into::into).collect()
+    });
+    if says.iter().any(|n| !said.contains(n)) {
+        if ctx.trace {
+            eprintln!("   (no match: names missing)");
+        }
+        return None;
+    }
     let upvalue = |u: u8, s: &Expr| -> bool {
         match &upvalues {
             Upvalues::Here { caps, extra } => match caps.get(u as usize) {
@@ -935,10 +1174,12 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
         folded: HashMap::default(),
     };
     // (a closure called right away is in a local of its own on one side and not on the other)
-    let named = (!ctx.makes_of(callee, alt).is_empty()).then(|| named(&sub.stmts, Some(&sub.values[..])));
-    let (stmts, values) = match &named {
-        Some((stmts, values)) => (stmts, values),
-        None => (&sub.stmts, &sub.values),
+    let closures = !ctx.makes_of(callee, alt).is_empty();
+    let (stmts, values) = if closures {
+        let (stmts, values) = sub.laid.named.get_or_init(|| named(&sub.stmts, Some(&sub.values[..])));
+        (stmts, values)
+    } else {
+        (&sub.stmts, &sub.values)
     };
     let n = sub.targets.len();
     let mut m = matcher();
@@ -953,8 +1194,11 @@ pub fn unify(ctx: &Ctx, callee: usize, alt: Option<usize>, caller: usize, upvalu
             (body.clone(), sink(body))
         });
         m.returns = true;
-        let stmts = normalize(stmts);
-        let mut matched = m.stmts(sunk, &sink(stmts.clone()));
+        let (stmts, sunk_stmts) = sub.laid.returns[closures as usize].get_or_init(|| {
+            let stmts = normalize(stmts);
+            (stmts.clone(), sink(stmts))
+        });
+        let mut matched = m.stmts(sunk, sunk_stmts);
         // (`if c then return false end return true` can be `return not c` in the copy)
         if !matched
             && let Some((last @ Stmt::If { .. }, prefix)) = body.split_last()

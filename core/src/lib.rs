@@ -494,11 +494,11 @@ fn prove(functions: &[ast::Function], main: usize, roblox: bool, loose: bool, ty
                 proven::Kind::Function if loose => if nil { "((...any) -> ...any)" } else { "(...any) -> ...any" },
                 _ => continue,
             }, nil),
-            (None, Some(class)) if !facts.signs.unclear.contains(&var) && !facts.signs.kinds.contains_key(&var) => (*class, facts.signs.nil.contains(&var)),
+            (None, Some(class)) if !facts.signs.changes(var) && !facts.signs.kinds.contains_key(&var) => (*class, facts.signs.nil.contains(&var)),
             _ => continue,
         };
         // (a boolean is asked whether it's true)
-        let nil = nil && sign.is_none_or(|s| s.0 != proven::Kind::Boolean);
+        let nil = nil && (sign.is_none_or(|s| s.0 != proven::Kind::Boolean) || facts.signs.nil_itself.contains(&var));
         let list = &mut types[var.0];
         list.resize(list.len().max(var.1 as usize + 1), None);
         list[var.1 as usize] = Some(format!("{name}{}", if nil { "?" } else { "" }));

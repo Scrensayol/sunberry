@@ -24,11 +24,10 @@ local print2 = print
 local v4
 if rawequal(nil, nil) then
 	local q = math.max(n, r.h)
-	local p
-	local q2 = r.y ^ 0.25
-	local v5 = nil ~= 2
+	local v5 = r.y ^ 0.25
+	local v6 = nil ~= 2
 	v4 = tostring
-	v4 = v4(v5)
+	v4 = v4(v6)
 else
 	v4 = "v=a%*"
 	v4 = v4:format(8)
@@ -36,17 +35,16 @@ end
 t[4] = v4
 print2(t[4])
 local print3 = print
-local v6
+local v7
 if rawequal(1, nil) then
 	local q = math.max(n, r.h)
-	local p
-	local q2 = r.y ^ 0.25
-	local v7 = nil ~= 2
-	v6 = tostring
-	v6 = v6(v7)
+	local v8 = r.y ^ 0.25
+	local v9 = nil ~= 2
+	v7 = tostring
+	v7 = v7(v9)
 else
-	v6 = "v=a%*"
-	v6 = v6:format(8)
+	v7 = "v=a%*"
+	v7 = v7:format(8)
 end
-t[4] = v6
+t[4] = v7
 print3(t[4])

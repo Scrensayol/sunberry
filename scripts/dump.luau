@@ -18,20 +18,20 @@ assert(bytecodeOf and writefile, "sunberry: this executor has no getscriptbyteco
 local rest = os.clock()
 local function breathe()
 	if os.clock() - rest > 0.015 then
-		task.wait()
+		pcall(task.wait)
 		rest = os.clock()
 	end
 end
 
 local own = Players.LocalPlayer
-local strangers = {}
-for _, player in Players:GetPlayers() do
-	if player ~= own then
-		strangers[player] = true
-		if player.Character then
-			strangers[player.Character] = true
-		end
+-- (asked each time: people join while this runs)
+local strangers: { [Instance]: boolean } = {}
+local function isStranger(instance: Instance): boolean
+	if strangers[instance] == nil then
+		local player = if instance:IsA("Player") then instance elseif instance:IsA("Model") then Players:GetPlayerFromCharacter(instance) else nil
+		strangers[instance] = player ~= nil and player ~= own
 	end
+	return strangers[instance]
 end
 
 local function nameOf(instance: Instance): string
@@ -49,6 +49,9 @@ end
 -- [parent's number or 0, class, name, number of its bytecode or 0]
 local tree: { any } = {}
 local numbers: { [Instance]: number } = {}
+-- where each was when it was found: it can be gone a moment later
+local parents: { [Instance]: Instance } = {}
+local unread = 0
 
 -- the instance's number, or nil when it belongs to another player
 local function add(instance: Instance): number?
@@ -56,10 +59,10 @@ local function add(instance: Instance): number?
 	if number then
 		return number
 	end
-	if strangers[instance] then
+	if isStranger(instance) then
 		return nil
 	end
-	local parent = instance.Parent
+	local parent = parents[instance] or instance.Parent
 	local above = 0
 	if parent and parent ~= game then
 		local found = add(parent)
@@ -71,7 +74,13 @@ local function add(instance: Instance): number?
 	elseif not parent then
 		above = -1
 	end
-	table.insert(tree, { above, instance.ClassName, nameOf(instance), 0 })
+	-- (one that can't be read still has others inside)
+	local class = instance.ClassName
+	local fine, name = pcall(nameOf, instance)
+	if not fine then
+		unread += 1
+	end
+	table.insert(tree, { above, class, if fine then name else class, 0 })
 	numbers[instance] = #tree
 	return #tree
 end
@@ -95,14 +104,28 @@ for _, service in game:GetChildren() do
 	local named, class = pcall(function() return service.ClassName end)
 	if named and not SKIP[class] then
 		pcall(look, service)
-		local fine, all = pcall(service.GetDescendants, service)
+		local fine, all = pcall(function()
+			local all = service:GetDescendants()
+			for _, instance in all do
+				parents[instance] = instance.Parent
+			end
+			return all
+		end)
+		if not fine then
+			unread += 1
+		end
 		for _, instance in if fine then all else {} do
-			pcall(look, instance)
+			if not pcall(look, instance) then
+				unread += 1
+			end
 			breathe()
 		end
+	elseif not named then
+		unread += 1
 	end
 end
-for _, instance in nilInstances() do
+local someNil, outside = pcall(nilInstances)
+for _, instance in if someNil then outside else {} do
 	-- (scripts that took themselves out of the game)
 	pcall(function()
 		if instance:IsA("LuaSourceContainer") and not instance:FindFirstAncestorWhichIsA("DataModel") then
@@ -119,10 +142,15 @@ local values = {}
 local scripts, missing = 0, 0
 for _, instance in found do
 	local fine, number = pcall(add, instance)
-	if fine and number then
+	if not fine then
+		unread += 1
+	elseif number then
 		if instance:IsA("ObjectValue") then
-			if instance.Value then
-				table.insert(values, { instance, number })
+			local got, value = pcall(function()
+				return (instance :: ObjectValue).Value
+			end)
+			if got and value then
+				table.insert(values, { number, value })
 			end
 		elseif instance:IsA("LuaSourceContainer") then
 			local got, code = pcall(bytecodeOf, instance)
@@ -145,10 +173,11 @@ end
 -- what ObjectValues point at, when that's in the file too
 local points = {}
 for _, value in values do
-	local target = numbers[value[1].Value]
+	local target = numbers[value[2]]
 	if target then
-		table.insert(points, { value[2], target })
+		table.insert(points, { value[1], target })
 	end
+	breathe()
 end
 
 local title = "Game"
@@ -156,7 +185,7 @@ pcall(function()
 	title = MarketplaceService:GetProductInfo(game.PlaceId).Name
 end)
 local index = HttpService:JSONEncode({
-	title = if utf8.len(title) then title else "Game",
+	title = if type(title) == "string" and utf8.len(title) then title else "Game",
 	place = game.PlaceId,
 	version = game.PlaceVersion,
 	time = os.time(),
@@ -164,9 +193,19 @@ local index = HttpService:JSONEncode({
 	points = points,
 	sizes = sizes,
 })
-if makefolder and not (isfolder and isfolder("sunberry")) then
-	pcall(makefolder, "sunberry")
+local name = `{game.PlaceId}-v{game.PlaceVersion}.sbgame`
+local data = "SBGAME1\n" .. string.pack("<I4", #index) .. index .. table.concat(codes)
+local there, isThere = pcall(isfolder or error, "sunberry")
+if not (there and isThere) then
+	pcall(makefolder or error, "sunberry")
 end
-local file = `sunberry/{game.PlaceId}-v{game.PlaceVersion}.sbgame`
-writefile(file, "SBGAME1\n" .. string.pack("<I4", #index) .. index .. table.concat(codes))
+local file = `sunberry/{name}`
+if not pcall(writefile, file, data) then
+	-- (an executor without folders)
+	file = name
+	writefile(file, data)
+end
 print(`sunberry: saved {scripts} scripts ({#codes} different ones) to {file}` .. if missing > 0 then `, {missing} had no bytecode` else "")
+if unread > 0 then
+	warn(`sunberry: not everything in this game could be read ({unread} missing or without a name)`)
+end

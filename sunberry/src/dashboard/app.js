@@ -52,10 +52,16 @@ const OUTCOMES = {
 };
 let all = [], info = null, boot = null, sourceFrom = null, skew = 0, timer = 0, failing = false;
 
-async function refresh() {
-  const last = all.length ? all[all.length - 1].id : 0;
+// (one at a time, or two would add the same scripts)
+let refreshing = Promise.resolve();
+const refresh = () => (refreshing = refreshing.catch(() => {}).then(refreshNow));
+async function refreshNow() {
+  const last = all.length ? all[all.length - 1].id : 0, mine = key;
+  if (!mine) return false;
   const data = await ask("data", { after: last });
-  if (boot !== null && data.boot !== boot) { boot = null; all = []; return refresh(); }
+  // (signed out meanwhile)
+  if (key !== mine) return false;
+  if (boot !== null && data.boot !== boot) { boot = null; all = []; return refreshNow(); }
   const fresh = boot === null || data.entries.length > 0;
   boot = data.boot; info = data.server; info.started = data.started; info.active = data.active; sourceFrom = data.source_from;
   skew = data.now - Date.now() / 1000;
@@ -69,8 +75,10 @@ function status(kind, text) { const live = $("live"); live.className = "live " +
 
 async function tick() {
   clearTimeout(timer);
+  const mine = key;
   try {
     const fresh = await refresh();
+    if (key !== mine || !info) return;
     status(info.active ? "busy" : "on", info.active ? "Decompiling " + info.active : "Listening");
     const count = all.length ? amount(all.length) : "";
     if (count && $("count").textContent && $("count").textContent !== count) move($("count"), [{ transform: "scale(1)" }, { transform: "scale(1.18)", background: "var(--c4)" }, { transform: "scale(1)" }], 400);
@@ -80,10 +88,12 @@ async function tick() {
     if ((fresh || failing) && (route().page === "overview" || route().page === "scripts")) render(true);
     failing = false;
   } catch (e) {
+    if (key !== mine) return;
     if (e instanceof SignedOut) return signIn("You've been signed out.");
     failing = true;
     status("off", "Can't reach the server");
   }
+  clearTimeout(timer);
   timer = setTimeout(tick, document.hidden ? 15000 : info && info.active ? 1000 : 2500);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && info) tick(); });
@@ -260,7 +270,8 @@ async function take(files) {
   files = [...files];
   const games = files.filter((f) => /\.sbgame$/i.test(f.name));
   if (games.length) { files = files.filter((f) => !games.includes(f)); if (!files.length) return Games.take(games); toast("Drop games and scripts one after the other", true); return; }
-  if (!files.length || work.busy) return;
+  if (!files.length) return;
+  if (work.busy) return toast("The last file isn't done yet", true);
   work.busy = true;
   status("busy", "Decompiling " + files.length);
   let last = null;

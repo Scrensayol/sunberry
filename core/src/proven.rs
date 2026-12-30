@@ -22,6 +22,10 @@ pub struct Signs {
     pub kinds: HashMap<Var, HashSet<Kind>>,
     // the ones that may be nil: they're asked, or there's something for when they are
     pub nil: HashSet<Var>,
+    // the ones that are compared with nil itself: `if x then` can be about false too
+    pub nil_itself: HashSet<Var>,
+    // how many times it's given a value of its own, and how many of those are for when it's nil
+    given: HashMap<Var, (usize, usize)>,
     // given something of an unknown type, or asked what they are
     pub unclear: HashSet<Var>,
 }
@@ -31,26 +35,38 @@ const STRING: Option<Kind> = Some(Kind::String);
 const TABLE: Option<Kind> = Some(Kind::Table);
 const FUNCTION: Option<Kind> = Some(Kind::Function);
 
+// how many arguments the ones that only take numbers have (Luau ignores more than that)
+fn numbers(name: &str) -> usize {
+    match name {
+        "max" | "min" | "band" | "bor" | "bxor" | "btest" => usize::MAX,
+        "map" => 5,
+        "replace" => 4,
+        "clamp" | "noise" | "lerp" | "extract" => 3,
+        "atan2" | "fmod" | "ldexp" | "log" | "pow" | "random" | "arshift" | "lshift" | "rshift" | "lrotate" | "rrotate" => 2,
+        _ => 1,
+    }
+}
+
 // what a function of Luau's or Roblox's takes, by its name
 fn takes(library: Option<&[u8]>, name: &[u8], i: usize) -> Option<Kind> {
     let text = |t: Option<&[u8]>| t.map(|t| std::str::from_utf8(t).unwrap_or_default().to_string());
     match (text(library).as_deref(), std::str::from_utf8(name).ok()?) {
-        (Some("math" | "bit32"), _) => NUMBER,
-        (Some("Vector3" | "Vector2" | "UDim" | "UDim2" | "Color3" | "vector"), "new" | "create" | "fromRGB" | "fromHSV" | "fromScale" | "fromOffset") => NUMBER.filter(|_| library != Some(b"UDim2") || name != b"new"),
-        (Some("CFrame"), "Angles" | "fromEulerAnglesXYZ" | "fromEulerAnglesYXZ" | "fromOrientation") => NUMBER,
-        (Some("task"), "wait") | (None, "wait") => NUMBER,
+        (Some("math" | "bit32"), name) => NUMBER.filter(|_| i < numbers(name)),
+        (Some("Vector3" | "Vector2" | "UDim" | "UDim2" | "Color3" | "vector"), "new" | "create" | "fromRGB" | "fromHSV" | "fromScale" | "fromOffset") => NUMBER.filter(|_| i < 3 && (library != Some(b"UDim2") || name != b"new")),
+        (Some("CFrame"), "Angles" | "fromEulerAnglesXYZ" | "fromEulerAnglesYXZ" | "fromOrientation") => NUMBER.filter(|_| i < 3),
+        (Some("task"), "wait") | (None, "wait") => NUMBER.filter(|_| i == 0),
         (Some("task"), "delay") | (None, "delay") => [NUMBER, FUNCTION].get(i).copied().flatten(),
         (Some("string"), "rep") => [STRING, NUMBER, STRING].get(i).copied().flatten(),
-        (Some("string"), "sub" | "byte") => if i == 0 { STRING } else { NUMBER },
+        (Some("string"), "sub" | "byte") => [STRING, NUMBER, NUMBER].get(i).copied().flatten(),
         (Some("string"), "char") => NUMBER,
         (Some("string"), "format") => STRING.filter(|_| i == 0),
         (Some("string"), "find" | "match" | "gmatch" | "split") => STRING.filter(|_| i < 2),
         (Some("string"), "gsub") => STRING.filter(|_| i < 2),
-        (Some("string"), "lower" | "upper" | "len" | "reverse") => STRING,
+        (Some("string"), "lower" | "upper" | "len" | "reverse") => STRING.filter(|_| i == 0),
         (Some("table"), "insert" | "remove" | "concat" | "sort" | "find" | "unpack" | "clear" | "clone" | "freeze" | "isfrozen" | "move" | "maxn") => TABLE.filter(|_| i == 0),
         (None, "pairs" | "ipairs" | "next" | "setmetatable" | "unpack") => TABLE.filter(|_| i == 0),
         (None, "pcall" | "xpcall") => FUNCTION.filter(|_| i == 0),
-        (Some("coroutine"), "create" | "wrap") => FUNCTION,
+        (Some("coroutine"), "create" | "wrap") => FUNCTION.filter(|_| i == 0),
         (Some("Instance"), "new") => STRING.filter(|_| i == 0),
         _ => None,
     }
@@ -92,9 +108,14 @@ impl Signs {
         self.nil.extend(var);
     }
 
+    // (a value it's given says what it is from then on, not what it came as)
+    pub fn changes(&self, var: Var) -> bool {
+        self.unclear.contains(&var) || self.given.get(&var).is_some_and(|g| g.0 > g.1)
+    }
+
     /// The type a variable must have, and whether it can be nil
     pub fn of(&self, var: Var) -> Option<(Kind, bool)> {
-        if self.unclear.contains(&var) {
+        if self.changes(var) {
             return None;
         }
         let kinds = self.kinds.get(&var)?;
@@ -116,7 +137,24 @@ impl Signs {
 
     pub fn stmt(&mut self, stmt: &Stmt, var: &dyn Fn(&Expr) -> Option<Var>) {
         match stmt {
-            Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => self.condition(cond, var),
+            Stmt::If { cond, then_body, .. } => {
+                self.condition(cond, var);
+                // `if not x then x = 5 end`: like `x = x or 5`
+                let missing = match cond {
+                    Expr::Unary(UnOp::Not, a) => var(a),
+                    Expr::Binary(BinOp::Eq, a, b) if **b == Expr::Nil => var(a),
+                    _ => None,
+                };
+                if let (Some(own), [Stmt::Assign { targets, values }]) = (missing, &then_body[..])
+                    && let ([target], [value]) = (&targets[..], &values[..])
+                    && var(target) == Some(own)
+                    && literal(value).is_some()
+                {
+                    self.sign(Some(own), literal(value));
+                    self.given.entry(own).or_default().1 += 1;
+                }
+            }
+            Stmt::While { cond, .. } | Stmt::Repeat { cond, .. } => self.condition(cond, var),
             Stmt::NumericFor { from, to, step, .. } => [from, to].into_iter().chain(step).for_each(|e| self.sign(var(e), NUMBER)),
             Stmt::Assign { targets, values } => {
                 for (i, target) in targets.iter().enumerate() {
@@ -125,7 +163,7 @@ impl Signs {
                         // (`x = x or 5`)
                         Some(Expr::Binary(BinOp::Or, a, _)) if var(a) == Some(own) => {}
                         Some(Expr::Binary(op, a, _)) if !op.compares() && !matches!(op, BinOp::And | BinOp::Or) && var(a) == Some(own) => {}
-                        Some(v) if literal(v).is_some() => self.sign(Some(own), literal(v)),
+                        Some(v) if literal(v).is_some() => self.given.entry(own).or_default().0 += 1,
                         _ => drop(self.unclear.insert(own)),
                     }
                 }
@@ -145,6 +183,7 @@ impl Signs {
                         (BinOp::Eq | BinOp::Ne, kind @ Some(Kind::Number | Kind::String | Kind::Boolean)) => kind,
                         (BinOp::Eq | BinOp::Ne, _) if **y == Expr::Nil => {
                             self.nil.insert(own);
+                            self.nil_itself.insert(own);
                             None
                         }
                         // (`x or 5`, not `5 or x`)

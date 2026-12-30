@@ -6141,7 +6141,7 @@ impl Lifter<'_> {
                 continue;
             }
             let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
-            if best.as_ref().is_some_and(|b| b.0 >= most - at) {
+            if best.as_ref().is_some_and(|b| b.0 >= most - at) || !ctx.has_names(self.chunk, self.proto_id, at, most, callee, None) {
                 continue;
             }
             self.restore(&outer);
@@ -6182,7 +6182,11 @@ impl Lifter<'_> {
                     continue;
                 }
                 // (the latest first: it has the most calls back)
+                let most = if self.bounded { run_end.min(limit) } else { run_end }.min(at + 2 * self.chunk.protos[callee].code.len() + 8);
                 for alt in (0..ctx.alts[callee].len()).rev() {
+                    if !ctx.has_names(self.chunk, self.proto_id, at, most, callee, Some(alt)) {
+                        continue;
+                    }
                     self.restore(&outer);
                     self.extra.truncate(extra_len);
                     self.found.truncate(found_len);
@@ -6346,6 +6350,10 @@ impl Lifter<'_> {
         let mut left = *most;
         let mut needed = if *straight { most[1] + most[2] } else { 0 };
         let mut enough = at;
+        // (nor does it name other things)
+        if let Some(k) = (at..longest.min(stop)).find(|&k| ctx.is_strange(self.proto_id, &self.insns[k], callee)) {
+            stop = k;
+        }
         for k in at..longest {
             let Some(kind) = inline::kind(self.insns[k].op) else { continue };
             if left[kind] == 0 {
@@ -6728,7 +6736,7 @@ impl Lifter<'_> {
                     }
                 };
                 if self.pending.is_empty() && stmts.iter().any(|s| !s.bodies().is_empty()) && variants.iter().all(|v| v.stmts != stmts) {
-                    variants.push(Sub { stmts, values: Vec::new(), many: false, targets: targets.clone(), dropped: Vec::new(), start: start.clone(), returns: true });
+                    variants.push(Sub { stmts, values: Vec::new(), many: false, targets: targets.clone(), dropped: Vec::new(), start: start.clone(), returns: true, laid: Default::default() });
                 }
             }
             self.ret = outer_ret;
@@ -6803,7 +6811,7 @@ impl Lifter<'_> {
             let regs = both.iter().map(|(r, _)| *r).collect::<Vec<_>>();
             if together(&regs) {
                 let vals = both.into_iter().map(|(_, e)| e).collect::<Vec<_>>();
-                variants.push(Sub { stmts: stmts.clone(), values: vals, many: false, targets: regs, dropped: Vec::new(), start: start.clone(), returns: false });
+                variants.push(Sub { stmts: stmts.clone(), values: vals, many: false, targets: regs, dropped: Vec::new(), start: start.clone(), returns: false, laid: Default::default() });
             }
         }
         // a result the region never wrote (see `kept`), when it wrote none of its own
@@ -6816,7 +6824,7 @@ impl Lifter<'_> {
             // (the variable just assigned last: a value made after that statement is newer)
             kept.sort_unstable_by_key(|&(l, r)| (assigned_last == Some(l), std::cmp::Reverse((l, r))));
             for (l, r) in kept {
-                variants.push(Sub { stmts: stmts.clone(), values: vec![Expr::Local(l)], many: false, targets: vec![r], dropped: Vec::new(), start: start.clone(), returns: false });
+                variants.push(Sub { stmts: stmts.clone(), values: vec![Expr::Local(l)], many: false, targets: vec![r], dropped: Vec::new(), start: start.clone(), returns: false, laid: Default::default() });
             }
         }
         // as results: each one is an assignment at the very end
@@ -6838,7 +6846,7 @@ impl Lifter<'_> {
                 }
             }
             if ok {
-                variants.push(Sub { stmts, values, many, targets: targets.clone(), dropped: dropped.clone(), start: start.clone(), returns: false });
+                variants.push(Sub { stmts, values, many, targets: targets.clone(), dropped: dropped.clone(), start: start.clone(), returns: false, laid: Default::default() });
             }
         }
         // as the callee's own assignments: not results at all
@@ -6847,7 +6855,7 @@ impl Lifter<'_> {
             let targets2 = targets.iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| *r).collect::<Vec<_>>();
             if together(&targets2) {
                 let values2 = values.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| v.clone()).collect();
-                variants.push(Sub { stmts, values: values2, many, targets: targets2, dropped, start, returns: false });
+                variants.push(Sub { stmts, values: values2, many, targets: targets2, dropped, start, returns: false, laid: Default::default() });
             }
         }
         Ok(Some(variants))

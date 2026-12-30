@@ -96,6 +96,8 @@ struct Server {
     // what the dashboard shows, when there is one
     history: Option<Arc<History>>,
     games: Arc<Games>,
+    // whose games are being looked through: each account's own places, and everyone's
+    looking: (Mutex<HashMap<String, Arc<Semaphore>>>, Semaphore),
     // how the computer is doing, for the same
     machine: Option<Arc<Machine>>,
     front: Arc<Front>,
@@ -155,6 +157,10 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         Access::Accounts(_) => ", for people with an account",
     };
     let workers = Arc::new(if in_process { Workers::none() } else { Workers::new(Duration::from_secs(longest), most_memory)? });
+    let games = Arc::new(match &access {
+        Access::Accounts(accounts) => Games::open(accounts.dir.join("games-today.json")),
+        _ => Games::default(),
+    });
     let server = Arc::new(Server {
         luau,
         lua51,
@@ -170,7 +176,8 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         machine: history.is_some().then(Machine::watch),
-        games: Arc::default(),
+        games,
+        looking: (Mutex::default(), Semaphore::new(4)),
         history,
         front: front.clone(),
     });
@@ -565,6 +572,11 @@ impl Server {
         let today = limits.map(|_| self.today(me)).unwrap_or_default();
         let (games, workers, front, id) = (self.games.clone(), self.workers.clone(), self.front.clone(), me.id.clone());
         let add = move || {
+            // (reading it takes a while too)
+            if let Some(most) = limits {
+                let today = today.clone();
+                front.count_game(&id, 0, most, || today).map_err(|busy| format!("Not now: {busy}."))?;
+            }
             let counted = |scripts| limits.map_or(Ok(()), |most| front.count_game(&id, scripts, most, || today).map_err(|busy| format!("This game has {scripts} scripts, and {busy}.")));
             games.add(&id, data, job, workers, counted)
         };
@@ -573,7 +585,10 @@ impl Server {
     }
 
     fn today(&self, account: &Account) -> VecDeque<u64> {
-        self.history.as_ref().map(|h| h.today(&account.id)).unwrap_or_default()
+        let mut all = self.history.as_ref().map(|h| h.today(&account.id)).unwrap_or_default();
+        all.extend(self.games.today(&account.id));
+        all.make_contiguous().sort_unstable();
+        all
     }
 
     fn screen(&self) -> Result<Value, String> {
@@ -736,6 +751,14 @@ impl Server {
                 Ok(json!({}))
             }
             Ask::Game { .. } | Ask::GameScript { .. } | Ask::GameFind { .. } | Ask::GameFiles { .. } | Ask::GameChanges { .. } | Ask::GameDiff { .. } => {
+                let comparing = matches!(ask, Ask::GameChanges { .. } | Ask::GameDiff { .. });
+                if comparing && book.settings.paused && !me.master {
+                    return Err("This server is paused.".into());
+                }
+                // (big games take a moment: nobody gets to have many looked through at once)
+                let own = self.looking.0.lock().unwrap_or_else(|e| e.into_inner()).entry(me.id.clone()).or_insert_with(|| Arc::new(Semaphore::new(2))).clone();
+                let _own = own.acquire().await.map_err(|e| e.to_string())?;
+                let _all = if comparing { None } else { Some(self.looking.1.acquire().await.map_err(|e| e.to_string())?) };
                 let (server, only) = (self.clone(), only.map(str::to_string));
                 let look = move || {
                     let (games, only) = (&server.games, only.as_deref());

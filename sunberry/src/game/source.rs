@@ -38,7 +38,10 @@ pub enum Expr {
     Method(ExprId, String, Vec<ExprId>),
     Call(ExprId, Vec<ExprId>),
     Table(Vec<(Vec<u8>, ExprId)>),
-    /// `a or b`, `a and b`, and both ways of an if
+    True,
+    And(ExprId, ExprId),
+    Or(ExprId, ExprId),
+    /// both ways of an if
     Either(ExprId, ExprId),
     Function,
     Other,
@@ -69,8 +72,10 @@ pub struct Source {
     pub exprs: Vec<(Expr, usize)>,
     pub assigned: Vec<(ExprId, ExprId)>,
     pub functions: Vec<Function>,
-    /// what the script itself returns
+    /// what the script itself returns, when there's only one such thing
     pub returns: Option<ExprId>,
+    /// how many such things there are
+    pub returned: usize,
     pub whole: bool,
 }
 
@@ -240,6 +245,10 @@ pub fn unquote(literal: &str) -> Vec<u8> {
     out
 }
 
+fn readable(key: &[u8]) -> Option<String> {
+    std::str::from_utf8(key).ok().filter(|k| !k.is_empty() && k.len() <= 100 && !k.contains(char::is_control)).map(Into::into)
+}
+
 /// None where it isn't source this can read
 type Read<T> = Option<T>;
 
@@ -396,7 +405,10 @@ impl<'a> Reader<'a> {
                 let names = self.declared()?;
                 let values = if self.eat("=") { self.list()? } else { Vec::new() };
                 for (i, token) in names.into_iter().enumerate() {
-                    self.declare(token, values.get(i).copied());
+                    let var = self.declare(token, values.get(i).copied());
+                    if let Some(&value) = values.get(i) {
+                        self.call_it(value, |s| Some(s.variables[var].name.clone()));
+                    }
                 }
             }
             "function" => {
@@ -472,9 +484,11 @@ impl<'a> Reader<'a> {
                 self.at += 1;
                 let ends = self.kind().is_none() || matches!(self.peek(), ";" | "end" | "else" | "elseif" | "until") && self.kind() != Some(Kind::Text);
                 let values = if ends { Vec::new() } else { self.list()? };
-                // (the last one: before it are ways out early)
-                if self.functions == 0 {
-                    self.out.returns = values.first().copied();
+                if self.functions == 0
+                    && let Some(&value) = values.first()
+                {
+                    self.out.returned += 1;
+                    self.out.returns = (self.out.returned == 1).then_some(value);
                 }
             }
             "break" => self.at += 1,
@@ -497,8 +511,8 @@ impl<'a> Reader<'a> {
                     }
                 } else if matches!(self.peek(), "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "^=" | "..=") {
                     self.at += 1;
-                    let value = self.expr()?;
-                    let value = self.expr_at(Expr::Either(first, value), start);
+                    self.expr()?;
+                    let value = self.expr_at(Expr::Other, start);
                     self.assign(first, value);
                 } else if !matches!(self.out.exprs[first].0, Expr::Call(..) | Expr::Method(..)) || targets.len() > 1 {
                     return None;
@@ -508,7 +522,22 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    // `M.f = function` and `["f"] = function` are what that function is called
+    fn call_it(&mut self, value: ExprId, name: impl FnOnce(&Source) -> Option<String>) {
+        if !matches!(self.out.exprs[value].0, Expr::Function) {
+            return;
+        }
+        let first = self.out.exprs[value].1;
+        let Ok(at) = self.out.functions.binary_search_by_key(&first, |f| f.first) else { return };
+        if self.out.functions[at].name.is_empty()
+            && let Some(name) = name(&self.out)
+        {
+            self.out.functions[at].name = name;
+        }
+    }
+
     fn assign(&mut self, target: ExprId, value: ExprId) {
+        self.call_it(value, |s| s.said(target, 0));
         if let Expr::Var(var) = self.out.exprs[target].0 {
             let variable = &mut self.out.variables[var];
             // (`local x` and then `x = ...` once is still one value)
@@ -570,15 +599,31 @@ impl<'a> Reader<'a> {
             return None;
         }
         let start = self.at;
+        let mut left = self.all_of()?;
+        while self.kind() == Some(Kind::Keyword) && self.eat("or") {
+            let right = self.all_of()?;
+            left = self.expr_at(Expr::Or(left, right), start);
+        }
+        self.deep -= 1;
+        Some(left)
+    }
+
+    fn all_of(&mut self) -> Read<ExprId> {
+        let start = self.at;
+        let mut left = self.worked_out()?;
+        while self.kind() == Some(Kind::Keyword) && self.eat("and") {
+            let right = self.worked_out()?;
+            left = self.expr_at(Expr::And(left, right), start);
+        }
+        Some(left)
+    }
+
+    // everything that comes before `and` and `or`
+    fn worked_out(&mut self) -> Read<ExprId> {
+        let start = self.at;
         let mut left = self.operand()?;
         loop {
-            let keyword = self.kind() == Some(Kind::Keyword);
             match self.peek() {
-                "and" | "or" if keyword => {
-                    self.at += 1;
-                    let right = self.operand()?;
-                    left = self.expr_at(Expr::Either(left, right), start);
-                }
                 "+" | "-" | "*" | "/" | "//" | "%" | "^" | ".." | "==" | "~=" | "<" | ">" | "<=" | ">=" if self.kind() == Some(Kind::Symbol) => {
                     self.at += 1;
                     self.operand()?;
@@ -588,11 +633,9 @@ impl<'a> Reader<'a> {
                     self.at += 1;
                     self.name()?;
                 }
-                _ => break,
+                _ => return Some(left),
             }
         }
-        self.deep -= 1;
-        Some(left)
     }
 
     fn operand(&mut self) -> Read<ExprId> {
@@ -634,7 +677,8 @@ impl<'a> Reader<'a> {
             Kind::Keyword => {
                 self.at += 1;
                 match word {
-                    "nil" | "true" | "false" => Some(self.expr_at(Expr::Other, start)),
+                    "true" => Some(self.expr_at(Expr::True, start)),
+                    "nil" | "false" => Some(self.expr_at(Expr::Other, start)),
                     "function" => self.function(String::new(), start, false),
                     "if" => {
                         self.expr()?;
@@ -673,17 +717,15 @@ impl<'a> Reader<'a> {
                 self.need("=")?;
                 let value = self.expr()?;
                 if let Expr::Text(key) = &self.out.exprs[key].0 {
-                    fields.push((key.clone(), value));
+                    let key = key.clone();
+                    self.call_it(value, |_| readable(&key));
+                    fields.push((key, value));
                 }
             } else if self.kind()? == Kind::Name && self.out.tokens.get(self.at + 1).is_some_and(|t| &self.text[t.from..t.to] == "=") {
                 let key = self.name()?;
                 self.at += 1;
-                let from = self.out.functions.len();
                 let value = self.expr()?;
-                // (`key = function` is what that function is called)
-                if let (Expr::Function, Some(f)) = (&self.out.exprs[value].0, self.out.functions.get_mut(from)) {
-                    f.name = key.into();
-                }
+                self.call_it(value, |_| Some(key.into()));
                 fields.push((key.into(), value));
             } else {
                 self.expr()?;
@@ -761,6 +803,19 @@ impl<'a> Reader<'a> {
 }
 
 impl Source {
+    // `a.b.c` for something that's written like that
+    fn said(&self, expr: ExprId, deep: usize) -> Option<String> {
+        match &self.exprs[expr].0 {
+            Expr::Var(var) => Some(self.variables[*var].name.clone()),
+            Expr::Global(name) => Some(name.clone()),
+            Expr::Index(table, key) => {
+                let key = readable(key)?;
+                Some(if deep < 5 && let Some(table) = self.said(*table, deep + 1) { format!("{table}.{key}") } else { key })
+            }
+            _ => None,
+        }
+    }
+
     pub fn line_of(&self, token: usize) -> usize {
         self.tokens.get(token).map_or(0, |t| t.line)
     }
@@ -771,14 +826,22 @@ impl Source {
         self.functions.iter().filter(inside).min_by_key(|f| f.last - f.first)
     }
 
-    /// `M.key = value` for each variable M
-    pub fn fields(&self) -> HashMap<(Var, &[u8]), ExprId> {
+    /// `M.key = value` for each variable M, where that's the only value the key is ever given (None:
+    /// it isn't)
+    pub fn fields(&self) -> HashMap<(Var, &[u8]), Option<ExprId>> {
         let mut out = HashMap::new();
+        for (i, var) in self.variables.iter().enumerate() {
+            if let Some(Expr::Table(fields)) = var.value.map(|v| &self.exprs[v].0) {
+                for (key, value) in fields {
+                    out.entry((i, &key[..])).and_modify(|v| *v = None).or_insert(Some(*value));
+                }
+            }
+        }
         for &(target, value) in &self.assigned {
             if let Expr::Index(table, key) = &self.exprs[target].0
                 && let Expr::Var(var) = self.exprs[*table].0
             {
-                out.entry((var, &key[..])).or_insert(value);
+                out.entry((var, &key[..])).and_modify(|v| *v = None).or_insert(Some(value));
             }
         }
         out
@@ -810,6 +873,14 @@ return a"#;
         assert!(matches!(s.exprs[s.returns.unwrap()].0, Expr::Var(0)));
         assert_eq!(s.around(6).unwrap().name, "k");
         assert_eq!(s.around(7).unwrap().name, "a.go");
+    }
+
+    #[test]
+    fn functions_are_called_what_they_are_given_to() {
+        let text = "M.a = function() end\nlocal b = function() end\nlocal t = {[\"c d\"] = function() end, f(function() end)}\nv1.x[\"y\"], z = function() end, function() end\nx = f(function() end)\ny = function() q = function() end end";
+        let s = read(text);
+        assert!(s.whole);
+        assert_eq!(s.functions.iter().map(|f| &f.name[..]).collect::<Vec<_>>(), ["M.a", "b", "c d", "", "v1.x.y", "z", "", "y", "q"]);
     }
 
     #[test]

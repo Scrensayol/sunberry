@@ -51,6 +51,10 @@
 .more-lines, .less-lines { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .change .about { display: grid; gap: 6px; padding: 0 0 12px 18px; justify-items: start; }
 .names { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-2); font-size: 12px; }
+.names code { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+.further { justify-self: start; }
+.branches .further { height: 26px; padding: 0 12px 0 22px; border: 0; background: none; color: var(--link); text-align: left; }
+.branches .further:hover { color: var(--text); text-decoration: underline; }
 .names b { font-weight: 400; color: var(--text-3); min-width: 56px; }
 .change .view { min-height: 0; margin-bottom: 16px; }
 .view .line.plus { background: color-mix(in srgb, var(--good) 16%, var(--code)); }
@@ -65,5 +69,9 @@
   .tree { position: static; height: 300px; min-height: 0; }
   .game .view { height: 70vh; }
   .hit { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .branch, .branch > a, .branch > button:last-child { min-height: 34px; height: auto; }
+  .branch, .branch > a, .branch > button:last-child, .branches .further { min-height: 44px; height: auto; }
+  .turner { width: 40px; height: 44px; }
+  .tree .all { padding: 12px 16px; }
+  .used summary { padding: 12px 0; }
+  .remotes a, .paths a { padding: 10px 0; }
 }

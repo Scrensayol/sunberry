@@ -5,8 +5,19 @@ const Games = (() => {
   const KINDS = { LocalScript: ["Runs for the player", "script"], Script: ["Runs on its own", "script"], ModuleScript: ["Loaded by other scripts", "module"], RemoteEvent: ["To or from the server", "remote"], UnreliableRemoteEvent: ["To or from the server", "remote"], RemoteFunction: ["To or from the server", "remote"], BindableEvent: ["Between scripts", "bindable"], BindableFunction: ["Between scripts", "bindable"] };
   const SHAPES = { folder: "M1.5 3.5h4.5l1.5 2h7v7h-13z", script: "M3.5 1.5h6l3 3v10h-9zM5.5 7.5h5M5.5 10.5h5", module: "M8 1.5l5.5 3v7L8 14.5l-5.5-3v-7zM2.5 4.5L8 7.5l5.5-3M8 7.5v7", remote: "M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z", bindable: "M2 8h12M10.5 4.5L14 8l-3.5 3.5M5.5 4.5L2 8l3.5 3.5" };
   const sign = (kind) => { const node = icon(SHAPES[kind]); node.setAttribute("class", "kind k-" + kind); return node; };
-  const kindOf = (c) => (KINDS[c] || [null, "folder"])[1];
+  const kindOf = (c) => (Object.hasOwn(KINDS, c) ? KINDS[c][1] : "folder");
   const last = (path) => path.slice(path.lastIndexOf("/") + 1);
+  const collator = new Intl.Collator(undefined, { numeric: true });
+  const order = (a, b) => collator.compare(a.name, b.name);
+  // the first of many, and a button for the next ones: a phone can't show thousands at once
+  const some = (items, first, make, more = 200) => {
+    const next = (from, count) => {
+      const made = items.slice(from, from + count).map(make), left = items.length - from - count;
+      if (left > 0) { const button = el("button", { class: "button quiet small further", onclick: () => button.replaceWith(...next(from + count, more)) }, "Show " + whole.format(Math.min(left, more)) + (left > more ? " of " + whole.format(left) : "") + " more"); made.push(button); }
+      return made;
+    };
+    return next(0, first);
+  };
   const path = (id, ...more) => ["/dashboard/game", id, ...more].join("/");
 
   // ---- sending one ----
@@ -16,7 +27,7 @@ const Games = (() => {
   let going = null; // how far the game that's being decompiled is
 
   async function take(files) {
-    if (work.busy) return;
+    if (work.busy) return toast("The last file isn't done yet", true);
     work.busy = true;
     let made = null;
     try {
@@ -45,10 +56,11 @@ const Games = (() => {
     if (route().page !== "games") return;
     if (files.length === 1 && made) go(path(made.id)); else render(true);
   }
+  const doing = () => (going.total ? "Decompiling " + whole.format(going.done) + " of " + plural(going.total, "script") : "Sending " + going.name);
   function progress() {
     const bar = $("going");
     if (!bar || !going) return;
-    bar.firstChild.textContent = going.total ? "Decompiling " + whole.format(going.done) + " of " + plural(going.total, "script") : "Sending " + going.name;
+    bar.firstChild.textContent = doing();
     bar.lastChild.firstChild.style.width = (going.total ? (going.done / going.total) * 100 : 0) + "%";
   }
 
@@ -63,8 +75,7 @@ const Games = (() => {
         el("div", { class: "acts" }, before ? el("a", { href: path(g.id, "changes", before.id) }, "What changed since " + whole.format(before.version)) : null, sure("Remove", () => ask("dropgame", { id: g.id })))];
     });
     const drop = dropTile("Drop a game here", "The .sbgame file from the script. Two versions of a game show what the update changed.", "w8");
-    const now = going ? el("section", { class: "card w12", id: "going" }, el("p", null), el("div", { class: "progress" }, el("i"))) : null;
-    if (now) queueMicrotask(progress);
+    const now = going ? el("section", { class: "card w12", id: "going" }, el("p", null, doing()), el("div", { class: "progress" }, el("i"))) : null;
     return [el("div", { class: "head" }, el("h1", null, "Games")), el("div", { class: "grid" }, now,
       games.length ? el("section", { class: "card w12" }, plainTable(["Game", ...(many ? ["Who"] : []), "Version", "Saved", "Scripts", "Lines", ""], rows)) : null, drop,
       el("section", { class: "card w4" }, el("header", null, el("h2", null, "Save a game")), el("p", { class: "more" }, "Run this script in your executor, in the game. The file lands in its workspace, in the folder ", el("code", null, "sunberry"), "."),
@@ -74,10 +85,17 @@ const Games = (() => {
   // ---- one of them ----
 
   let open = null; // the game that's on the page, so going to another script leaves the tree as it is
+  let opening = 0;
 
   async function page(rest) {
     const id = Number(rest[0]);
-    if (!open || open.id !== id || !open.shell.isConnected) open = await start(id);
+    const now = ++opening;
+    if (!open || open.id !== id || !open.shell.isConnected) {
+      const made = await start(id);
+      // (someone went on to another one meanwhile)
+      if (now !== opening) return null;
+      open = made;
+    }
     const mine = open, turn = ++mine.turn;
     let made;
     if (rest[1] === "find") made = await found(mine, decodeURIComponent(rest[2] || ""));
@@ -105,8 +123,6 @@ const Games = (() => {
     const nodes = tree.map(([node, above, cls, name, script, outside]) => ({ node, above, cls, name, script, outside, inside: [] }));
     const tops = [];
     for (const n of nodes) (n.above === null ? tops : nodes[n.above].inside).push(n);
-    const order = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
-    for (const n of nodes) n.inside.sort(order);
     const rank = (n) => (n.outside ? 99 : (SERVICES.indexOf(n.cls) + 1 || 98));
     tops.sort((a, b) => rank(a) - rank(b) || order(a, b));
     const game = { id, about, nodes, tops, others, turn: 0, by: new Map(nodes.map((n) => [n.node, n])), rows: new Map() };
@@ -125,17 +141,28 @@ const Games = (() => {
   function branch(game, n, level) {
     const kind = kindOf(n.cls), many = n.inside.length > 0;
     const inner = el("div", { hidden: true });
-    let filled = false;
-    const turn = el("button", { class: "turner", "aria-label": "Open or close " + n.name, "aria-expanded": "false", tabindex: many ? 0 : -1, onclick: () => toggle_(!!inner.hidden) }, many ? icon("M6 3.5L10.5 8 6 12.5") : null);
+    let filled = false, shown = 0;
+    // (`until`: one that has to be there)
+    function fill(count, until) {
+      if (!shown) n.inside.sort(order);
+      const at = until ? n.inside.indexOf(until) : -1;
+      if (until && at < shown) return;
+      const to = Math.max(shown + count, at + 1), next = n.inside.slice(shown, to), left = n.inside.length - to;
+      inner.querySelector(":scope > .further")?.remove();
+      inner.append(...next.map((c) => branch(game, c, level + 1)));
+      shown = to;
+      if (left > 0) inner.append(el("button", { class: "further", style: "margin-left:" + (level + 1) * 14 + "px", onclick: () => fill(500) }, "Show " + (left > 500 ? "500 of " : "") + whole.format(left) + " more"));
+    }
+    const turn = many ? el("button", { class: "turner", "aria-label": "Open or close " + n.name, "aria-expanded": "false", onclick: () => toggle_(!!inner.hidden) }, icon("M6 3.5L10.5 8 6 12.5")) : el("span", { class: "turner" });
     function toggle_(on) {
       if (!many) return;
-      if (on && !filled) { filled = true; inner.append(...n.inside.map((c) => branch(game, c, level + 1))); }
+      if (on && !filled) { filled = true; fill(100); }
       inner.hidden = !on; turn.setAttribute("aria-expanded", on);
     }
     const where = n.script ? path(game.id, n.node) : kind === "folder" ? null : path(game.id, "find", encodeURIComponent(full(game, n)));
     const label = where ? el("a", { href: where, title: n.cls }, sign(kind), n.name) : el("button", { title: n.cls, onclick: () => toggle_(!!inner.hidden) }, sign("folder"), n.name);
     const row = el("div", { class: "branch", style: "padding-left:" + level * 14 + "px" }, turn, label);
-    game.rows.set(n.node, { row, open: toggle_ });
+    game.rows.set(n.node, { row, open: toggle_, reach: (c) => fill(0, c) });
     if (level === 0 && game.tops.length < 2) toggle_(true);
     return el("div", null, row, inner);
   }
@@ -144,10 +171,10 @@ const Games = (() => {
   function filter(game, what) {
     what = what.trim().toLowerCase();
     if (!what) { game.rows.clear(); game.list.replaceChildren(...game.tops.map((n) => branch(game, n, 0))); if (game.at !== undefined) mark(game, game.at); return; }
-    const hits = game.nodes.filter((n) => kindOf(n.cls) !== "folder" && n.name.toLowerCase().includes(what)), some = hits.slice(0, 200);
+    const hits = game.nodes.filter((n) => kindOf(n.cls) !== "folder" && n.name.toLowerCase().includes(what)), first = hits.slice(0, 200);
     game.list.replaceChildren(el("a", { class: "all", href: path(game.id, "find", encodeURIComponent(what)) }, "Search the code for “" + what + "”"),
-      ...some.map((n) => el("div", { class: "branch flat" }, el("a", { href: n.script ? path(game.id, n.node) : path(game.id, "find", encodeURIComponent(full(game, n))), title: full(game, n) }, sign(kindOf(n.cls)), n.name, el("small", null, full(game, n).split("/").slice(-2, -1)[0] || "")))),
-      hits.length > some.length ? el("p", { class: "more" }, "and " + plural(hits.length - some.length, "more", "more")) : "");
+      ...first.map((n) => el("div", { class: "branch flat" }, el("a", { href: n.script ? path(game.id, n.node) : path(game.id, "find", encodeURIComponent(full(game, n))), title: full(game, n) }, sign(kindOf(n.cls)), n.name, el("small", null, full(game, n).split("/").slice(-2, -1)[0] || "")))),
+      hits.length > first.length ? el("p", { class: "more" }, "and " + plural(hits.length - first.length, "more", "more")) : "");
   }
   // shows where the open script is in the tree
   function mark(game, node) {
@@ -157,7 +184,7 @@ const Games = (() => {
     if (!n || !game.rows.size) return;
     const way = [];
     for (let at = n; at; at = at.above === null ? null : game.nodes[at.above]) way.unshift(at);
-    for (const at of way.slice(0, -1)) game.rows.get(at.node)?.open(true);
+    way.slice(0, -1).forEach((at, i) => { const above = game.rows.get(at.node); above?.open(true); above?.reach(way[i + 1]); });
     const row = game.rows.get(node)?.row;
     if (!row) return;
     row.setAttribute("aria-current", "true");
@@ -200,12 +227,12 @@ const Games = (() => {
   async function found(game, what) {
     const groups = await ask("gamefind", { id: game.id, what });
     const row = ([node, line, , where, text]) => el("a", { class: "hit", href: path(game.id, node, line + 1) }, el("span", null, last(where), el("small", null, ":" + (line + 1))), coloured(text));
-    const cards = groups.map((g) => {
+    const cards = some(groups, 20, (g) => {
       const by = new Map();
       for (const h of g.hits) { const how = g.title ? h[2] : ""; if (!by.has(how)) by.set(how, []); by.get(how).push(h); }
       const title = g.title ? [g.class ? sign(kindOf(g.class)) : sign("module"), g.node !== null ? el("a", { href: path(game.id, g.node) }, g.title) : g.title] : ["Lines that say it"];
-      return el("section", { class: "card" }, el("header", null, el("h2", { class: "titled" }, title)), g.hits.length ? [...by].map(([how, hits]) => [how ? el("h3", null, how[0].toUpperCase() + how.slice(1)) : null, hits.map(row)]).flat(2).filter(Boolean) : el("p", { class: "more" }, "Nothing here uses it by its path."), g.count > g.hits.length ? el("p", { class: "more" }, "and " + plural(g.count - g.hits.length, "more", "more")) : null);
-    });
+      return el("section", { class: "card" }, el("header", null, el("h2", { class: "titled" }, title)), g.hits.length || !g.count ? null : el("p", { class: "more" }, plural(g.count, "place")), g.hits.length ? [...by].map(([how, hits]) => [how ? el("h3", null, how[0].toUpperCase() + how.slice(1)) : null, some(hits, 20, row, 100)]).flat(2).filter(Boolean) : g.count ? null : el("p", { class: "more" }, "Nothing here uses it by its path."), g.hits.length && g.count > g.hits.length ? el("p", { class: "more" }, "and " + plural(g.count - g.hits.length, "more", "more")) : null);
+    }, 40);
     return [el("h2", { class: "title" }, "“" + what + "”"), ...(cards.length ? cards : [el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Nothing in this game says that."))])];
   }
 
@@ -214,12 +241,13 @@ const Games = (() => {
   async function changes(game, old) {
     game.panel.replaceChildren(el("p", { class: "empty" }, "Comparing the two..."));
     const c = await ask("gamechanges", { old, new: game.id });
-    const files = (title, id, items, kind) => items.length ? el("section", { class: "card" }, el("header", null, el("h2", null, title, " ", el("span", { class: "tag" }, whole.format(items.length)))), el("ul", { class: "paths" }, items.map(([node, where, cls]) => el("li", null, el("a", { href: kind === "remote" ? path(id, "find", encodeURIComponent(where)) : path(id, node) }, sign(kindOf(cls)), where))))) : null;
+    const files = (title, id, items, kind) => items.length ? el("section", { class: "card" }, el("header", null, el("h2", null, title, " ", el("span", { class: "tag" }, whole.format(items.length)))), el("ul", { class: "paths" }, some(items, 100, ([node, where, cls]) => el("li", null, el("a", { href: kind === "remote" ? path(id, "find", encodeURIComponent(where)) : path(id, node) }, sign(kindOf(cls)), where))))) : null;
     const names = (title, list) => list.length ? el("p", { class: "names" }, el("b", null, title), list.slice(0, 30).map((n) => el("code", null, n)), list.length > 30 ? "and " + (list.length - 30) + " more" : null) : null;
     const one = (s) => {
       const box = el("details", { class: "change", ontoggle: async () => {
         if (!box.open || box.dataset.asked) return;
         box.dataset.asked = 1;
+        if (box.childElementCount < 2) box.append(el("div", { class: "about" }, s.from ? el("p", { class: "more" }, "Was " + s.from) : null, names("New", s.new), names("Gone", s.gone), names("Changed", s.changed), el("a", { href: path(game.id, s.node) }, "Open the script")));
         try {
           const hunks = await ask("gamediff", { old, new: game.id, node: s.node });
           const rows = [];
@@ -228,13 +256,12 @@ const Games = (() => {
           view.box.style.height = Math.min(rows.length * 20 + 24, 560) + "px";
           box.append(view.box);
         } catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); delete box.dataset.asked; box.open = false; toast(e.message, true); }
-      } }, el("summary", null, el("span", { class: "where" }, s.path), el("span", { class: "more-lines" }, "+" + whole.format(s.more)), el("span", { class: "less-lines" }, "−" + whole.format(s.less))),
-      el("div", { class: "about" }, s.from ? el("p", { class: "more" }, "Was " + s.from) : null, names("New", s.new), names("Gone", s.gone), names("Changed", s.changed), el("a", { href: path(game.id, s.node) }, "Open the script")));
+      } }, el("summary", null, el("span", { class: "where" }, s.path), el("span", { class: "more-lines" }, "+" + whole.format(s.more)), el("span", { class: "less-lines" }, "−" + whole.format(s.less))));
       return box;
     };
-    const moved = c.moved.length ? el("section", { class: "card" }, el("header", null, el("h2", null, "Moved scripts ", el("span", { class: "tag" }, whole.format(c.moved.length)))), el("ul", { class: "paths" }, c.moved.map(([node, to, from]) => el("li", null, el("a", { href: path(game.id, node) }, to), el("small", null, "was " + from))))) : null;
+    const moved = c.moved.length ? el("section", { class: "card" }, el("header", null, el("h2", null, "Moved scripts ", el("span", { class: "tag" }, whole.format(c.moved.length)))), el("ul", { class: "paths" }, some(c.moved, 100, ([node, to, from]) => el("li", null, el("a", { href: path(game.id, node) }, to), el("small", null, "was " + from))))) : null;
     const parts = [files("New remotes", game.id, c.new_remotes, "remote"), files("Gone remotes", old, c.gone_remotes, "remote"), files("New scripts", game.id, c.added), files("Gone scripts", old, c.gone), moved,
-      c.changed.length ? el("section", { class: "card" }, el("header", null, el("h2", null, "Changed scripts ", el("span", { class: "tag" }, whole.format(c.changed.length)))), c.changed.map(one)) : null].filter(Boolean);
+      c.changed.length ? el("section", { class: "card" }, el("header", null, el("h2", null, "Changed scripts ", el("span", { class: "tag" }, whole.format(c.changed.length)))), some(c.changed, 100, one)) : null].filter(Boolean);
     return [el("h2", { class: "title" }, "Version " + whole.format(c.old.version) + " to " + whole.format(c.new.version)), ...(parts.length ? parts : [el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Nothing changed that a player's side of the game can see."))]),
       c.same ? el("p", { class: "note" }, plural(c.same, "script was", "scripts were") + " compiled differently and still " + (c.same === 1 ? "does" : "do") + " the same.") : null];
   }
@@ -272,5 +299,5 @@ const Games = (() => {
     button.disabled = false;
   }
 
-  return { list, page, take, arrived: arrived_, forget: () => { open = null; going = null; }, title: () => (open ? open.about.title : "Game") };
+  return { list, page, take, arrived: arrived_, forget: () => { open = null; going = null; opening++; }, title: () => (open ? open.about.title : "Game") };
 })();

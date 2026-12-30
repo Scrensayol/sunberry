@@ -2,7 +2,7 @@
 // fired, which function of a module is called. Only where the source leaves no doubt.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
 
@@ -52,10 +52,14 @@ pub struct Links {
 struct Reader<'a> {
     game: &'a Game,
     scripts: &'a [Script],
-    fields: Vec<HashMap<(usize, &'a [u8]), ExprId>>,
+    fields: Vec<HashMap<(usize, &'a [u8]), Option<ExprId>>>,
+    // fields of modules that other scripts give a value, and ObjectValues any script does
+    given: HashSet<(Id, Vec<u8>)>,
     known: RefCell<HashMap<(Id, ExprId), Option<Thing>>>,
     // (a module can be in terms of itself)
     asking: RefCell<HashSet<(Id, ExprId)>>,
+    // how many times that, or how far one leads to another, was why there's no answer
+    cut: Cell<usize>,
 }
 
 fn text(name: &[u8]) -> Option<&str> {
@@ -71,17 +75,16 @@ impl<'a> Reader<'a> {
     fn child(&self, of: &Thing, name: &str) -> Option<Thing> {
         match of {
             Thing::Game if name == "Workspace" || name == "workspace" => self.game.child(None, "Workspace").map(Thing::Node),
-            Thing::Game => self.game.child(None, name).map(Thing::Node),
+            Thing::Game => self.game.only_child(None, name).map(Thing::Node),
             Thing::Node(id) => {
-                if let Some(child) = self.game.child(Some(*id), name) {
-                    return Some(Thing::Node(child));
-                }
                 let node = &self.game.nodes[*id];
+                // (what an Instance has itself comes before a child of that name)
                 match name {
                     "Parent" | "parent" => Some(node.parent.map_or(Thing::Game, Thing::Node)).filter(|_| !node.outside),
-                    "Value" => self.game.points.get(id).map(|&n| Thing::Node(n)),
-                    "Character" if node.class == "Player" => self.game.child(self.game.child(None, "Workspace"), "LocalPlayer").map(Thing::Node),
-                    _ => None,
+                    "Name" | "ClassName" => None,
+                    "Value" if node.class.ends_with("Value") => self.game.points.get(id).filter(|_| !self.given.contains(&(*id, b"Value".into()))).map(|&n| Thing::Node(n)),
+                    "Character" if node.class == "Player" => self.game.only_child(self.game.child(None, "Workspace"), "LocalPlayer").map(Thing::Node),
+                    _ => self.game.only_child(Some(*id), name).map(Thing::Node),
                 }
             }
             Thing::Module(id) => Some(self.member(*id, name).unwrap_or_else(|| Thing::Member(*id, name.into()))),
@@ -91,6 +94,9 @@ impl<'a> Reader<'a> {
 
     // what a module keeps under a name, when that's something in the game or of another module
     fn member(&self, module: Id, name: &str) -> Option<Thing> {
+        if self.given.contains(&(module, name.as_bytes().into())) {
+            return None;
+        }
         let (code, script) = self.script(module)?;
         let returned = script.source.returns?;
         let value = self.field(code, returned, name.as_bytes())?;
@@ -101,12 +107,23 @@ impl<'a> Reader<'a> {
         let source = &self.scripts[code].source;
         match &source.exprs[table].0 {
             Expr::Table(fields) => fields.iter().find(|f| f.0 == name).map(|f| f.1),
-            Expr::Var(var) => self.fields[code].get(&(*var, name)).copied().or_else(|| {
-                let v = &source.variables[*var];
-                // (straight from the table: following names could go round)
-                v.value.filter(|&value| !v.changes && matches!(source.exprs[value].0, Expr::Table(_))).and_then(|value| self.field(code, value, name))
-            }),
+            Expr::Var(var) => self.fields[code].get(&(*var, name)).copied().flatten().filter(|_| !source.variables[*var].changes && source.variables[*var].value.is_some_and(|v| self.is_table(code, v))),
             _ => None,
+        }
+    }
+
+    // a table that has what it's given: `{}`, also with a metatable (one that does something else
+    // with it says so)
+    fn is_table(&self, code: usize, value: ExprId) -> bool {
+        let source = &self.scripts[code].source;
+        match &source.exprs[value].0 {
+            Expr::Table(_) => true,
+            Expr::Call(function, args) => {
+                matches!(&source.exprs[*function].0, Expr::Global(name) if name == "setmetatable")
+                    && args.first().is_some_and(|&t| matches!(source.exprs[t].0, Expr::Table(_)))
+                    && !self.scripts[code].text.contains("__newindex")
+            }
+            _ => false,
         }
     }
 
@@ -116,6 +133,7 @@ impl<'a> Reader<'a> {
             return known.clone();
         }
         if self.asking.borrow().len() > 200 || !self.asking.borrow_mut().insert(key) {
+            self.cut.set(self.cut.get() + 1);
             return None;
         }
         let thing = self.find(script, expr);
@@ -154,20 +172,24 @@ impl<'a> Reader<'a> {
                 let of = self.what(script, *of)?;
                 let name = string(args.first());
                 match (&method[..], &of) {
-                    ("GetService" | "FindService" | "service", Thing::Game) => self.game.child(None, name?).map(Thing::Node),
+                    ("GetService" | "FindService" | "service", Thing::Game) => self.game.only_child(None, name?).map(Thing::Node),
                     // (a child, never a property)
-                    ("WaitForChild" | "FindFirstChild" | "findFirstChild", Thing::Game) => self.game.child(None, name?).map(Thing::Node),
+                    ("WaitForChild" | "FindFirstChild" | "findFirstChild", Thing::Game) => self.game.only_child(None, name?).map(Thing::Node),
                     ("WaitForChild" | "FindFirstChild" | "findFirstChild", Thing::Node(id)) => {
                         let name = name?;
-                        let deep = (method != "WaitForChild" && args.len() > 1).then(|| self.below(*id, name)).flatten();
-                        self.game.child(Some(*id), name).or(deep).map(Thing::Node)
+                        if method == "WaitForChild" || args.len() < 2 {
+                            return self.game.only_child(Some(*id), name).map(Thing::Node);
+                        }
+                        // (in everything below: only when it says so)
+                        matches!(source.exprs[args[1]].0, Expr::True).then(|| self.below(*id, name)).flatten().map(Thing::Node)
                     }
                     ("FindFirstChildOfClass" | "FindFirstChildWhichIsA", Thing::Node(id)) => {
-                        let name = name?;
-                        self.game.nodes[*id].children.iter().copied().find(|&c| self.game.nodes[c].class == name).map(Thing::Node)
+                        let name = name.filter(|n| method == "FindFirstChildOfClass" || ALONE.contains(n))?;
+                        let mut found = self.game.nodes[*id].children.iter().copied().filter(|&c| self.game.nodes[c].class == name);
+                        found.next().filter(|_| found.next().is_none()).map(Thing::Node)
                     }
                     ("FindFirstAncestor" | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA", Thing::Node(id)) => {
-                        let name = name?;
+                        let name = name.filter(|n| method != "FindFirstAncestorWhichIsA" || ALONE.contains(n))?;
                         let above = self.game.way(*id);
                         let is = |&&i: &&Id| if method == "FindFirstAncestor" { self.game.nodes[i].name == name } else { self.game.nodes[i].class == name };
                         above[..above.len() - 1].iter().rev().find(is).map(|&i| Thing::Node(i))
@@ -178,15 +200,21 @@ impl<'a> Reader<'a> {
             Expr::Call(function, args) => {
                 let Expr::Global(name) = &source.exprs[*function].0 else { return None };
                 match (&name[..], self.what(script, *args.first()?)?) {
-                    ("require", Thing::Node(id)) if self.game.nodes[id].class == "ModuleScript" => Some(self.returned(id)),
+                    ("require", Thing::Node(id)) if self.game.nodes[id].class == "ModuleScript" => self.returned(id),
                     _ => None,
                 }
             }
             // (`a:FindFirstChild("X") or a:WaitForChild("X")`)
-            Expr::Either(a, b) => {
-                let (a, b) = (self.what(script, *a), self.what(script, *b));
-                if a.is_some() && b.is_some() && a != b { None } else { a.or(b) }
+            Expr::Or(a, b) => {
+                if let Some(a) = self.what(script, *a) {
+                    return Some(a);
+                }
+                // (what it could have been instead isn't known, unless it's the same thing looked
+                // for in another way)
+                self.what(script, *b).filter(|b| self.looks_for(script, *a, b))
             }
+            Expr::And(a, b) => self.what(script, *a).and_then(|_| self.what(script, *b)),
+            Expr::Either(a, b) => self.what(script, *a).filter(|a| self.what(script, *b).as_ref() == Some(a)),
             _ => None,
         }
     }
@@ -196,34 +224,78 @@ impl<'a> Reader<'a> {
         let source = &self.script(module)?.1.source;
         let Expr::Var(var) = source.exprs[source.returns?].0 else { return None };
         let value = source.variables[var].value?;
-        (!source.variables[var].changes && matches!(source.exprs[value].0, Expr::Table(_) | Expr::Other)).then_some(var)
+        (!source.variables[var].changes && matches!(source.exprs[value].0, Expr::Table(_))).then_some(var)
+    }
+
+    // whether something that wasn't found is asked for by the name of `other`, or is nothing that
+    // could be anything
+    fn looks_for(&self, script: Id, expr: ExprId, other: &Thing) -> bool {
+        let Some((_, s)) = self.script(script) else { return false };
+        let Thing::Node(other) = other else { return false };
+        match &s.source.exprs[expr].0 {
+            Expr::Method(_, method, args) if method.starts_with("FindFirstChild") || method == "WaitForChild" => {
+                args.first().is_some_and(|&a| matches!(&s.source.exprs[a].0, Expr::Text(name) if *name == self.game.nodes[*other].name.as_bytes()))
+            }
+            Expr::Index(_, name) => *name == self.game.nodes[*other].name.as_bytes(),
+            _ => false,
+        }
     }
 
     // (a module can hand on what another returns)
-    fn returned(&self, module: Id) -> Thing {
-        let on = self.script(module).and_then(|(_, s)| self.what(module, s.source.returns?));
-        on.unwrap_or(Thing::Module(module))
+    fn returned(&self, module: Id) -> Option<Thing> {
+        let before = self.cut.get();
+        let source = self.script(module).map(|(_, s)| &s.source);
+        let value = source.and_then(|s| s.returns);
+        if let Some(on) = value.and_then(|v| self.what(module, v)) {
+            return Some(on);
+        }
+        // (text has methods of its own, and a number nothing at all)
+        let table = value.is_none_or(|v| !matches!(source.unwrap().exprs[v].0, Expr::Text(_) | Expr::True | Expr::Other));
+        (table && self.cut.get() == before).then_some(Thing::Module(module))
     }
 
+    // (the only one of its name)
     fn below(&self, id: Id, name: &str) -> Option<Id> {
-        let mut left = self.game.nodes[id].children.iter().rev().copied().collect::<Vec<_>>();
+        let mut left = self.game.nodes[id].children.clone();
+        let mut found = None;
         while let Some(at) = left.pop() {
-            if self.game.nodes[at].name == name {
-                return Some(at);
+            if self.game.nodes[at].name == name && found.replace(at).is_some() {
+                return None;
             }
-            left.extend(self.game.nodes[at].children.iter().rev());
+            left.extend(&self.game.nodes[at].children);
         }
-        None
+        found
+    }
+
+    // what scripts write where others read it
+    fn given(&self, shown: &[Id]) -> HashSet<(Id, Vec<u8>)> {
+        let mut out = HashSet::new();
+        for &id in shown {
+            let Some((_, script)) = self.script(id) else { continue };
+            for &(target, _) in &script.source.assigned {
+                let Expr::Index(of, name) = &script.source.exprs[target].0 else { continue };
+                match self.what(id, *of) {
+                    Some(Thing::Module(module)) if module != id => drop(out.insert((module, name.clone()))),
+                    Some(Thing::Node(node)) if name == b"Value" => drop(out.insert((node, name.clone()))),
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 }
 
+// classes nothing else is one of
+const ALONE: [&str; 9] = ["LocalScript", "ModuleScript", "RemoteEvent", "UnreliableRemoteEvent", "RemoteFunction", "BindableEvent", "BindableFunction", "Folder", "ObjectValue"];
 const FIRES: [&str; 8] = ["FireServer", "InvokeServer", "Fire", "Invoke", "FireClient", "FireAllClients", "InvokeClient", "fireServer"];
-const LISTENS: [&str; 7] = ["OnClientEvent", "OnClientInvoke", "OnServerEvent", "OnServerInvoke", "Event", "OnInvoke", "OnClientEvent"];
+const LISTENS: [&str; 6] = ["OnClientEvent", "OnClientInvoke", "OnServerEvent", "OnServerInvoke", "Event", "OnInvoke"];
 
 /// `shown`: the scripts to look into (see `Game::scripts`)
 pub fn links(game: &Game, scripts: &[Script], shown: &[Id]) -> Links {
     let fields = scripts.iter().map(|s| s.source.fields()).collect();
-    let reader = Reader { game, scripts, fields, known: RefCell::default(), asking: RefCell::default() };
+    let mut reader = Reader { game, scripts, fields, given: HashSet::new(), known: RefCell::default(), asking: RefCell::default(), cut: Cell::new(0) };
+    reader.given = reader.given(shown);
+    reader.known.take();
     let mut out = Links { uses: Vec::new(), requires: 0, found: 0 };
     for &id in shown {
         let Some((_, script)) = reader.script(id) else { continue };
@@ -262,6 +334,12 @@ pub fn links(game: &Game, scripts: &[Script], shown: &[Id]) -> Links {
                             }
                         }
                     } else {
+                        // (`remote.FireServer(remote)`)
+                        if let Expr::Index(of, name) = &source.exprs[*function].0
+                            && text(name).is_some_and(|n| FIRES.contains(&n))
+                        {
+                            how.insert(*of, (How::Fires, source.exprs[*function].1));
+                        }
                         how.insert(*function, (How::Calls, source.exprs[*function].1));
                     }
                     inside.insert(e);
@@ -271,7 +349,7 @@ pub fn links(game: &Game, scripts: &[Script], shown: &[Id]) -> Links {
         }
         for (e, &(ref expr, token)) in source.exprs.iter().enumerate() {
             let named = matches!(expr, Expr::Var(_) | Expr::Index(..) | Expr::Method(..));
-            if !named || inside.contains(&e) && !how.contains_key(&e) {
+            if !named && !how.contains_key(&e) || inside.contains(&e) && !how.contains_key(&e) {
                 continue;
             }
             let (kind, _) = how.get(&e).copied().unwrap_or((How::Mentions, token));
@@ -294,6 +372,67 @@ pub fn links(game: &Game, scripts: &[Script], shown: &[Id]) -> Links {
 mod tests {
     use super::*;
     use crate::{commands::Outcome, game::tests::made};
+
+    // which remotes `main` fires, with `shop` in a module beside them
+    fn fired(shop: &str, main: &str) -> Vec<String> {
+        let tree = [
+            (0, "ReplicatedStorage", "ReplicatedStorage", 0),
+            (1, "RemoteEvent", "A", 0),
+            (1, "RemoteEvent", "B", 0),
+            (1, "ModuleScript", "Shop", 1),
+            (1, "LocalScript", "Main", 2),
+            (5, "Folder", "Parent", 0),
+            (6, "RemoteEvent", "A", 0),
+            (5, "Folder", "Deep", 0),
+            (8, "RemoteEvent", "C", 0),
+            (5, "RemoteEvent", "Two", 0),
+            (5, "RemoteEvent", "Two", 0),
+        ];
+        let game = Game::read(&made(&tree, &[b"1", b"2"])).unwrap();
+        let start = "local RS = game.ReplicatedStorage\nlocal A, B = RS.A, RS.B\n";
+        let scripts = [shop, main].map(|s| Script::new(format!("{start}{s}"), Outcome::Exact));
+        assert!(scripts.iter().all(|s| s.source.whole));
+        let links = links(&game, &scripts, &[3, 4]);
+        links.uses.iter().filter(|u| u.script == 4 && u.how == How::Fires).map(|u| match &u.thing {
+            Thing::Node(id) => game.path(*id).replace("ReplicatedStorage/", ""),
+            Thing::Member(id, name) => format!("{}.{name}", game.nodes[*id].name),
+            _ => unreachable!(),
+        }).collect()
+    }
+
+    #[test]
+    fn says_only_what_is_certain() {
+        let main = |s: &str| fired("return {}", s);
+        assert_eq!(main("A:FireServer()"), ["A"]);
+        assert_eq!(main("A.FireServer(A, 1)"), ["A"]);
+        assert_eq!(main("local _;(A or A):FireServer()"), ["A"]);
+        assert_eq!(main("local t = { x = A }\nt.x:FireServer()"), ["A"]);
+        // given two values, one of them later, elsewhere or maybe never
+        assert!(main("local t = { x = B }\nt.x:FireServer()\nt.x = A").is_empty());
+        assert!(main("local t = {}\nt.x = A\nlocal function f()\n\tt = { x = B }\nend\nf()\nt.x:FireServer()").is_empty());
+        assert!(main("local t = setmetatable({}, { __newindex = f, __index = { x = B } })\nt.x = A\nt.x:FireServer()").is_empty());
+        // one of two
+        assert_eq!(main("local r = A and B\nr:FireServer()"), ["B"]);
+        assert!(main("local r = A and get()\nr:FireServer()").is_empty());
+        assert!(main("local r = get() or A\nr:FireServer()").is_empty());
+        assert_eq!(main("local r = A or get() and B\nr:FireServer()"), ["A"]);
+        assert!(main("local r = if x then A else get()\nr:FireServer()").is_empty());
+        assert_eq!(main("local r = RS:FindFirstChild(\"A\") or RS:WaitForChild(\"A\")\nr:FireServer()"), ["A"]);
+        // the property, not the child
+        assert_eq!(main("script.Parent.A:FireServer()"), ["A"]);
+        assert_eq!(main("script:WaitForChild(\"Parent\").A:FireServer()"), ["Main/Parent/A"]);
+        assert!(main("script:FindFirstChild(\"C\", false):FireServer()").is_empty());
+        assert_eq!(main("script:FindFirstChild(\"C\", true):FireServer()"), ["Main/Deep/C"]);
+        assert!(main("script.Two:FireServer()").is_empty());
+        // modules
+        let shop = |shop: &str| fired(shop, "local Shop = require(RS.Shop)\nShop.event:FireServer()");
+        assert_eq!(shop("return { event = A }"), ["A"]);
+        assert_eq!(shop("local Shop = {}\nShop.event = A\nreturn Shop"), ["A"]);
+        assert_eq!(shop("local Shop = { event = A }\nif x then\n\tShop.event = B\nend\nreturn Shop"), ["Shop.event"]);
+        assert_eq!(shop("if x then\n\treturn { event = A }\nend\nreturn { event = B }"), ["Shop.event"]);
+        assert!(shop("return \"text\"").is_empty() && shop("return 5").is_empty());
+        assert_eq!(fired("return { event = A }", "local Shop = require(RS.Shop)\nShop.event = B\nShop.event:FireServer()"), ["Shop.event"]);
+    }
 
     #[test]
     fn follows_paths() {

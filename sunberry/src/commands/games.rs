@@ -4,15 +4,20 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
-use super::{Job, Outcome, Workers, sealed::now, visible};
+use super::{
+    Job, Outcome, Workers,
+    sealed::{now, random},
+    visible,
+};
 use crate::game::{self, Game, Id, Script, changes, find, links, links::How, links::Thing, project, source, source::Source};
 
 /// What the games of one account, and everyone's together, can take in memory. The oldest go first
@@ -20,11 +25,21 @@ const EACH: usize = 96 << 20;
 const TOGETHER: usize = 256 << 20;
 /// How many different scripts a game can have
 const MOST: usize = 20_000;
-/// and how much source all of its places have together
+/// how much source all of its places have together, and the different ones (to follow what loads what
+/// they're all looked at together, which takes many times as much)
 const MOST_TEXT: usize = 256 << 20;
+const MOST_SOURCE: usize = 48 << 20;
 const LONGEST: Duration = Duration::from_secs(600);
-/// How many lines a search shows of each thing it found
+/// and what comparing two can take
+const COMPARING: Duration = Duration::from_secs(120);
+/// About what each thing in a game's tree takes in memory
+const NODE: usize = 320;
+/// How many lines a search shows of each thing it found, and all together
 const HITS: usize = 300;
+const ALL_HITS: usize = 2000;
+/// How many games are decompiled at the same moment, whoever's they are. The others wait
+const AT_ONCE: usize = 2;
+const DAY: u64 = 86400;
 
 pub struct Kept {
     pub id: u64,
@@ -46,6 +61,8 @@ struct Work {
     done: AtomicUsize,
     total: AtomicUsize,
     failed: Mutex<Option<String>>,
+    // whoever removed this account's games meant this one too
+    dropped: AtomicBool,
 }
 
 struct Compared {
@@ -61,9 +78,26 @@ pub struct Games {
     list: Mutex<VecDeque<Arc<Kept>>>,
     // one at a time for each account
     working: Mutex<HashMap<String, Arc<Work>>>,
-    next: AtomicU64,
+    running: Mutex<usize>,
+    ended: Condvar,
     // what was looked at last: its scripts are asked for one by one
     compared: Mutex<Option<Arc<Compared>>>,
+    // held by whoever compares two: it uses every core
+    comparing: Mutex<()>,
+    // when each game of the last day was sent, by whom and with how many scripts, and the file that
+    // keeps it for after a restart
+    sent: Mutex<Vec<(u64, String, usize)>>,
+    file: Option<PathBuf>,
+}
+
+// one of the games being decompiled
+struct Running<'a>(&'a Games);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.running) -= 1;
+        self.0.ended.notify_one();
+    }
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,13 +133,21 @@ impl Kept {
         scripts.iter_mut().for_each(|s| s.source = Source { tokens: std::mem::take(&mut s.source.tokens), ..Source::default() });
         let size = scripts.iter().map(|s| s.text.len() + s.source.tokens.len() * size_of::<source::Token>()).sum::<usize>()
             + game.codes.iter().map(Vec::len).sum::<usize>()
-            + game.nodes.len() * 160
+            + game.nodes.len() * NODE
             + links.uses.len() * size_of::<links::Use>();
+        if size > EACH {
+            return Err("That game is too big to keep here.".into());
+        }
         Ok(Kept { id, account: account.into(), added: now(), game, scripts, shown, copies, links, functions, job, size })
     }
 
     fn text(&self, id: Id) -> &str {
         &self.scripts[self.game.nodes[id].code.unwrap()].text
+    }
+
+    // (they're in order)
+    fn is_shown(&self, id: Id) -> bool {
+        self.shown.binary_search(&id).is_ok()
     }
 
     // the script that's shown for one that may be a copy
@@ -147,7 +189,7 @@ impl Kept {
 
     fn script(&self, id: Id) -> Result<Value, String> {
         let id = self.original(id);
-        if !self.shown.contains(&id) {
+        if !self.is_shown(id) {
             return Err("There's no such script in this game.".into());
         }
         let script = &self.scripts[self.game.nodes[id].code.unwrap()];
@@ -182,8 +224,18 @@ impl Kept {
 
     fn find(&self, what: &str) -> Value {
         let groups = find::find(&self.game, &self.scripts, &self.links, &self.shown, what);
+        // (the text of each script once, not once a line)
+        let mut lines = HashMap::<Id, Vec<&str>>::new();
+        let mut left = ALL_HITS;
+        for g in groups.iter().take(HITS) {
+            for h in g.hits.iter().take(HITS.min(left)) {
+                lines.entry(h.script).or_insert_with(|| self.text(h.script).lines().collect());
+            }
+            left -= g.hits.len().min(HITS).min(left);
+        }
+        let mut left = ALL_HITS;
         let hit = |h: &find::Hit| {
-            let line = self.text(h.script).lines().nth(h.line).unwrap_or_default().trim();
+            let line = lines[&h.script].get(h.line).copied().unwrap_or_default().trim();
             json!([h.script, h.line, h.how.title(), self.game.path(h.script), line.chars().take(200).collect::<String>()])
         };
         let group = |g: &find::Group| {
@@ -191,9 +243,11 @@ impl Kept {
                 Some(Thing::Node(id) | Thing::Member(id, _)) => Some(*id),
                 _ => None,
             };
+            let few = HITS.min(left);
+            left -= g.hits.len().min(few);
             json!({
                 "title": g.thing.as_ref().map(|t| find::name(&self.game, t)), "class": node.filter(|_| matches!(g.thing, Some(Thing::Node(_)))).map(|n| &self.game.nodes[n].class),
-                "node": node.map(|n| self.original(n)).filter(|n| self.shown.contains(n)), "count": g.hits.len(), "hits": g.hits.iter().take(HITS).map(hit).collect::<Vec<_>>(),
+                "node": node.map(|n| self.original(n)).filter(|&n| self.is_shown(n)), "count": g.hits.len(), "hits": g.hits.iter().take(few).map(hit).collect::<Vec<_>>(),
             })
         };
         groups.iter().take(HITS).map(group).collect()
@@ -205,9 +259,38 @@ impl Kept {
 }
 
 impl Games {
+    /// `file`: where the last day's games are counted
+    pub fn open(file: PathBuf) -> Games {
+        let sent = std::fs::read(&file).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
+        Games { sent: Mutex::new(sent), file: Some(file), ..Games::default() }
+    }
+
+    /// When each script of an account's games of the last day came
+    pub fn today(&self, account: &str) -> Vec<u64> {
+        let since = now().saturating_sub(DAY);
+        lock(&self.sent).iter().filter(|s| s.0 >= since && s.1 == account).flat_map(|s| std::iter::repeat_n(s.0, s.2)).collect()
+    }
+
+    fn remember(&self, account: &str, scripts: usize) {
+        let mut sent = lock(&self.sent);
+        let since = now().saturating_sub(DAY);
+        sent.retain(|s| s.0 >= since);
+        sent.push((now(), account.into(), scripts));
+        if let Some(file) = &self.file {
+            let write = |file: &Path| -> Result<(), std::io::Error> {
+                let new = file.with_extension("new");
+                std::fs::write(&new, serde_json::to_string(&*sent)?)?;
+                std::fs::rename(new, file)
+            };
+            if let Err(e) = write(file) {
+                tracing::warn!("the file that counts games can't be written: {e}");
+            }
+        }
+    }
+
     /// Starts decompiling a game, in the background: it can take longer than a request may
     pub fn add(self: &Arc<Self>, account: &str, data: Vec<u8>, job: Job, workers: Arc<Workers>, counted: impl FnOnce(usize) -> Result<(), String>) -> Result<(), String> {
-        let work = Arc::new(Work { done: AtomicUsize::new(0), total: AtomicUsize::new(0), failed: Mutex::new(None) });
+        let work = Arc::new(Work { done: AtomicUsize::new(0), total: AtomicUsize::new(0), failed: Mutex::new(None), dropped: AtomicBool::new(false) });
         {
             let mut working = lock(&self.working);
             if working.get(account).is_some_and(|w| lock(&w.failed).is_none()) {
@@ -218,33 +301,51 @@ impl Games {
         let ready = Game::read(&data).map_err(|e| e.to_string()).and_then(|game| match game.codes.len() {
             0 => Err("There are no scripts in that game.".to_string()),
             n if n > MOST => Err(format!("That game has more than {MOST} different scripts.")),
-            n => counted(n).map(|()| game),
+            _ if game.nodes.len() * NODE + data.len() > EACH => Err("That game is too big to keep here.".into()),
+            n => counted(n).map(|()| {
+                self.remember(account, n);
+                game
+            }),
         });
         let game = match ready {
             Ok(game) => game,
             Err(why) => {
-                lock(&self.working).remove(account);
+                self.done(account, &work);
                 return Err(why);
             }
         };
+        drop(data);
         work.total.store(game.codes.len(), Ordering::Relaxed);
         let (games, account) = (self.clone(), account.to_string());
         std::thread::spawn(move || {
+            let running = games.running();
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let until = Instant::now() + LONGEST;
+                let text = AtomicUsize::new(0);
                 let run = |bytecode: &[u8], job: &Job| {
-                    let done = if Instant::now() < until { workers.run(bytecode, job, &account) } else { ("-- sunberry: this game took too long\n".into(), Outcome::Refused) };
+                    let done = match () {
+                        _ if work.dropped.load(Ordering::Relaxed) || text.load(Ordering::Relaxed) > MOST_SOURCE => (String::new(), Outcome::Refused),
+                        _ if Instant::now() >= until => ("-- sunberry: this game took too long\n".into(), Outcome::Refused),
+                        _ => workers.run(bytecode, job, &account),
+                    };
+                    text.fetch_add(done.0.len(), Ordering::Relaxed);
                     work.done.fetch_add(1, Ordering::Relaxed);
                     done
                 };
                 let scripts = game::decompile(&game, run, &job);
-                Kept::new(games.next.fetch_add(1, Ordering::Relaxed) + 1, &account, game, scripts, job)
+                if text.into_inner() > MOST_SOURCE {
+                    return Err("That game has too much source.".into());
+                }
+                // (counting up would tell how many games others have)
+                let id = u64::from_le_bytes(random().map_err(|e| e.to_string())?) >> 16;
+                Kept::new(id, &account, game, scripts, job)
             }));
+            drop(running);
             match made {
                 Ok(Err(why)) => *lock(&work.failed) = Some(why),
                 Ok(Ok(kept)) => {
-                    games.keep(kept);
-                    lock(&games.working).remove(&account);
+                    games.keep(kept, &work);
+                    games.done(&account, &work);
                 }
                 Err(_) => *lock(&work.failed) = Some("That game broke the decompiler.".into()),
             }
@@ -252,8 +353,25 @@ impl Games {
         Ok(())
     }
 
-    fn keep(&self, kept: Kept) {
+    fn running(&self) -> Running<'_> {
+        let mut running = self.ended.wait_while(lock(&self.running), |r| *r >= AT_ONCE).unwrap_or_else(|e| e.into_inner());
+        *running += 1;
+        Running(self)
+    }
+
+    fn done(&self, account: &str, work: &Arc<Work>) {
+        let mut working = lock(&self.working);
+        if working.get(account).is_some_and(|w| Arc::ptr_eq(w, work)) {
+            working.remove(account);
+        }
+    }
+
+    fn keep(&self, kept: Kept, work: &Work) {
         let mut list = lock(&self.list);
+        // (looked at with the list held, which is what `clear` empties after saying so)
+        if work.dropped.load(Ordering::Relaxed) {
+            return;
+        }
         let account = kept.account.clone();
         list.push_back(Arc::new(kept));
         let own = |list: &VecDeque<Arc<Kept>>| list.iter().filter(|k| k.account == account).map(|k| k.size).sum::<usize>();
@@ -262,8 +380,17 @@ impl Games {
             let at = list.iter().position(|k| k.account == account).unwrap();
             list.remove(at);
         }
+        // (whoever has the most loses the oldest: nobody can push out what others have)
         while list.iter().map(|k| k.size).sum::<usize>() > TOGETHER && list.len() > 1 {
-            list.pop_front();
+            let mut each = HashMap::<&str, usize>::new();
+            list.iter().for_each(|k| *each.entry(&k.account).or_default() += k.size);
+            let most = each.into_iter().max_by_key(|e| (e.1, e.0)).unwrap().0.to_string();
+            let at = list.iter().position(|k| k.account == most).unwrap();
+            list.remove(at);
+        }
+        let mut compared = lock(&self.compared);
+        if compared.as_ref().is_some_and(|c| [&c.old, &c.new].iter().any(|g| !list.iter().any(|k| Arc::ptr_eq(k, g)))) {
+            *compared = None;
         }
     }
 
@@ -308,6 +435,14 @@ impl Games {
 
     /// Every game of an account, everyone's when left out
     pub fn clear(&self, account: Option<&str>) {
+        // (also what's still being decompiled)
+        lock(&self.working).retain(|of, work| {
+            let stays = account.is_some_and(|a| a != of);
+            if !stays {
+                work.dropped.store(true, Ordering::Relaxed);
+            }
+            stays
+        });
         self.drop_all(|k| account.is_none_or(|a| a == k.account));
     }
 
@@ -322,19 +457,30 @@ impl Games {
     // takes a while the first time
     fn compare(&self, old: u64, new: u64, only: Option<&str>, workers: &Workers) -> Result<Arc<Compared>, String> {
         let (old, new) = (self.get(old, only)?, self.get(new, only)?);
-        // (one at a time: it uses every core)
-        let mut last = lock(&self.compared);
-        if let Some(done) = last.as_ref().filter(|c| Arc::ptr_eq(&c.old, &old) && Arc::ptr_eq(&c.new, &new)) {
-            return Ok(done.clone());
+        let last = || lock(&self.compared).as_ref().filter(|c| Arc::ptr_eq(&c.old, &old) && Arc::ptr_eq(&c.new, &new)).cloned();
+        if let Some(done) = last() {
+            return Ok(done);
         }
-        let run = |bytecode: &[u8], job: &Job| workers.run(bytecode, job, &new.account);
+        let _comparing = lock(&self.comparing);
+        if let Some(done) = last() {
+            return Ok(done);
+        }
+        let until = Instant::now() + COMPARING;
+        let run = |bytecode: &[u8], job: &Job| if Instant::now() < until { workers.run(bytecode, job, &new.account) } else { ("-- sunberry: this took too long\n".into(), Outcome::Refused) };
         let read = |kept: &Kept| game::each(kept.scripts.len(), |i| Script::new(kept.scripts[i].text.clone(), kept.scripts[i].outcome));
         let same = old.job.options == new.job.options && old.job.core == new.job.core;
         let before = if same { read(&old) } else { game::decompile(&old.game, run, &Job { encode_key: old.job.encode_key, ..new.job.clone() }) };
         let after = read(&new);
         let changes = changes::changes(&old.game, &before, &new.game, &after, |code, names| game::again(&new.game, code, names, run, &new.job));
-        let done = Arc::new(Compared { old, new, before: before.into_iter().map(|s| s.text).collect(), changes });
-        *last = Some(done.clone());
+        if Instant::now() >= until {
+            return Err("Comparing these takes too long.".into());
+        }
+        let done = Arc::new(Compared { old: old.clone(), new: new.clone(), before: before.into_iter().map(|s| s.text).collect(), changes });
+        // (unless one of them was removed meanwhile)
+        let list = lock(&self.list);
+        if [&old, &new].iter().all(|g| list.iter().any(|k| Arc::ptr_eq(k, g))) {
+            *lock(&self.compared) = Some(done.clone());
+        }
         Ok(done)
     }
 
@@ -389,22 +535,68 @@ mod tests {
             while !games.list(Some(who), who)["working"].is_null() {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            games.list(Some(who), who)["games"][0]["id"].as_u64().unwrap()
         };
-        add("a");
-        add("a");
-        add("b");
+        let (first, second, third) = (add("a"), add("a"), add("b"));
         assert_eq!(games.list(Some("a"), "a")["games"].as_array().unwrap().len(), 2);
         assert_eq!(games.list(None, "a")["games"].as_array().unwrap().len(), 3);
-        assert!(games.tree(1, Some("b")).is_err() && games.script(1, 1, Some("b")).is_err() && games.changes(1, 3, Some("a"), &workers).is_err());
-        assert_eq!(games.tree(1, Some("a")).unwrap()["tree"].as_array().unwrap().len(), 3);
-        assert!(games.script(1, 0, Some("a")).is_err() && games.script(1, 99, None).is_err());
-        assert_eq!(games.changes(1, 2, Some("a"), &workers).unwrap()["changed"], json!([]));
-        games.remove(1, Some("b"));
-        assert!(games.tree(1, Some("a")).is_ok());
+        assert!(games.tree(first, Some("b")).is_err() && games.script(first, 1, Some("b")).is_err() && games.changes(first, third, Some("a"), &workers).is_err());
+        assert_eq!(games.tree(first, Some("a")).unwrap()["tree"].as_array().unwrap().len(), 3);
+        assert!(games.script(first, 0, Some("a")).is_err() && games.script(first, 99, None).is_err());
+        assert_eq!(games.changes(first, second, Some("a"), &workers).unwrap()["changed"], json!([]));
+        games.remove(first, Some("b"));
+        assert!(games.tree(first, Some("a")).is_ok());
         games.clear(Some("a"));
         assert_eq!(games.list(None, "a")["games"].as_array().unwrap().len(), 1);
         assert!(games.add("a", b"nonsense".to_vec(), Job::sample(), workers.clone(), |_| Ok(())).is_err());
         assert!(games.add("a", data.clone(), Job::sample(), workers, |_| Err("not today".into())).is_err_and(|e| e == "not today"));
         assert!(games.list(None, "a")["working"].is_null());
+    }
+
+    #[test]
+    fn what_is_removed_stays_away() {
+        let games = Arc::new(Games::default());
+        let tree = (0..200).map(|i| (0, "ModuleScript", "A", i + 1)).collect::<Vec<_>>();
+        let data = made(&tree, &[SAMPLE; 200]);
+        let workers = Arc::new(Workers::none());
+        for who in [None, Some("a")] {
+            games.add("a", data.clone(), Job::sample(), workers.clone(), |_| Ok(())).unwrap();
+            games.clear(who);
+            assert!(games.list(None, "a")["working"].is_null());
+            while Arc::strong_count(&games) > 1 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(games.list(None, "a")["games"], json!([]));
+        }
+    }
+
+    #[test]
+    fn counted_after_a_restart() {
+        let file = std::env::temp_dir().join(format!("sunberry-games-{}.json", now()));
+        let games = Games::open(file.clone());
+        games.remember("a", 3);
+        games.remember("b", 1);
+        games.remember("a", 2);
+        assert_eq!(games.today("a").len(), 5);
+        assert_eq!(Games::open(file.clone()).today("a").len(), 5);
+        assert!(Games::open(file.clone()).today("c").is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn nobody_pushes_others_out() {
+        let games = Games::default();
+        let work = Work { done: AtomicUsize::new(0), total: AtomicUsize::new(0), failed: Mutex::new(None), dropped: AtomicBool::new(false) };
+        let keep = |id: u64, who: &str, mb: usize| {
+            let game = Game::read(&made(&[(0, "ModuleScript", "A", 1)], &[SAMPLE])).unwrap();
+            let kept = Kept::new(id, who, game, vec![Script::new(String::new(), Outcome::Exact)], Job::sample()).unwrap();
+            games.keep(Kept { size: mb << 20, ..kept }, &work);
+        };
+        keep(1, "small", 5);
+        for (i, who) in ["a", "b", "c", "a", "b", "c"].into_iter().enumerate() {
+            keep(i as u64 + 2, who, 90);
+        }
+        let left = lock(&games.list).iter().map(|k| (k.id, k.account.clone())).collect::<Vec<_>>();
+        assert!(left.contains(&(1, "small".into())) && left.len() == 3, "{left:?}");
     }
 }
