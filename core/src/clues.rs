@@ -36,8 +36,11 @@ pub struct Collector<'a> {
     functions: &'a [Function],
     protos: &'a [Option<Vec<u8>>],
     learn: bool,
+    main: usize,
     pub found: Vec<Vec<Found>>,
     made: HashMap<Var, usize>,
+    // the variable a function returns in each place, where it's always the same one
+    returned: Vec<Vec<Option<u32>>>,
     walked: Vec<bool>,
 }
 
@@ -52,9 +55,34 @@ struct At<'a> {
 
 pub fn collect<'a>(functions: &'a [Function], protos: &'a [Option<Vec<u8>>], main: usize, learn: bool) -> Vec<Vec<Found>> {
     let found = functions.iter().map(|f| f.names.iter().map(|_| Found::default()).collect()).collect();
-    let mut c = Collector { functions, protos, learn, found, made: HashMap::default(), walked: vec![false; functions.len()] };
+    let mut c = Collector { functions, protos, learn, main, found, made: HashMap::default(), returned: functions.iter().map(|f| returned(&f.body)).collect(), walked: vec![false; functions.len()] };
     c.function(main, &[]);
     c.found
+}
+
+// (a `return nil` says nothing against the others)
+fn returned(body: &[Stmt]) -> Vec<Option<u32>> {
+    fn walk(body: &[Stmt], out: &mut Vec<Result<Option<u32>, ()>>) {
+        for stmt in body {
+            if let Stmt::Return(values) = stmt {
+                for (i, v) in values.iter().enumerate().take(8) {
+                    if out.len() <= i {
+                        out.resize(i + 1, Ok(None));
+                    }
+                    match v {
+                        Expr::Local(l) if out[i].is_ok_and(|o| o.is_none_or(|o| o == *l)) => out[i] = Ok(Some(*l)),
+                        // (nor one that asks again: `return part or find()`)
+                        Expr::Nil | Expr::Bool(false) | Expr::Call { .. } => {}
+                        _ => out[i] = Err(()),
+                    }
+                }
+            }
+            stmt.bodies().iter().for_each(|b| walk(b, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(body, &mut out);
+    out.into_iter().map(|o| o.ok().flatten()).collect()
 }
 
 // `Players` of `game:GetService("Players")`, `x` of `a.b.x`: the last word of a path
@@ -519,6 +547,9 @@ impl Collector<'_> {
         if from == "i:" && let Some(name) = self.plain(e, at, 0) {
             self.found[var.0][var.1 as usize].plain = Some(name).filter(|n| n.len() <= 32 && is_identifier(n));
         }
+        if let Some(name) = self.gives(e, 0, at) {
+            self.suggest(var, "", "gives", name);
+        }
         let mut names = Vec::new();
         self.names(e, "", at, &mut names, 0);
         for (rule, name) in names {
@@ -780,8 +811,20 @@ impl Collector<'_> {
         }
     }
 
+    // what one of the script's own functions calls the value it returns there
+    fn gives(&self, call: &Expr, i: usize, at: At) -> Option<Vec<u8>> {
+        let Expr::Call { func, .. } = call else { return None };
+        let &proto = self.made.get(&self.var(func, at)?)?;
+        self.telling((proto, (*self.returned[proto].get(i)?)?))
+    }
+
     // `a, b = f()`: the values a call gives, by place
     fn several(&mut self, vars: &[u32], call: &Expr, first: usize, kind: &str, at: At) {
+        for (i, &l) in vars.iter().enumerate().skip(first) {
+            if let Some(name) = self.gives(call, i - first, at) {
+                self.suggest((at.proto, l), "", "gives", name);
+            }
+        }
         let name = match call {
             Expr::Call { func, .. } => self.called(func, at),
             Expr::MethodCall { method, .. } => Some(method.clone()),
@@ -878,6 +921,12 @@ impl Collector<'_> {
                 for (i, v) in values.iter().enumerate() {
                     if let Some(var) = self.var(v, at) {
                         self.clue(var, "ret", b"", i + 1);
+                        if at.up.is_empty() && at.proto == self.main {
+                            self.clue(var, "module", b"", 0);
+                            if self.word(v, at).is_none() && let Some(found) = self.found[var.0].get_mut(var.1 as usize) {
+                                found.plain.get_or_insert_with(|| b"module".to_vec());
+                            }
+                        }
                         if let Some(name) = self.protos[at.proto].clone() {
                             self.clue(var, "ret:", &name, i + 1);
                             if let (0, Some((_, rest))) = (i, verb(&name)) {
