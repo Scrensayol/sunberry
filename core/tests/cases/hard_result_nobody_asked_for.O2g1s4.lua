@@ -32,24 +32,24 @@ local v10, v11 = 1, 2
 local v12 = 3
 local v13 = "4"
 local v14 = 31
-local warn2 = tonumber(v13)
-local sign
-sign = v14 % 997
-local sign2 = v14 * 3
-local v15
-local abs = f2(sign, 7)
+local v15 = tonumber(v13)
+local v16
+v16 = v14 % 997
+local sign = v14 * 3
+local v17
+local abs = f2(v16, 7)
 if type(abs) == "number" then
-	local v16 = abs
+	local v18 = abs
 	abs = math.abs
-	abs = abs(v16)
+	abs = abs(v18)
 else
-	sign2 = math.sign
-	sign2 = sign2(abs)
-	warn2 = v15 + sign2
-	local warn3 = warn2 % 997
-	warn2 = warn
-	sign2 = f01
+	sign = math.sign
+	sign = sign(abs)
+	v15 = v17 + sign
+	local v19 = v15 % 997
+	v15 = warn
+	sign = f01
 	abs = f1
 	abs = abs(2)
 end
-warn2(f2(sign2, abs), 10)
+v15(f2(sign, abs), 10)

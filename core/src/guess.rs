@@ -1,9 +1,11 @@
 // Names for the variables names.rs has nothing for, from what people call variables that are used the
-// same way. names.bin has that, counted in public Roblox projects (see core/tools/names.py): for each
-// clue about a variable (see clues.rs) the names that came with it and how often, and for each way
-// to make a name out of the code, how often that was what the source said.
+// same way. names.bin has that, learned from public Roblox projects (see core/tools/names.py): how much
+// each clue about a variable (see clues.rs) speaks for each name, how good each way is to make a name
+// out of the code, and how much speaks for none of those names.
 
 use std::sync::OnceLock;
+
+use rayon::prelude::*;
 
 use crate::{
     ast::Function,
@@ -11,19 +13,23 @@ use crate::{
     names::Name,
 };
 
-// how sure to be of a name, and of one instead of a name that says little
-const SURE: f32 = 0.2;
-const SURER: f32 = 0.5;
+// how likely a name has to be (for a parameter, whose guesses are off more often), and one instead of a
+// name that says little
+const SURE: f32 = 0.1;
+const SURE_PARAM: f32 = 0.14;
+const SURER: f32 = 0.3;
 // names a rule in names.rs gives when it knows no better
 const WEAK: &[&[u8]] = &[b"v", b"k", b"callback", b"result"];
-// in place of a name: what follows is how good a rule is
+// in place of a name: how good a rule is, and what speaks for none of the names
 const RULE: u16 = u16::MAX;
+const NONE: u16 = u16::MAX - 1;
+const SCALE: f32 = 20.0;
 
 struct Table {
     // sorted; for each, where its entries start (and one more for where the last end)
     clues: &'static [[u8; 4]],
     starts: &'static [[u8; 4]],
-    // a name and how often it's right, of 255
+    // a name and how much the clue speaks for it, times SCALE
     entries: &'static [[u8; 3]],
     names: Vec<&'static [u8]>,
 }
@@ -47,52 +53,71 @@ fn table() -> &'static Table {
 }
 
 impl Table {
-    fn about(&self, clue: u64) -> impl Iterator<Item = (u16, f32)> + '_ {
+    fn about(&self, clue: u64) -> impl Iterator<Item = (u16, i32)> + '_ {
         let start = |i: usize| u32::from_le_bytes(self.starts[i]) as usize;
         let found = self.clues.binary_search_by_key(&(clue as u32), |c| u32::from_le_bytes(*c));
         let entries = found.map_or(&[][..], |i| &self.entries[start(i)..start(i + 1)]);
-        entries.iter().map(|&[a, b, p]| (u16::from_le_bytes([a, b]), f32::from(p) / 255.0))
+        entries.iter().map(|&[a, b, w]| (u16::from_le_bytes([a, b]), i32::from(w as i8)))
     }
 
-    // the names for a variable, best first, with how sure each is
-    fn names(&self, found: &Found) -> Vec<(Vec<u8>, f32)> {
-        // (the same name in another casing is the same name)
-        let same = |a: &[u8], b: &[u8]| {
-            let letters = |n: &[u8]| n.iter().filter(|&&b| b != b'_').map(u8::to_ascii_lowercase).collect::<Vec<_>>();
-            a.eq_ignore_ascii_case(b) || (a.contains(&b'_') || b.contains(&b'_')) && letters(a) == letters(b)
-        };
-        // (how likely each is wrong)
-        let mut out = Vec::<(&[u8], f32)>::new();
+    // the names for a variable that are likely enough, best first
+    fn names(&self, found: &Found, param: bool, least: f32) -> Vec<(Vec<u8>, f32)> {
+        let mut none = self.about(clues::hash(&[b"always"])).map(|e| e.1).sum::<i32>();
+        let mut made = Vec::<(&[u8], i32)>::new();
         for (rule, name) in &found.names {
-            for (_, p) in self.about(*rule).filter(|e| e.0 == RULE) {
-                match out.iter_mut().find(|o| same(o.0, name)) {
-                    Some(o) => o.1 *= 1.0 - p,
-                    None => out.push((name, 1.0 - p)),
+            for (_, w) in self.about(*rule).filter(|e| e.0 == RULE) {
+                match made.iter_mut().find(|m| same(m.0, name)) {
+                    Some(m) => m.1 += w,
+                    None => made.push((name, w)),
                 }
             }
         }
-        let own = out.len();
-        let mut listed = Vec::<(u16, f32)>::new();
-        // (`direction: boolean` is wrong whatever else speaks for it)
-        for &clue in found.clues.iter().filter(|_| !found.boolean) {
-            for (name, p) in self.about(clue).filter(|e| e.0 != RULE) {
+        let mut listed = Vec::<(u16, i32)>::new();
+        for &clue in found.clues.iter().chain([&clues::hash(&[if param { b"P" } else { b"V" }])]) {
+            for (name, w) in self.about(clue) {
                 match listed.iter_mut().find(|l| l.0 == name) {
-                    Some(l) => l.1 *= 1.0 - p,
-                    None => listed.push((name, 1.0 - p)),
+                    _ if name == NONE => none += w,
+                    _ if name == RULE => {}
+                    Some(l) => l.1 += w,
+                    None => listed.push((name, w)),
                 }
             }
         }
-        for (name, wrong) in listed {
+        // (`direction: boolean` is wrong whatever else speaks for it)
+        if found.boolean {
+            listed.clear();
+        }
+        let own = made.len();
+        for (name, w) in listed {
             let name = self.names[name as usize];
-            match out[..own].iter_mut().find(|o| same(o.0, name)) {
-                Some(o) => o.1 *= wrong,
-                None => out.push((name, wrong)),
+            // (the same name in another casing is the same name)
+            match made[..own].iter_mut().find(|m| same(m.0, name)) {
+                Some(m) => m.1 += w,
+                None => made.push((name, w)),
             }
         }
-        out.retain(|o| 1.0 - o.1 >= SURE);
-        out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(b.0)));
-        out.into_iter().map(|(name, wrong)| (name.to_vec(), 1.0 - wrong)).collect()
+        let top = made.iter().map(|m| m.1).fold(none, i32::max);
+        let share = |w: i32| exp((w - top) as f32 / SCALE);
+        let sum = made.iter().map(|m| share(m.1)).sum::<f32>() + share(none);
+        made.retain(|m| share(m.1) / sum >= least);
+        made.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        made.into_iter().map(|(name, w)| (name.to_vec(), share(w) / sum)).collect()
     }
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let letters = |n: &[u8]| n.iter().filter(|&&b| b != b'_').map(u8::to_ascii_lowercase).collect::<Vec<_>>();
+    a.eq_ignore_ascii_case(b) || (a.contains(&b'_') || b.contains(&b'_')) && letters(a) == letters(b)
+}
+
+// e to a number that isn't positive. (Not the standard library's, which can differ from one system to
+// another in the last digit)
+fn exp(x: f32) -> f32 {
+    let mut y = (1.0 + x / 1024.0).max(0.0);
+    for _ in 0..10 {
+        y *= y;
+    }
+    y
 }
 
 // Says which variables had no name before
@@ -112,25 +137,25 @@ pub fn guess(functions: &mut [Function], known: &[Vec<bool>], protos: &[Name], m
 }
 
 fn round(table: &Table, functions: &mut [Function], open: &mut [Vec<bool>], protos: &[Name], main: usize, last: bool) {
-    let found = clues::collect(functions, protos, main, false);
-    for ((id, function), found) in functions.iter_mut().enumerate().zip(found) {
+    let found = clues::collect(functions, protos, main, Some(open));
+    functions.par_iter_mut().zip(open).zip(found).for_each(|((function, open), found)| {
         for (local, found) in found.into_iter().enumerate() {
-            if !open[id][local] {
+            if !open[local] {
                 continue;
             }
             // two parameters called the same tell nobody anything
             let param = function.params.contains(&(local as u32));
             let free = |n: &[u8]| !param || !function.params.iter().any(|&p| p as usize != local && function.names[p as usize].as_deref().is_some_and(|o| o.eq_ignore_ascii_case(n)));
-            let best = table.names(&found).into_iter().find(|n| free(&n.0));
+            let best = table.names(&found, param, if param { SURE_PARAM } else { SURE }).into_iter().find(|n| free(&n.0));
             let name = &mut function.names[local];
             match best {
                 Some((best, sure)) if name.is_none() || sure >= SURER => {
                     *name = Some(best);
-                    open[id][local] = false;
+                    open[local] = false;
                 }
                 _ if name.is_none() && last => *name = found.plain,
                 _ => {}
             }
         }
-    }
+    });
 }

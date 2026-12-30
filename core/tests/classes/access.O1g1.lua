@@ -26,41 +26,41 @@ local class Box
 		end
 		return true
 	end
-	function merge(self, p1)
-		for i = 1, p1._field2 do
-			local v2 = p1._field1[i]
+	function merge(self, b)
+		for i = 1, b._field2 do
+			local v1 = b._field1[i]
 			if not self:_full() then
-				self:add(v2)
+				self:add(v1)
 			end
 		end
-		local out = self._field2 + p1._field2
+		local result = self._field2 + b._field2
 		if self:_full() then
-			return out, "full"
+			return result, "full"
 		end
-		return out, "room"
+		return result, "room"
 	end
-	function raw(_, p3)
-		return p3["_items"], p3["_other"]
+	function raw(_, p2)
+		return p2["_items"], p2["_other"]
 	end
 	function drain(self)
 		while self._field2 > 0 do
-			local action = table.remove(self._field1)
+			local removeResult = table.remove(self._field1)
 			self._field2 -= 1
-			if action == "stop" then
+			if removeResult == "stop" then
 				break
 			end
-			print(action)
+			print(removeResult)
 		end
 		repeat
 			self._field2 = 0
-			local v4 = self._field2 == 0
-		until v4
+			local v3 = self._field2 == 0
+		until v3
 	end
 end
-local box, remoteEvent = Box(3), Box(2)
-print(box:add(1, 2))
-print(remoteEvent:add("stop", "x", "y"))
-print(box:merge(remoteEvent))
-print(box:raw({_items = "plain", _other = 2}))
-box:drain()
-print(box:merge(remoteEvent))
+local v4, v5 = Box(3), Box(2)
+print(v4:add(1, 2))
+print(v5:add("stop", "x", "y"))
+print(v4:merge(v5))
+print(v4:raw({_items = "plain", _other = 2}))
+v4:drain()
+print(v4:merge(v5))

@@ -1,26 +1,26 @@
 local v1 = {force = false, edge = true}
-local v2 = {
-	get = function(_, key)
-		return {fromEdge = key == "edge"}
+local v3 = {
+	get = function(_, p2)
+		return {fromEdge = p2 == "edge"}
 	end
 }
-local v3 = {}
-v3.delivery = "https://delivery/"
-v3.plain = "https://plain/"
+local v4 = {}
+v4.delivery = "https://delivery/"
+v4.plain = "https://plain/"
 local function resolveHost()
 	if v1.force then
-		return v3.delivery
+		return v4.delivery
 	end
 	if v1.edge then
-		local edge = v2:get("edge")
+		local edge = v3:get("edge")
 		if edge and edge.fromEdge then
-			return v3.delivery
+			return v4.delivery
 		end
 	end
-	return v3.plain
+	return v4.plain
 end
-local function fetchIcons(p4)
-	return string.format("%sicons?ids=%s", resolveHost(), table.concat(p4, ","))
+local function fetchIcons(list)
+	return string.format("%sicons?ids=%s", resolveHost(), table.concat(list, ","))
 end
 print(fetchIcons({1, 2}))
 v1.edge = false
@@ -66,9 +66,9 @@ local function escape(name)
 	end
 	return (name:gsub("%.", "%%2E"))
 end
-local function segmentFor(parent, p11)
+local function segmentFor(parent, list)
 	if parent.parent ~= nil then
-		for _, v in p11 do
+		for _, v in list do
 			if v.node == parent then
 				return v.segment
 			end
@@ -76,52 +76,52 @@ local function segmentFor(parent, p11)
 	end
 	return escape(parent.name)
 end
-local function pathOf(parent, p12)
-	local v13 = {}
+local function pathOf(parent, p11)
+	local parts = {}
 	while parent do
-		table.insert(v13, 1, segmentFor(parent, p12))
+		table.insert(parts, 1, segmentFor(parent, p11))
 		parent = parent.parent
 	end
-	return table.concat(v13, "/")
+	return table.concat(parts, "/")
 end
 local parent = {name = ""}
 local node = {name = "a.b", parent = parent}
-local parent2 = {name = "c", parent = node}
-print(pathOf(parent2, {{node = node, segment = "M"}}), pathOf(parent2, {}))
-local v14, v15 = {}, 0
-local function pick(p16)
-	local v17 = if p16 > 2 then p16 * 10 else nil
-	if v17 ~= nil then
-		table.insert(v14, v17)
+local v12 = {name = "c", parent = node}
+print(pathOf(v12, {{node = node, segment = "M"}}), pathOf(v12, {}))
+local parts, v13 = {}, 0
+local function pick(p14)
+	local v15 = if p14 > 2 then p14 * 10 else nil
+	if v15 ~= nil then
+		table.insert(parts, v15)
 		return
 	end
-	if p16 < 0 then
-		v15 += 1
+	if p14 < 0 then
+		v13 += 1
 	end
 end
-local function onInput(input, p18, p19)
-	if input == "click" then
-		if not p19 then
-			pick(p18)
+local function onInput(kind, p16, p17)
+	if kind == "click" then
+		if not p17 then
+			pick(p16)
 		end
-	elseif input == "touch" then
-		v15 += 100
+	elseif kind == "touch" then
+		v13 += 100
 	end
 end
 onInput("click", 5, false)
 onInput("click", -1, false)
 onInput("click", 9, true)
 onInput("touch", 0, false)
-print(table.concat(v14, ","), v15)
-local function walk(p20)
-	local v21, v22, v23 = {}, 0, p20
+print(table.concat(parts, ","), v13)
+local function walk(p18)
+	local parts2, v19, v20 = {}, 0, p18
 	repeat
-		v22 += 1
-		local v24 = v23[v22]
-		if v24 ~= nil and v24 ~= false then
-			table.insert(v21, v24)
+		v19 += 1
+		local v21 = v20[v19]
+		if v21 ~= nil and v21 ~= false then
+			table.insert(parts2, v21)
 		end
-	until #v23 <= v22
-	return table.concat(v21, ",")
+	until #v20 <= v19
+	return table.concat(parts2, ",")
 end
 print(walk({1, false, 3, 4}))

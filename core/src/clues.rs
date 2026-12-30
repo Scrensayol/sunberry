@@ -5,7 +5,7 @@
 
 use crate::{
     ast::{BinOp, Capture, Closure, Expr, Field, Function, Stmt, UnOp},
-    map::HashMap,
+    map::{HashMap, HashSet},
     print::is_identifier,
 };
 
@@ -14,6 +14,7 @@ pub type Var = (usize, u32);
 #[derive(Default)]
 pub struct Found {
     pub clues: Vec<u64>,
+    members: HashSet<crate::about::Member>,
     // the rule's clue and the name
     pub names: Vec<(u64, Vec<u8>)>,
     // the bytecode says it's true or false
@@ -27,24 +28,37 @@ pub struct Found {
 const MOST_CLUES: usize = 48;
 const MOST_NAMES: usize = 16;
 
-// FNV-1a, the same in core/tools/names.py
-fn hash(parts: &[&[u8]]) -> u64 {
+// FNV-1a, the same in core/examples/weigh_names.rs
+pub fn hash(parts: &[&[u8]]) -> u64 {
     parts.iter().copied().flatten().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 pub struct Collector<'a> {
     functions: &'a [Function],
     protos: &'a [Option<Vec<u8>>],
+    // the variables to find out about (all of them, to learn)
+    open: Option<&'a [Vec<bool>]>,
     learn: bool,
     main: usize,
     pub found: Vec<Vec<Found>>,
     made: HashMap<Var, usize>,
     // the variable a function returns in each place, where it's always the same one
     returned: Vec<Vec<Option<u32>>>,
+    // the functions kept in a field, by its name (None where there's more than one)
+    fields: HashMap<&'a [u8], Option<usize>>,
     walked: Vec<bool>,
 }
 
 type Up = [Option<Var>];
+
+// what's called, as far as it can be one of the script's own functions
+#[derive(Clone, Copy)]
+enum Callee<'a> {
+    Var(Var),
+    Field(&'a [u8]),
+    Method(&'a [u8]),
+    Unknown,
+}
 
 #[derive(Clone, Copy)]
 struct At<'a> {
@@ -53,11 +67,63 @@ struct At<'a> {
     loops: usize,
 }
 
-pub fn collect<'a>(functions: &'a [Function], protos: &'a [Option<Vec<u8>>], main: usize, learn: bool) -> Vec<Vec<Found>> {
+pub fn collect<'a>(functions: &'a [Function], protos: &'a [Option<Vec<u8>>], main: usize, open: Option<&'a [Vec<bool>]>) -> Vec<Vec<Found>> {
     let found = functions.iter().map(|f| f.names.iter().map(|_| Found::default()).collect()).collect();
-    let mut c = Collector { functions, protos, learn, main, found, made: HashMap::default(), returned: functions.iter().map(|f| returned(&f.body)).collect(), walked: vec![false; functions.len()] };
+    let learn = open.is_none();
+    let mut c = Collector { functions, protos, open, learn, main, found, made: HashMap::default(), returned: functions.iter().map(|f| returned(&f.body)).collect(), fields: in_fields(functions), walked: vec![false; functions.len()] };
     c.function(main, &[]);
+    for id in 0..functions.len() {
+        for l in 0..functions[id].names.len() {
+            let members = std::mem::take(&mut c.found[id][l].members);
+            if members.len() > 1 && let Some(class) = crate::classes::only(&members) {
+                c.clue((id, l as u32), "class:", class.as_bytes(), 0);
+                c.suggest((id, l as u32), "", "class", lower(class.as_bytes()));
+                // (a table of the script's own can have a Name and a Position too)
+                if members.iter().any(|m| m.1 || m.0 == b"Parent") {
+                    c.found[id][l].plain.get_or_insert_with(|| lower(class.as_bytes()));
+                }
+            }
+        }
+    }
     c.found
+}
+
+// the functions a script puts in fields, by the field
+fn in_fields(functions: &[Function]) -> HashMap<&[u8], Option<usize>> {
+    fn put<'a>(k: &'a Expr, v: &Expr, out: &mut HashMap<&'a [u8], Option<usize>>) {
+        if let (Expr::String(k), Expr::Closure(c)) = (k, v) {
+            out.entry(k).and_modify(|p| *p = p.filter(|&p| p == c.proto)).or_insert(Some(c.proto));
+        }
+    }
+    fn walk<'a>(body: &'a [Stmt], out: &mut HashMap<&'a [u8], Option<usize>>) {
+        for stmt in body {
+            let values: &'a [Expr] = match stmt {
+                Stmt::Assign { targets, values } => {
+                    for (t, v) in targets.iter().zip(values) {
+                        if let Expr::Index(_, k) = t {
+                            put(k, v, out);
+                        }
+                    }
+                    values
+                }
+                Stmt::Local { values, .. } | Stmt::Return(values) => values,
+                _ => &[],
+            };
+            for v in values {
+                if let Expr::Table(fields) = v {
+                    for f in fields {
+                        if let Field::Keyed(k, v) = f {
+                            put(k, v, out);
+                        }
+                    }
+                }
+            }
+            stmt.bodies().iter().for_each(|b| walk(b, out));
+        }
+    }
+    let mut out = HashMap::default();
+    functions.iter().for_each(|f| walk(&f.body, &mut out));
+    out
 }
 
 // (a `return nil` says nothing against the others)
@@ -139,6 +205,32 @@ fn verb(name: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     })
 }
 
+// more of what a function does to what it's given
+const DOES: &[&[u8]] = &[
+    b"set", b"on", b"update", b"remove", b"destroy", b"delete", b"handle", b"apply", b"equip", b"unequip", b"register", b"unregister", b"toggle", b"show", b"hide", b"open", b"close", b"start", b"stop", b"send", b"give", b"take",
+    b"damage", b"check", b"validate", b"format", b"process", b"refresh", b"reset", b"clear", b"save", b"push", b"insert", b"track", b"attach", b"bind", b"connect", b"change", b"increment", b"kill", b"kick", b"ban",
+];
+
+// setPartColor: set, Part, Color
+fn words(name: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=name.len() {
+        let split = i == name.len()
+            || name[i] == b'_'
+            || name[i].is_ascii_uppercase() && (!name[i - 1].is_ascii_uppercase() || name.get(i + 1).is_some_and(u8::is_ascii_lowercase));
+        if split {
+            let word = &name[start..i];
+            let word = word.strip_prefix(b"_").unwrap_or(word);
+            if !word.is_empty() {
+                out.push(word);
+            }
+            start = i;
+        }
+    }
+    out
+}
+
 fn enumeration(e: &Expr) -> bool {
     match e {
         Expr::Global(g) => g == b"Enum",
@@ -150,11 +242,20 @@ fn enumeration(e: &Expr) -> bool {
 // functions whose result is still what went in
 const SAME: &[&[u8]] = &[b"tonumber", b"tostring", b"math.floor", b"math.ceil", b"math.round", b"math.abs", b"math.clamp", b"math.max", b"math.min", b"string.lower", b"string.upper", b"table.clone", b"table.freeze", b"table.unpack", b"unpack", b"assert"];
 
+const LISTS: &[&[u8]] = &[b"ipairs", b"table.insert", b"table.remove", b"table.concat", b"table.sort", b"table.unpack", b"table.find", b"unpack"];
+
 // types that say how a value is written, not what it is
 const PLAIN: &[&[u8]] = &[b"Vector3", b"Vector2", b"CFrame", b"Color3", b"UDim2", b"UDim", b"BrickColor", b"NumberRange", b"Rect", b"Ray", b"Region3", b"TweenInfo"];
 
 impl Collector<'_> {
+    fn wanted(&self, var: Var) -> bool {
+        self.open.is_none_or(|open| open[var.0].get(var.1 as usize) == Some(&true))
+    }
+
     fn clue(&mut self, var: Var, kind: &str, word: &[u8], n: usize) {
+        if !self.wanted(var) {
+            return;
+        }
         let learn = self.learn;
         // (being returned or tested says one thing about a parameter and another about a local)
         let own = matches!(kind, "ret" | "called" | "if" | "not" | "len" | "key") && self.functions[var.0].params.contains(&var.1);
@@ -175,7 +276,19 @@ impl Collector<'_> {
         }
     }
 
+    fn has(&mut self, var: Var, member: &[u8], method: bool) {
+        if self.wanted(var)
+            && let Some(found) = self.found[var.0].get_mut(var.1 as usize)
+            && found.members.len() < 24
+        {
+            found.members.insert((member.to_vec(), method));
+        }
+    }
+
     fn suggest(&mut self, var: Var, from: &str, rule: &str, name: Vec<u8>) {
+        if !self.wanted(var) {
+            return;
+        }
         let learn = self.learn;
         let Some(found) = self.found[var.0].get_mut(var.1 as usize) else { return };
         // (a private field's `_`, and the numbers of `part2`, say nothing outside where they were)
@@ -250,6 +363,15 @@ impl Collector<'_> {
                 self.clue((proto, p), "p:", &name, i + 1);
             }
             self.clue((proto, p), "param", b"", i + 1);
+            // (what's next to it: `min` and `max`)
+            for (j, &o) in f.params.iter().enumerate().filter(|o| o.0 != i) {
+                if let Some(name) = self.telling((proto, o)) {
+                    self.clue((proto, p), if j < i { "after:" } else { "before:" }, &name, 0);
+                }
+            }
+            if let Some(name) = self.protos[proto].clone() {
+                self.role((proto, p), &name, i);
+            }
         }
         for (l, &t) in f.types.iter().enumerate() {
             if t & 0x7f == 1 {
@@ -260,6 +382,30 @@ impl Collector<'_> {
             }
         }
         self.body(&f.body, At { proto, up, loops: 0 });
+    }
+
+    // what a function's name says about what it's given: setTransparency(p) and onPlayerAdded(p)
+    fn role(&mut self, p: Var, name: &[u8], i: usize) {
+        if !self.wanted(p) {
+            return;
+        }
+        let words = words(name);
+        let count = self.functions[p.0].params.len().min(4);
+        let (Some(first), Some(end)) = (words.first(), words.last()) else { return };
+        self.clue(p, "pv:", &first.to_ascii_lowercase(), i + 1);
+        if words.len() > 1 {
+            self.clue(p, "pn:", &end.to_ascii_lowercase(), i + 1);
+            let start = first.to_ascii_lowercase();
+            if VERBS.contains(&std::str::from_utf8(&start).unwrap_or_default()) || DOES.contains(&&start[..]) {
+                let rest = words[1..].concat();
+                let verb = String::from_utf8_lossy(&start).into_owned();
+                self.suggest(p, "fn:", &format!("{verb}#{}/{count}", i + 1), lower(&rest));
+                if words.len() > 2 {
+                    self.suggest(p, "fn1:", &format!("{verb}#{}/{count}", i + 1), lower(words[1]));
+                    self.suggest(p, "fnl:", &format!("{verb}#{}/{count}", i + 1), lower(end));
+                }
+            }
+        }
     }
 
     // a function made somewhere: `kind` and `word` say where
@@ -279,13 +425,19 @@ impl Collector<'_> {
         self.function(c.proto, &up);
     }
 
-    fn arguments(&mut self, name: Option<&[u8]>, func: Option<Var>, args: &[Expr], at: At) {
-        let callee = func.and_then(|v| self.made.get(&v).copied());
+    fn arguments(&mut self, name: Option<&[u8]>, func: Callee, args: &[Expr], at: At) {
+        let callee = match func {
+            Callee::Var(v) => self.made.get(&v).copied(),
+            Callee::Field(k) | Callee::Method(k) => self.fields.get(k).copied().flatten(),
+            Callee::Unknown => None,
+        };
+        let skip = usize::from(matches!(func, Callee::Method(_)));
         for (i, arg) in args.iter().enumerate() {
             // (what a function of the script's own is given)
             if let Some(proto) = callee
-                && let Some(&p) = self.functions[proto].params.get(i)
+                && let Some(&p) = self.functions[proto].params.get(i + skip)
                 && !matches!(arg, Expr::Closure(_))
+                && self.wanted((proto, p))
             {
                 if let Some(word) = self.word(arg, at) {
                     self.clue((proto, p), "u:", &word, 0);
@@ -297,12 +449,15 @@ impl Collector<'_> {
                 }
             }
             if let Some(v) = self.var(arg, at) {
+                if i == 0 && name.is_some_and(|n| LISTS.contains(&n)) {
+                    self.list(v);
+                }
                 match name {
                     Some(name) => self.clue(v, "a:", name, i + 1),
                     None => self.clue(v, "passed", b"", 0),
                 }
                 if let Some(proto) = callee
-                    && let Some(&p) = self.functions[proto].params.get(i)
+                    && let Some(&p) = self.functions[proto].params.get(i + skip)
                     && let Some(n) = self.telling((proto, p))
                 {
                     self.suggest(v, "", "param", n);
@@ -318,6 +473,12 @@ impl Collector<'_> {
     }
 
     fn compared(&mut self, op: BinOp, a: &Expr, b: &Expr, at: At) {
+        if let (Expr::Call { func, args, .. }, Expr::String(kind)) = (a, b)
+            && matches!(func.as_ref(), Expr::Global(g) if g == b"type" || g == b"typeof")
+            && let Some(v) = args.first().and_then(|a| self.var(a, at))
+        {
+            self.clue(v, "type:", kind, 0);
+        }
         let Some(v) = self.var(a, at) else { return };
         match (op, b) {
             (BinOp::And, _) => self.clue(v, "guard", b"", 0),
@@ -345,6 +506,9 @@ impl Collector<'_> {
                 }
                 b => {
                     if let Some(w) = self.word(b, at) {
+                        if matches!(op, BinOp::Eq | BinOp::Ne) {
+                            self.suggest(v, "", "equals", lower(&w));
+                        }
                         self.clue(v, if matches!(op, BinOp::Eq | BinOp::Ne) { "=v:" } else { "<v:" }, &w, 0);
                     }
                 }
@@ -358,9 +522,35 @@ impl Collector<'_> {
         }
     }
 
+    // a parameter that's gone through is a list, whatever is in it
+    fn list(&mut self, var: Var) {
+        if self.functions[var.0].params.contains(&var.1) && let Some(found) = self.found[var.0].get_mut(var.1 as usize) {
+            found.plain.get_or_insert_with(|| b"list".to_vec());
+        }
+    }
+
+    fn after_text(&mut self, v: Var, text: &[u8]) {
+        let text = text.strip_prefix(b"*").unwrap_or(text);
+        let word = text.split(|b| !b.is_ascii_alphanumeric()).rfind(|w| w.len() > 1).unwrap_or_default().to_ascii_lowercase();
+        if !word.is_empty() {
+            self.clue(v, "cat:", &word, 0);
+            // (`Score: ` and `score=` name what follows; `with ` doesn't)
+            if text.trim_ascii_end().last().is_some_and(|b| b":=".contains(b)) {
+                self.suggest(v, "", "text", word);
+            }
+        }
+    }
+
     fn stored(&mut self, value: &Expr, key: &[u8], at: At) {
         if let Some(v) = self.var(value, at) {
             self.clue(v, "s:", key, 0);
+            // (`__index` is what a class is for its objects, not what it's called)
+            if key.starts_with(b"__") {
+                if key == b"__index" && let Some(found) = self.found[v.0].get_mut(v.1 as usize) {
+                    found.plain.get_or_insert_with(|| b"class".to_vec());
+                }
+                return;
+            }
             let start = key.iter().position(|&b| b != b'_').unwrap_or(0);
             self.suggest(v, "", "stored", lower(&key[start..]));
         }
@@ -376,6 +566,7 @@ impl Collector<'_> {
             Expr::MethodCall { object, method, args, .. } => {
                 if let Some(v) = self.var(object, at) {
                     self.clue(v, "m:", method, 0);
+                    self.has(v, method, true);
                     if let Some(Expr::String(s)) = args.first() {
                         self.clue(v, "ms:", s, 0);
                     }
@@ -383,7 +574,17 @@ impl Collector<'_> {
                 // (a handler: which event says more than `Connect`)
                 let event = matches!(&method[..], b"Connect" | b"Once" | b"connect").then(|| last(object)).flatten();
                 self.expr(object, at);
-                self.arguments(Some(event.unwrap_or(method)), None, args, at);
+                self.arguments(Some(event.unwrap_or(method)), Callee::Method(method), args, at);
+                // `"{score} points"`, which is `("%* points"):format(score)`
+                if let Expr::String(text) = object.as_ref() && method == b"format" {
+                    let mut before = text.split(|&b| b == b'%');
+                    for arg in args {
+                        let Some(part) = before.next() else { break };
+                        if let Some(v) = self.var(arg, at) {
+                            self.after_text(v, part);
+                        }
+                    }
+                }
             }
             Expr::Call { func, args, .. } => {
                 let var = self.var(func, at);
@@ -392,7 +593,12 @@ impl Collector<'_> {
                 }
                 let name = self.called(func, at);
                 self.expr(func, at);
-                self.arguments(name.as_deref(), var, args, at);
+                let callee = match (var, func.as_ref()) {
+                    (Some(v), _) => Callee::Var(v),
+                    (_, Expr::Index(_, k)) if let Expr::String(k) = k.as_ref() => Callee::Field(k),
+                    _ => Callee::Unknown,
+                };
+                self.arguments(name.as_deref(), callee, args, at);
             }
             Expr::Binary(op, a, b) => {
                 self.compared(*op, a, b, at);
@@ -402,8 +608,7 @@ impl Collector<'_> {
                 if *op == BinOp::Concat
                     && let (Expr::String(s), Some(v)) = (a.as_ref(), self.var(b, at))
                 {
-                    let word = s.split(|b| !b.is_ascii_alphanumeric()).rfind(|w| w.len() > 1).unwrap_or_default().to_ascii_lowercase();
-                    self.clue(v, "cat:", &word, 0);
+                    self.after_text(v, s);
                 }
                 self.expr(a, at);
                 self.expr(b, at);
@@ -454,6 +659,7 @@ impl Collector<'_> {
         let table = self.var(t, at);
         if let (Some(t), Expr::String(k) | Expr::RuntimeKey(k)) = (table, k) {
             self.clue(t, kind, k, 0);
+            self.has(t, k, false);
         }
         if let Some(k) = self.var(k, at) {
             self.clue(k, "key", b"", 0);
@@ -477,6 +683,9 @@ impl Collector<'_> {
 
     // what a variable is made from
     fn given(&mut self, var: Var, e: &Expr, from: &str, at: At) {
+        if !self.wanted(var) {
+            return;
+        }
         match e {
             Expr::Nil => self.clue(var, from, b"nil", 0),
             Expr::Bool(b) => self.clue(var, from, if *b { b"true" } else { b"false" }, 0),
@@ -984,6 +1193,9 @@ impl Collector<'_> {
                 }
                 if let Some(v) = self.var(over, at) {
                     self.clue(v, "iterated", b"", 0);
+                    if how != b"pairs" {
+                        self.list(v);
+                    }
                 }
                 values.iter().for_each(|v| self.expr(v, at));
                 inner.loops += 1;
@@ -1005,7 +1217,11 @@ pub fn learn(functions: &[Function], protos: &[Option<Vec<u8>>], main: usize, sc
     let mut blank = functions.to_vec();
     blank.iter_mut().for_each(|f| f.names.iter_mut().for_each(|n| *n = None));
     crate::names::infer(&mut blank, protos, main, script);
-    let found = collect(&blank, protos, main, true);
+    let mut guessed = blank.clone();
+    let none = functions.iter().map(|f| vec![false; f.names.len()]).collect::<Vec<_>>();
+    crate::guess::guess(&mut guessed, &none, protos, main);
+    // (as the second round sees it, but for a variable's own name, which isn't a clue)
+    let found = collect(&guessed, protos, main, None);
     let text = |n: &Option<Vec<u8>>| n.as_ref().map_or("-".into(), |n| String::from_utf8_lossy(n).into_owned());
     let mut out = String::new();
     for (id, f) in functions.iter().enumerate() {
@@ -1014,7 +1230,7 @@ pub fn learn(functions: &[Function], protos: &[Option<Vec<u8>>], main: usize, sc
                 continue;
             }
             let plain = &found[id][l].plain;
-            out += &format!("{}\t{}\t{}\t={}\t{}\n", text(name), text(&blank[id].names[l]), if f.params.contains(&(l as u32)) { "p" } else { "v" }, text(plain), found[id][l].texts.join("\t"));
+            out += &format!("{}\t{}\t{}\t={}\t{}\t{}\n", text(name), text(&blank[id].names[l]), if f.params.contains(&(l as u32)) { "p" } else { "v" }, text(plain), text(&guessed[id].names[l]), found[id][l].texts.join("\t"));
         }
     }
     print!("{out}");

@@ -1,8 +1,8 @@
 local v1 = {}
-local length, v2, v3, v4, v5, v6 = select("#", 1), 2, 3, 4, 5, 6
-local length2 = select("#", 1, 2)
+local selectResult, v2, v3, v4, v5, v6 = select("#", 1), 2, 3, 4, 5, 6
+local selectResult2 = select("#", 1, 2)
 local function show()
-	print("b", length2, length, 6)
+	print("b", selectResult2, selectResult, 6)
 end
 show()
 for _ = 1, 1 do

@@ -8,19 +8,19 @@ local function counter(p1)
 		return v2
 	end
 end
-local v4, v5 = counter(2)
+local add, v4 = counter(2)
 for i = 1, 3 do
-	v4(i)
+	add(i)
 end
-local v6 = {}
+local parts = {}
 for v in string.gmatch("one two three", "%a+") do
 	if #v > 3 then
-		v6[#v6 + 1] = string.upper(v)
+		parts[#parts + 1] = string.upper(v)
 	else
-		v6[#v6 + 1] = v
+		parts[#parts + 1] = v
 	end
 end
 local function pick(...)
 	return select("#", ...), (select(2, ...))
 end
-print(v5(), table.concat(v6, ","), pick("a", "b", "c"))
+print(v4(), table.concat(parts, ","), pick("a", "b", "c"))

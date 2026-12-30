@@ -1,24 +1,24 @@
-local function kinds(key, p1)
+local function kinds(key, list)
 	if key == "a" then
-		table.insert(p1, 1)
+		table.insert(list, 1)
 	elseif key == "b" then
-		p1 = {2}
+		list = {2}
 	elseif key == "c" then
-		table.insert(p1, 3)
+		table.insert(list, 3)
 	else
 		print("other")
-		table.insert(p1, 4)
+		table.insert(list, 4)
 	end
-	return p1
+	return list
 end
-local function early(key, p2)
-	if key == "a" then
-		table.insert(p2, 1)
-		return p2
+local function early(p1, list)
+	if p1 == "a" then
+		table.insert(list, 1)
+		return list
 	end
 	print("rest")
-	table.insert(p2, 2)
-	return p2
+	table.insert(list, 2)
+	return list
 end
 for _, v in {"a", "b", "c", "d"} do
 	print(#kinds(v, {0}), #early(v, {0}))

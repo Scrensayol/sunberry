@@ -1,10 +1,10 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local function onCharacter(character)
-	local Humanoid = character:WaitForChild("Humanoid")
+local function onCharacter(player)
+	local Humanoid = player:WaitForChild("Humanoid")
 	Humanoid.Died:Connect(function()
-		print(character.Name, "died")
+		print(player.Name, "died")
 	end)
 end
 Players.PlayerAdded:Connect(function(player)

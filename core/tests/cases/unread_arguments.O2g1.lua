@@ -1,21 +1,21 @@
-local v1 = {}
-local v2 = 0
-local function report(amount, where, p3)
-	table.insert(v1, "report")
-	if p3 ~= "done" then
-		table.insert(v1, "not done")
+local parts = {}
+local v1 = 0
+local function report(amount, where, p2)
+	table.insert(parts, "report")
+	if p2 ~= "done" then
+		table.insert(parts, "not done")
 		return
 	end
-	v2 += amount
-	table.insert(v1, where)
+	v1 += amount
+	table.insert(parts, where)
 end
-local v4 = {amount = 3, where = "here"}
+local v3 = {amount = 3, where = "here"}
 local function finish()
 	report(3, "here", "done")
 	report()
 	report()
 end
-report(v4.amount, v4.where, "done")
-report(v4.amount, v4.where)
-report(v4.amount, v4.where)
-print(v2, table.concat(v1, ","))
+report(v3.amount, v3.where, "done")
+report(v3.amount, v3.where)
+report(v3.amount, v3.where)
+print(v1, table.concat(parts, ","))

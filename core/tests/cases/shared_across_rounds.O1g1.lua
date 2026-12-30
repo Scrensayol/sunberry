@@ -1,33 +1,33 @@
 local v1 = {}
 local function run(p2)
-	local v3 = 0
-	local v4 = {}
+	local count = 0
+	local v3 = {}
 	repeat
-		v3 += 1
-		v4 = {}
-		local v5 = v3
+		count += 1
+		v3 = {}
+		local v4 = count
 		table.insert(v1, function()
-			table.insert(v4, v5)
-			return #v4
+			table.insert(v3, v4)
+			return #v3
 		end)
-		if v5 ~= 2 then
-			table.insert(v4, v5)
+		if v4 ~= 2 then
+			table.insert(v3, v4)
 		end
-	until #v4 == 0 or p2 < v3
-	return v3
+	until #v3 == 0 or p2 < count
+	return count
 end
 print(run(5), v1[1](), v1[1](), v1[2]())
-local v6 = {}
+local v5 = {}
 for i = 1, 3 do
-	local v7
+	local v6
 	repeat
-		v7 = i * 10
-		table.insert(v6, function()
-			v7 += 1
-			return v7
+		v6 = i * 10
+		table.insert(v5, function()
+			v6 += 1
+			return v6
 		end)
-	until #v6 % 2 == 0
+	until #v5 % 2 == 0
 end
-for _, v in v6 do
+for _, v in v5 do
 	print(v())
 end

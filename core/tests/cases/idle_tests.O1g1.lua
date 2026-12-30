@@ -1,23 +1,23 @@
 local v1 = {flag = false}
 local function f(p2, p3)
-	local v4 = 0
+	local count = 0
 	while true do
-		v4 += 1
+		count += 1
 		local flag = v1.flag
-		local v5 = p2
-		if not v5 then
+		local v4 = p2
+		if not v4 then
 			local flag2 = v1.flag
-			v5 = "s"
+			v4 = "s"
 		end
-		if v5 then
+		if v4 then
 			v1.flag = type(p2) == "string"
 			print("set", v1.flag)
 		end
-		if p3 <= v4 then
+		if p3 <= count then
 			break
 		end
-		return v4
+		return count
 	end
-	return v4
+	return count
 end
 print(f(nil, 3), f("x", 1), v1.flag)

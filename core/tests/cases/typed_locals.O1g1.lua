@@ -1,24 +1,24 @@
-local function total(p1, p2, p3)
-	local sum = 0
-	local v4 = p3 .. "!"
-	local v5 = {}
+local function total(list, p1, p2)
+	local count = 0
+	local v3 = p2 .. "!"
+	local v4 = {}
 	local createResult = vector.create(1, 2, 3)
-	for k, v in p1 do
-		sum += v.count * (p2 or 1)
-		v5[k] = v.count > 1
+	for k, v in list do
+		count += v.count * (p1 or 1)
+		v4[k] = v.count > 1
 	end
-	local function show(sum2, ...)
-		return v4 .. sum2, sum2 < sum
+	local function show(count2, ...)
+		return v3 .. count2, count2 < count
 	end
-	local v7 = function(p6)
-		return tostring(p6)
+	local v6 = function(p5)
+		return tostring(p5)
 	end
 	local createResult2 = buffer.create(4)
-	local thread = coroutine.create(function()
+	local co = coroutine.create(function()
 	end)
-	local name = p1[1].name
+	local name = list[1].name
 	print(name, nil)
-	print(show(sum), v7(1), #v5, createResult.x, buffer.len(createResult2), coroutine.status(thread))
-	return sum
+	print(show(count), v6(1), #v4, createResult.x, buffer.len(createResult2), coroutine.status(co))
+	return count
 end
 print(total({{name = "a", count = 2}}, nil, "t"))

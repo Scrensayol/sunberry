@@ -8,29 +8,29 @@ local function classify(p1)
 	end
 	return "odd"
 end
-local function sumUntil(p2)
-	local v3, v4 = 0, 1
-	while v3 < p2 do
-		v3 += v4
-		v4 += 1
+local function sumUntil(predicate)
+	local count, i = 0, 1
+	while count < predicate do
+		count += i
+		i += 1
 	end
-	return v3, v4
+	return count, i
 end
-local function firstPrimeAfter(p5)
-	local v6 = p5
+local function firstPrimeAfter(p2)
+	local v3 = p2
 	repeat
-		v6 += 1
-		local v7 = v6 > 1
-		for i = 2, math.floor(math.sqrt(v6)) do
-			if v6 % i == 0 then
-				v7 = false
+		v3 += 1
+		local v4 = v3 > 1
+		for i = 2, math.floor(math.sqrt(v3)) do
+			if v3 % i == 0 then
+				v4 = false
 				break
 			end
 		end
-	until v7
-	return v6
+	until v4
+	return v3
 end
-local v8 = {}
+local v5 = {}
 for _, v in ipairs({
 	"a",
 	"b",
@@ -42,9 +42,9 @@ for _, v in ipairs({
 	if v == "c" then
 		continue
 	end
-	v8[v] = (v8[v] or 0) + 1
+	v5[v] = (v5[v] or 0) + 1
 end
-for k, v in pairs(v8) do
+for k, v in pairs(v5) do
 	print(k, v, classify(v))
 end
 for i = 10, 1, -3 do

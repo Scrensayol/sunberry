@@ -3,34 +3,34 @@ local v1 = {
 	"-3.5" .. #"\r\t\011\012\007\008"
 }
 local v2 = not true
-local v3 = 0
+local count = 0
 repeat
-	v3 += 1
+	count += 1
 	if string.len("single") > select("#", ...) then
 	end
-until v3 >= 4
-local v4 = {}
+until count >= 4
+local v3 = {}
 for i = 1, 4 do
-	local v5 = i * 2
-	v4[i] = function(p6)
-		v5 += p6
-		return i + v5
+	local v4 = i * 2
+	v3[i] = function(p5)
+		v4 += p5
+		return i + v4
 	end
 end
-out("L12", v4[1](1), v4[1](1), v4[4](2))
-local v7 = {}
-local v8 = 0
-while v8 < 4 do
-	v8 += 1
-	local v9 = v8 * 10
-	if v8 ~= 2 then
-		v7[v8] = function()
-			v9 += 1
-			return v9, v8
+out("L12", v3[1](1), v3[1](1), v3[4](2))
+local v6 = {}
+local count2 = 0
+while count2 < 4 do
+	count2 += 1
+	local v7 = count2 * 10
+	if count2 ~= 2 then
+		v6[count2] = function()
+			v7 += 1
+			return v7, count2
 		end
 	end
 end
-out("L13", v7[1](), v7[1](), v7[4] and v7[4](), v8)
+out("L13", v6[1](), v6[1](), v6[4] and v6[4](), count2)
 if nil or true or 0 or math.huge or not "s" then
 	if "hello" >= ("back\\slash" .. "AA"):lower() then
 	end

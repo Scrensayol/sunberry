@@ -45,9 +45,9 @@ local function classify(p7)
 	if matchResult then
 		return "word " .. matchResult
 	end
-	local matchResult2 = string.match(p7, "^%p")
-	if matchResult2 then
-		return "symbol " .. matchResult2
+	local name = string.match(p7, "^%p")
+	if name then
+		return "symbol " .. name
 	end
 	return "other"
 end
@@ -56,14 +56,14 @@ local function lookup(p9, p10)
 	local v11 = p9[p10]
 	return if v11 then v11 .. "!" else "missing"
 end
-local v12 = {a = "x", b = "y"}
-print(lookup(v12, "a"), lookup(v12, "z"))
-local v13 = 0
+local target = {a = "x", b = "y"}
+print(lookup(target, "a"), lookup(target, "z"))
+local v12 = 0
 while true do
-	local v14 = v13 < 3 and v13
-	if not v14 then
+	local v13 = v12 < 3 and v12
+	if not v13 then
 		break
 	end
-	v13 = v14 + 1
+	v12 = v13 + 1
 end
-print("count", v13)
+print("count", v12)

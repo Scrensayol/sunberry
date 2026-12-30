@@ -19,10 +19,10 @@ end
 X = curve({1})
 print(hasKeys({X = 1, Y = 2, Z = 3}), hasKeys({}))
 X = nil
-local function find(p2, p3)
+local function find(list, p2)
 	for _ = 1, 1 do
-		for _, v in p2 do
-			if v > 10 and p3 then
+		for _, v in list do
+			if v > 10 and p2 then
 				print("big", v)
 				return found
 			end

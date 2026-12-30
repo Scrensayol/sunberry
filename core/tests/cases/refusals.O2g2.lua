@@ -108,11 +108,11 @@ end
 print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), hasKeys({Y = curve({1, 2})}))
 local flag = count > 3
 local print2 = print
-local count2 = count
-local check2 = check(tree, "quote")
-local check3 = check(tree, "table")
-local v1 = false
-print2(count2, check2, check3, "outside doc")
+local v1 = count
+local checkResult = check(tree, "quote")
+local checkResult2 = check(tree, "table")
+local v2 = false
+print2(v1, checkResult, checkResult2, "outside doc")
 print(
 	pick({payload = {kind = 2}, price = 7}),
 	pick({payload = 1, request = {kind = 5}, price = 8}),

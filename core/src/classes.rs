@@ -83,6 +83,11 @@ impl Classes {
     }
 }
 
+// The only type of Roblox's an object with these members can be
+pub fn only(members: &HashSet<Member>) -> Option<&'static str> {
+    classes().with(members, None)
+}
+
 // The types of the variables asked about that can be told. `params`: those of each function
 pub fn types(facts: &Facts, asked: &HashSet<Var>, params: &dyn Fn(usize) -> Vec<u32>) -> HashMap<Var, &'static str> {
     let classes = classes();

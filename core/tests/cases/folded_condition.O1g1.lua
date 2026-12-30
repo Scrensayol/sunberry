@@ -1,23 +1,23 @@
-local v1 = {}
-local function check(checkArgs)
-	table.insert(v1, "check " .. tostring(checkArgs))
-	return checkArgs ~= nil and checkArgs ~= ""
+local parts = {}
+local function check(p1)
+	table.insert(parts, "check " .. tostring(p1))
+	return p1 ~= nil and p1 ~= ""
 end
 local v2 = setmetatable({}, {
 	__tostring = function()
-		table.insert(v1, "tostring")
+		table.insert(parts, "tostring")
 		return "text"
 	end
 })
-local function wrap(callback, checkArgs, p3)
-	return if check(checkArgs) then callback .. tostring(checkArgs) .. (check(p3) and p3 or "") else ""
+local function wrap(p3, value, p4)
+	return if check(value) then p3 .. tostring(value) .. (check(p4) and p4 or "") else ""
 end
-local function line(checkArgs)
-	return "<" .. wrap(" ", checkArgs) .. ">"
+local function line(p5)
+	return "<" .. wrap(" ", p5) .. ">"
 end
-local function lines(text, checkArgs)
-	return {wrap("a ", text), line(checkArgs), wrap("b ", checkArgs, "!")}
+local function lines(text, p6)
+	return {wrap("a ", text), line(p6), wrap("b ", p6, "!")}
 end
 print(line(v2), line(""), line(nil))
 print(table.concat(lines(v2, 5), "|"))
-print(table.concat(v1, " "))
+print(table.concat(parts, " "))

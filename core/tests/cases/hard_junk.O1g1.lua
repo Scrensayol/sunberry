@@ -1,27 +1,27 @@
-local v1 = {}
-local function tap(p2, tapHandler)
-	table.insert(v1, p2)
-	return tapHandler
+local parts = {}
+local function tap(p1, tapCallback)
+	table.insert(parts, p1)
+	return tapCallback
 end
-local function clamp(value, p3, p4)
-	if value < p3 then
-		return p3
-	elseif p4 < value then
-		return p4
+local function clamp(value, min, max)
+	if value < min then
+		return min
+	elseif max < value then
+		return max
 	end
 	return value
 end
-local function guard(p5)
-	if not p5 then
+local function guard(p2)
+	if not p2 then
 		return
 	end
 end
-local value = 0
-local function bump(p6)
-	value += p6
+local v3 = 0
+local function bump(p4)
+	v3 += p4
 end
-local promise = tap("l", 1) + tap("r", 2) * tap("m", 3)
-local promise2 = tap("p", false) and tap("q", 1) or tap("z", 2)
+local v5 = tap("l", 1) + tap("r", 2) * tap("m", 3)
+local v6 = tap("p", false) and tap("q", 1) or tap("z", 2)
 local v7 = {}
 v7[tap("ck", "count")] = (v7.count or 0) + tap("cv", 1)
 for i = -2, 12, 5 do
@@ -33,14 +33,14 @@ guard("yes")
 local function scaled(p8)
 	return clamp(p8 * 2, 1, 9)
 end
-while clamp(promise, 0, 5) == 5 and scaled(3) > 4 do
+while clamp(v5, 0, 5) == 5 and scaled(3) > 4 do
 	print("both")
 	break
 end
-while not (value > 0) do
-	value -= clamp(value, 1, 7)
-	if value % 3 == 0 then
+while not (v3 > 0) do
+	v3 -= clamp(v3, 1, 7)
+	if v3 % 3 == 0 then
 		break
 	end
 end
-print(promise, promise2, v7.count, value, table.concat(v1, ","))
+print(v5, v6, v7.count, v3, table.concat(parts, ","))

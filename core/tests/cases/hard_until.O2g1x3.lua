@@ -21,60 +21,60 @@ repeat
 	end
 until v5 > 10
 print("rounds", v4)
-local v7 = {}
-local v8 = 0
+local parts = {}
+local v7 = 0
 repeat
-	v8 += 1
-	local v9 = v8 % 2 == 1
-	if not v9 then
-		v7[#v7 + 1] = v8
+	v7 += 1
+	local v8 = v7 % 2 == 1
+	if not v8 then
+		parts[#parts + 1] = v7
 	end
-until v8 >= 9 or not v9 and v8 > 6
-print(table.concat(v7, ","), v8)
-local v10 = {}
-local v11 = 0
+until v7 >= 9 or not v8 and v7 > 6
+print(table.concat(parts, ","), v7)
+local parts2 = {}
+local v9 = 0
 repeat
-	v11 += 1
-	local v12 = 0
-	local v13 = 0
+	v9 += 1
+	local v10 = 0
+	local v11 = 0
 	repeat
-		v12 += 1
-		local v14 = v11 * v12
-		if v14 > 6 then
+		v10 += 1
+		local v12 = v9 * v10
+		if v12 > 6 then
 			break
 		end
-		v13 += 1
-	until v14 % 4 == 0
-	v10[#v10 + 1] = `{v11}:{v12}:{v13}`
-until v13 == 0 or v11 == 5
-print(table.concat(v10, " "))
-local v15 = {}
-local v16 = 0
-while v16 < 3 do
-	v16 += 1
-	local v17 = v16
+		v11 += 1
+	until v12 % 4 == 0
+	parts2[#parts2 + 1] = `{v9}:{v10}:{v11}`
+until v11 == 0 or v9 == 5
+print(table.concat(parts2, " "))
+local v13 = {}
+local count = 0
+while count < 3 do
+	count += 1
+	local v14 = count
 	repeat
-		local v18 = v17 * 100
-		v15[#v15 + 1] = function()
-			return v18 + v17
+		local v15 = v14 * 100
+		v13[#v13 + 1] = function()
+			return v15 + v14
 		end
-		v17 -= 1
-	until v17 <= v16 - 2
+		v14 -= 1
+	until v14 <= count - 2
 end
-local v19 = {}
-for k, v in v15 do
-	v19[k] = v()
+local parts3 = {}
+for k, v in v13 do
+	parts3[k] = v()
 end
-print(table.concat(v19, ","))
-local args = {n = 0}
+print(table.concat(parts3, ","))
+local v16 = {n = 0}
 local function step()
-	args.n += 3
-	return args.n
+	v16.n += 3
+	return v16.n
 end
-local v20 = {}
+local parts4 = {}
 repeat
-	local n = args.n
-	v20[#v20 + 1] = n
-	args.n += 3
-until args.n > 10 and n > 5
-print(table.concat(v20, ","), args.n)
+	local n = v16.n
+	parts4[#parts4 + 1] = n
+	v16.n += 3
+until v16.n > 10 and n > 5
+print(table.concat(parts4, ","), v16.n)

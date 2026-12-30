@@ -63,9 +63,9 @@ local function f1(x, y)
 	return 1
 end
 local function f2(x, y)
-	local v4, v5 = two(y)
-	x = v4
-	y = v5
+	local ok, v4 = two(y)
+	x = ok
+	y = v4
 	return y
 end
 local function f3(x, y)
@@ -81,20 +81,20 @@ if (if d % 2 == 0 then 1 else a) * f3(d, d) < f2(b, a) - d then
 	f2(if a < d then (if a == c then c else -3) else c, d)
 	a = (b + 1) % 97
 else
-	local v6 = if a % 2 == 0 then 1 else 2 - (if d < d then a else d)
+	local v5 = if a % 2 == 0 then 1 else 2 - (if d < d then a else d)
 end
 b = (f3(6 - c, f3(b, d)) + d) % 997
 print(-3, if c ~= b then f3(d, 1) else b - d)
 local l9029 = f1(c, a) - b - d
 f2(3, b)
-local v7, v8 = two(if c % 2 == 0 then d else l9029)
-local v9 = v7
-d = (v8 - (b == l9029 and l9029 or 2)) % 997
+local ok, v6 = two(if c % 2 == 0 then d else l9029)
+local v7 = ok
+d = (v6 - (b == l9029 and l9029 or 2)) % 997
 local print2 = print
 f2(b, d)
-local v10, v11 = two(c)
-local v12 = v10
-print2(v11, a)
+local ok2, v8 = two(c)
+local v9 = ok2
+print2(v8, a)
 local x = if b % 2 == 0 then a else b
 log[#log + 1] = 0
 local l4798 = (if x == x then (if x % 2 == 0 then 4 else 2) else x) * a
@@ -106,50 +106,50 @@ print(2, b % 2 == 0 and b < b and f1(a, b) or c - 2)
 b = a % 997
 c = f1(#T.list, d <= a and f1(b, d) or f0(d, b)) % 997
 local print3 = print
-local v13
-local v14 = d % 2 == 0 or d % 2 == 0
-if v14 then
+local v10
+local v11 = d % 2 == 0 or d % 2 == 0
+if v11 then
 	log[#log + 1] = 0
-	v13 = if c == c then (if c % 2 == 0 then 8 else 2) else c
-	v14 = v13
+	v10 = if c == c then (if c % 2 == 0 then 8 else 2) else c
+	v11 = v10
 end
-local v15 = not v14
-if v15 then
+local v12 = not v11
+if v12 then
 	log[#log + 1] = b - b
-	local v16 = not (b ~= 2 and b == b)
-	if not v16 then
-		local v17 = b % 2 ~= 0
-		if not v17 then
-			v13 = b
-			v17 = false
+	local v13 = not (b ~= 2 and b == b)
+	if not v13 then
+		local v14 = b % 2 ~= 0
+		if not v14 then
+			v10 = b
+			v14 = false
 		end
-		local v18 = v17
-		if v18 then
-			v13 = 2
-			v18 = false
+		local v15 = v14
+		if v15 then
+			v10 = 2
+			v15 = false
 		end
-		v16 = v18
+		v13 = v15
 	end
-	v15 = v16
+	v12 = v13
 end
-if v15 then
-	v13 = b
+if v12 then
+	v10 = b
 end
-print3(v13, f3(d, c) - (if b % 2 == 0 then b else c))
+print3(v10, f3(d, c) - (if b % 2 == 0 then b else c))
 if b == 5 then
 	T.n = (T.n + b) % 11
 end
 f2(if c % 2 == 0 then a else a, b)
-local v19, v20 = two(b - d)
-local v21 = v19
-c = v20 % 997
+local ok3, v16 = two(b - d)
+local v17 = ok3
+c = v16 % 997
 print(f1(f2(b, c), f0(b, d)), f0(math.abs(d), if b < d then c else a))
 a = (if c * 6 == f3(c, b) then a else a) % 997
 if a % 2 == 0 or f2(a, a) < f1(d, a) then
 	log[#log + 1] = b
 end
 local print4 = print
-local v22 = c
+local v18 = c
 log[#log + 1] = 0
-print4(v22, f3(b, 2))
+print4(v18, f3(b, 2))
 print(a, b, c, d, g, T.n, #log, log[1], log[#log])

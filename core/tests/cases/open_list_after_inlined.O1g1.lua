@@ -1,11 +1,11 @@
-local v1 = 0
-local function bump(p2)
-	v1 += p2
-	return v1
+local count = 0
+local function bump(p1)
+	count += p1
+	return count
 end
-local function items(p3)
-	local v4 = {p3 * 2, if rawequal(p3, 0) then 7 else bump(5), math.modf(p3 + 0.5)}
-	return v4
+local function items(p2)
+	local v3 = {p2 * 2, if rawequal(p2, 0) then 7 else bump(5), math.modf(p2 + 0.5)}
+	return v3
 end
-local itemsResult = items(3)
-print(#itemsResult, itemsResult[1], itemsResult[2], itemsResult[3], itemsResult[4], v1)
+local items2 = items(3)
+print(#items2, items2[1], items2[2], items2[3], items2[4], count)

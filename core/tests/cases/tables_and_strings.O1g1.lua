@@ -15,12 +15,12 @@ v2.volume = 0.8
 v2.keybinds = {jump = "Space", sprint = "LeftShift"}
 v2.tags = {"fast", "quiet"}
 v2[10] = "ten"
-local v3, v4 = minMax(4, 8, 15, 16, 23, 42)
-local formatResult = `range {v3}..{v4}, volume {v2.volume * 100}%`
+local huge, v3 = minMax(4, 8, 15, 16, 23, 42)
+local formatResult = `range {huge}..{v3}, volume {v2.volume * 100}%`
 print(formatResult, #v2.tags, v2.keybinds.jump, v2[10])
-local v5 = {}
+local v4 = {}
 for i, keybind in pairs(v2.keybinds) do
-	v5[#v5 + 1] = i .. "=" .. keybind
+	v4[#v4 + 1] = i .. "=" .. keybind
 end
-table.sort(v5)
-print(table.concat(v5, ", "):upper())
+table.sort(v4)
+print(table.concat(v4, ", "):upper())

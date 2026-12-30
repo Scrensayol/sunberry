@@ -1,22 +1,22 @@
 local v1 = {}
 local v2 = {}
-function v2.fetch(url, p3, p4, p5)
-	local v6 = function()
-		p3()
+function v2.fetch(p3, p4, p5, p6)
+	local v7 = function()
 		p4()
 		p5()
+		p6()
 	end
-	local v7 = v6
-	if url then
-		local stop = v2.watch(url)
-		v7 = function()
+	local value = v7
+	if p3 then
+		local stop = v2.watch(p3)
+		value = function()
 			stop()
-			v6()
-			v1[url] = nil
+			v7()
+			v1[p3] = nil
 		end
-		v1[url] = v7
+		v1[p3] = value
 	end
-	return v7
+	return value
 end
 function v2.watch(p8)
 	return function()

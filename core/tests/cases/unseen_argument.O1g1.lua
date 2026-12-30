@@ -1,6 +1,6 @@
 local function negated(_, _, p1)
 	local v2 = -p1
-	local lowerResult = ("nil"):lower()
+	local lower = ("nil"):lower()
 	return 7
 end
 local function compared(p3)
@@ -11,8 +11,8 @@ local function named(kind)
 	local isText = kind == "text"
 	return #("abc" .. (if isText then "x" else "yz"))
 end
-local v5 = {count = 2}
-local negatedResult = negated(true, v5, 15)
+local state = {count = 2}
+local negatedResult = negated(true, state, 15)
 negatedResult //= 2
-print(negatedResult, math.max(compared(math.min(0.1, 127)), v5.count))
+print(negatedResult, math.max(compared(math.min(0.1, 127)), state.count))
 print(named("text"), named("other"), named(nil))

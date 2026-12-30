@@ -1,14 +1,14 @@
-local v1 = 0
+local count = 0
 local function bump()
-	v1 += 1
+	count += 1
 	for _ = 1, 1 do
-		return v1
+		return count
 	end
 end
 if __rosetta then
 	return
 end
-local v2 = function()
+local v1 = function()
 	print(bump(), bump())
 end
-local v3 = v2()
+local v2 = v1()

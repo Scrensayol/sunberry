@@ -17,14 +17,14 @@ end
 local print2 = print
 local v1 = out[2]
 local t = {1, {2, {3}}}
-local most
+local v2
 if type(t) ~= "table" then
-	most = 0
+	v2 = 0
 else
-	local most2 = 0
+	local most = 0
 	for _, v in t do
-		most2 = math.max(most2, depth(v))
+		most = math.max(most, depth(v))
 	end
-	most = most2 + 1
+	v2 = most + 1
 end
-print2(v1, most)
+print2(v1, v2)

@@ -3,8 +3,8 @@ local function bump()
 	v1 = 42
 	return -100
 end
-local function id(p2)
-	return p2
+local function id(value)
+	return value
 end
 print(math.max(id(v1), bump()), v1)
 v1 = 7

@@ -16,41 +16,41 @@ local function rawget(p2, p3, p4)
 	end
 	return v5, v6
 end
-local function v20(p9, p10)
+local function v18(p9, p10)
 	local v11 = p10
 	if p9 then
 		local v12 = {}
 		local v13 = 5
-		local v14 = function()
+		local value = function()
 			v11 += v13
 			v13 += 1
 			return v11 + v13
 		end
-		v12[1] = v14
+		v12[1] = value
 		v11 -= 7
-		local v15 = 10
-		local v16 = function()
-			v11 += v15
-			v15 += 1
-			return v11 + v15
+		local v14 = 10
+		local value2 = function()
+			v11 += v14
+			v14 += 1
+			return v11 + v14
 		end
-		v12[2] = v16
+		v12[2] = value2
 		v11 -= 7
 		local print2 = print
 		print2("counters", v12[1](), v12[2](), v12[1](), v11)
 	else
-		local v17 = v11
-		local v18 = tostring(v17)
-		v11 = v18
+		local v15 = v11
+		local v16 = tostring(v15)
+		v11 = v16
 		local print2 = print
-		local v19 = v11
-		print2("off", v19)
+		local v17 = v11
+		print2("off", v17)
 	end
 	return v11
 end
-local function getmetatable(p21, p22)
-	for i, v in ipairs(p21) do
-		if v == p22 then
+local function getmetatable(list, p19)
+	for i, v in ipairs(list) do
+		if v == p19 then
 			if not (i > 1) then
 				break
 			end
@@ -61,52 +61,52 @@ local function getmetatable(p21, p22)
 	print("not late")
 	return nil
 end
-local function v24(p23)
-	return p23 * 3
+local function v21(p20)
+	return p20 * 3
 end
 for i = 1, 3 do
+	local v22
+	local v23
+	local v24
 	local v25
-	local v26
-	local v27
-	local v28
-	local v29 = i < 3
-	if v29 then
-		v25 = v24
-		v29 = v25
+	local v26 = i < 3
+	if v26 then
+		v22 = v21
+		v26 = v22
 	end
-	local v30 = not v29
-	if not v30 then
-		v26 = tostring
-		v27 = error
-		v28 = v26
-		local v31 = v25
-		if v31 then
-			function v28(...)
-				v1[#v1 + 1] = v25
-				return v26(v25(...))
+	local v27 = not v26
+	if not v27 then
+		v23 = tostring
+		v24 = error
+		v25 = v23
+		local v28 = v22
+		if v28 then
+			function v25(...)
+				v1[#v1 + 1] = v22
+				return v23(v22(...))
 			end
-			v31 = false
+			v28 = false
 		end
-		v30 = v31
+		v27 = v28
 	end
-	if v30 then
+	if v27 then
 		local tostring2 = tostring
-		v27 = error
-		v28 = tostring2
+		v24 = error
+		v25 = tostring2
 	end
-	local v32 = v27
+	local v29 = v24
 	if #v1 > 4 then
-		v32 = function(p33)
-			return "handled " .. tostring(p33)
+		v29 = function(p30)
+			return "handled " .. tostring(p30)
 		end
 	end
-	local v34 = v28
-	local v35 = v32
-	print(v34(i), pcall(v35, "x" .. i))
+	local v31 = v25
+	local v32 = v29
+	print(v31(i), pcall(v32, "x" .. i))
 end
 local print2 = print
-local functionResult = v20(true, 129)
-local v36 = tostring(130)
-print("off", v36)
-print2(functionResult, v36)
+local functionResult = v18(true, 129)
+local value = tostring(130)
+print("off", value)
+print2(functionResult, value)
 print(getmetatable({1, 2, 3, 4}, 4), getmetatable({5, 6}, 5), getmetatable({}, 1))

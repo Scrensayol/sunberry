@@ -1,7 +1,7 @@
 local function f0(x, y)
-	local v1, v2 = two(T:m((if y == x then x else y) + 1))
-	x = v1
-	y = v2
+	local ok, v1 = two(T:m((if y == x then x else y) + 1))
+	x = ok
+	y = v1
 	x = y % 997
 	if not x % 2 == 0 then
 		if (if y % 2 == 0 then -2 else x) - 8 == y then

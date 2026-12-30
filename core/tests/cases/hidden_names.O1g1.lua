@@ -20,17 +20,17 @@ local function both()
 	end
 	return madeResult, made(6)
 end
-local function last(p5)
-	local function done(p6)
-		return p5 < p6
+local function last(player)
+	local function done(p5)
+		return player < p5
 	end
-	local v7 = 0
+	local count = 0
 	repeat
-		v7 += 1
+		count += 1
 		local function step()
-			return v7 * 2
+			return count * 2
 		end
 	until done(step())
-	return v7, debug.info(done, "n")
+	return count, debug.info(done, "n")
 end
 print(made(1), outer(), both(), last(5))

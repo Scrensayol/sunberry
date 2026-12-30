@@ -1,17 +1,17 @@
-local function isZero(p1)
-	return p1 == 0
+local function isZero(value)
+	return value == 0
 end
-local function safeInv(p2)
-	if isZero(p2) then
+local function safeInv(value)
+	if isZero(value) then
 		return 0
 	end
-	return 1 / p2
+	return 1 / value
 end
-local function invAll(p3)
-	local v4 = {}
-	for k, v in p3 do
-		v4[k] = safeInv(v)
+local function invAll(list)
+	local v1 = {}
+	for k, v in list do
+		v1[k] = safeInv(v)
 	end
-	return v4
+	return v1
 end
 print(table.concat(invAll({2, 0, 4}), ","))

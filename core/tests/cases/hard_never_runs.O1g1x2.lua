@@ -15,32 +15,32 @@ end
 out("L1", v5, a11, v2, v3, nil, v4)
 local v8 = out
 local v9 = "L4"
-local sign
-sign = math.sign(-1)
-v8(v9, -sign ^ 3)
+local v10
+v10 = math.sign(-1)
+v8(v9, -v10 ^ 3)
 if `v={false}{-(0 / 0)}` ~= tostring(123456789.125) then
 end
-local v10 = 0
-if v10 < 3 then
+local v11 = 0
+if v11 < 3 then
 end
-local v11 = not not (select("#", ...) < select("#", ...))
-out("L5", v10)
+local v12 = not not (select("#", ...) < select("#", ...))
+out("L5", v11)
 local function f39(_, _, _)
 	return false
 end
-out("L6", v10)
-local v12 = {tostring(false), ""}
-local v13 = tostring(string.len(v12[1]))
-local v14 = select("#", ...) <= 4294967296
+out("L6", v11)
+local v13 = {tostring(false), ""}
+local v14 = tostring(string.len(v13[1]))
+local v15 = select("#", ...) <= 4294967296
 local function f65()
 	return tostring("-3.5" < "{braces}"), 1 + math.ceil(100)
 end
-out("L12", v14, false, v12)
+out("L12", v15, false, v13)
 local function va67(...)
-	local length = select("#", ...)
+	local argCount = select("#", ...)
 	local args = table.pack(...)
-	local v15, v16 = ...
-	return length, args.n, v15, v16, select(-1, ...)
+	local indexA, v16 = ...
+	return argCount, args.n, indexA, v16, select(-1, ...)
 end
 local function fwd68(...)
 	return va67(...)

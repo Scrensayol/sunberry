@@ -20,9 +20,9 @@ end
 local function f1(x, y)
 	if y <= f0(y - y, -3 + y) then
 		g += y % 5
-		local v1, v2 = two(f0(nil, f0(nil, f0(f0(nil, x), y))))
+		local ok, v1 = two(f0(nil, f0(nil, f0(f0(nil, x), y))))
+		y = ok
 		y = v1
-		y = v2
 	else
 		T.n = (T.n + x) % 11
 	end
@@ -49,13 +49,13 @@ local function f2(x, y)
 			x = y % 997
 		end
 	elseif x % 2 == 0 then
-		local v3, v4 = two(f1(f1(f1(y, 4), f1(y, y)), T.n))
-		y = v3
-		x = v4
+		local ok, v2 = two(f1(f1(f1(y, 4), f1(y, y)), T.n))
+		y = ok
+		x = v2
 	elseif f0(nil, x) ~= #T.list and y ~= f0(nil, y) then
 		if y % 2 == 0 then
-			local v5 = f1(if y < -3 then 2 else 4, f1(x, 1))
-			local v6 = y == 6 and y or y
+			local v3 = f1(if y < -3 then 2 else 4, f1(x, 1))
+			local v4 = y == 6 and y or y
 			return f0(nil, f0(nil, x))
 		end
 	else
@@ -64,18 +64,18 @@ local function f2(x, y)
 	end
 	y = 995
 	g += 2
-	local v7 = 0
+	local v5 = 0
 	g += 0
-	return v7 * 0
+	return v5 * 0
 end
 local function f3(x, y)
-	local v8 = if y > 0 then (if x % 2 == 0 then 0 else -1) else f1(x, y)
-	local v9 = f1
-	local v10 = if x < y then x else y
+	local v6 = if y > 0 then (if x % 2 == 0 then 0 else -1) else f1(x, y)
+	local v7 = f1
+	local v8 = if x < y then x else y
 	g += 3
-	local v11, v12 = two(v8 + v9(v10, 0))
-	y = v11
-	y = v12
+	local ok, v9 = two(v6 + v7(v8, 0))
+	y = ok
+	y = v9
 	return f1(f0(nil, x), x * x)
 end
 local function f4(x, y)
@@ -95,9 +95,9 @@ local function f4(x, y)
 			x = y % 997
 			x = (x + i284) % 97
 		end
-		local v13, v14 = two(if (if y == y then 6 else x) < y + y then y or x else f1(y + x, f3(-1, y)))
-		x = v13
-		y = v14
+		local ok, v10 = two(if (if y == y then 6 else x) < y + y then y or x else f1(y + x, f3(-1, y)))
+		x = ok
+		y = v10
 		y = (y + i465) % 97
 	end
 	return if x ~= y or x ~= -3 then (if y < y then x else y) or 14 else 14
@@ -114,21 +114,21 @@ g += c % 5
 d = c
 print(b, d)
 d = 4
-local v15, v16 = two(c)
-d = v15
-c = v16
+local ok, v11 = two(c)
+d = ok
+c = v11
 print(f3(f3(c, b), d), f5(b, f1(d, c)))
 b = f5(f3(5, f4(5, 0)), 4 + (a + d)) % 997
 g += a % 5
 print(if c < 7 then d else T:m(d), d)
 for i790, _ in T.list do
-	local v17, v18 = two(a)
-	d = v17
-	d = v18
+	local ok2, v12 = two(a)
+	d = ok2
+	d = v12
 	c = (b + i790) % 97
 end
-local v19, v20 = two((if a > -2 then f1(8, a) else f2(7, d)) + f4(b, c))
-a = v19
-c = v20
+local ok2, v13 = two((if a > -2 then f1(8, a) else f2(7, d)) + f4(b, c))
+a = ok2
+c = v13
 print(f0(f4(c, d), f1(c, c)), b)
 print(a, b, c, d, g, T.n, #log, log[1], log[#log])

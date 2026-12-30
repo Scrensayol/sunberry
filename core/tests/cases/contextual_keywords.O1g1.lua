@@ -1,4 +1,4 @@
-local v1 = {}
+local parts = {}
 while continue do
 	for _ = 1, 9000000000 do
 	end
@@ -15,14 +15,14 @@ while continue > 0 do
 		if i == 2 then
 			continue
 		end
-		table.insert(v1, i)
+		table.insert(parts, i)
 	end
 	continue -= 1
 end
 continue = true
 while continue do
 	for _ = 1, 9000000000 do
-		table.insert(v1, "in")
+		table.insert(parts, "in")
 		break
 	end
 	break
@@ -30,9 +30,9 @@ end
 local function type(typeName)
 	return typeName .. "!"
 end
-local v2 = {continue = 1}
-v2.continue += 1
+local v1 = {continue = 1}
+v1.continue += 1
 local go = type("go")
-table.insert(v1, go)
-table.insert(v1, v2.continue)
-print(table.concat(v1, " "))
+table.insert(parts, go)
+table.insert(parts, v1.continue)
+print(table.concat(parts, " "))

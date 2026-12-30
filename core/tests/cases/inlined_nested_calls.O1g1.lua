@@ -13,13 +13,13 @@ end
 local function isEven(p5)
 	return not isOdd(p5)
 end
-local function countEvens(p6)
-	local v7 = 0
-	for _, v in p6 do
+local function countEvens(list)
+	local count = 0
+	for _, v in list do
 		if isEven(v) then
-			v7 += 1
+			count += 1
 		end
 	end
-	return v7
+	return count
 end
 print(eightfold(3), countEvens({1, 2, 3, 4}))

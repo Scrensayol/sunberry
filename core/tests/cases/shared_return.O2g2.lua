@@ -22,8 +22,8 @@ local function early(kind, list)
 end
 for _, kind in {"a", "b", "c", "d"} do
 	local print2 = print
-	local kind2 = #kinds(kind, {0})
+	local v1 = #kinds(kind, {0})
 	local list = {0}
 	early(kind, list)
-	print2(kind2, #list)
+	print2(v1, #list)
 end

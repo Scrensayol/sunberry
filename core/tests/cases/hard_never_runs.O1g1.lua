@@ -16,34 +16,34 @@ end
 out("L1", v4, a11, v3, v2, nil, v1)
 local v7 = out
 local v8 = "L4"
-local sign
-sign = math.sign(-1)
-v7(v8, -sign ^ 3)
-local v9 = `v={false}{-(0 / 0)}` == tostring(123456789.125)
-local v10 = 0
-while v10 < 3 and false do
-	v10 += 1
+local v9
+v9 = math.sign(-1)
+v7(v8, -v9 ^ 3)
+local v10 = `v={false}{-(0 / 0)}` == tostring(123456789.125)
+local v11 = 0
+while v11 < 3 and false do
+	v11 += 1
 end
-local v11 = not not (select("#", ...) < select("#", ...))
-out("L5", v10)
+local v12 = not not (select("#", ...) < select("#", ...))
+out("L5", v11)
 local function f39(_, _, _)
 	return false
 end
-out("L6", v10)
-v10 = {}
-v10[1] = tostring(false)
-v10[2] = ""
-local v12 = tostring(string.len(v10[1]))
-local v13 = select("#", ...) <= 4294967296
+out("L6", v11)
+v11 = {}
+v11[1] = tostring(false)
+v11[2] = ""
+local v13 = tostring(string.len(v11[1]))
+local v14 = select("#", ...) <= 4294967296
 local function f65()
 	return tostring("-3.5" < "{braces}"), 1 + math.ceil(100)
 end
-out("L12", v13, false, v10)
+out("L12", v14, false, v11)
 local function va67(...)
-	local length = select("#", ...)
+	local argCount = select("#", ...)
 	local args = table.pack(...)
-	local v14, v15 = ...
-	return length, args.n, v14, v15, select(-1, ...)
+	local indexA, v15 = ...
+	return argCount, args.n, indexA, v15, select(-1, ...)
 end
 local function fwd68(...)
 	return va67(...)
@@ -71,9 +71,9 @@ local v17 = tonumber("-3.5")
 for _, _ in {} do
 	local v18 = ("\000nul"):sub(2, -1)
 end
-local v19 = 0
-while v19 < 4 and false do
-	v19 += 1
-	local v20 = math.floor(5e-324)
+local count = 0
+while count < 4 and false do
+	count += 1
+	local v19 = math.floor(5e-324)
 end
-out("L27", v19)
+out("L27", count)

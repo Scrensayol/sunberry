@@ -1,17 +1,17 @@
 local function work(p1, p2)
-	local v3 = 1
-	local v4 = 0
-	local v5 = {}
-	while v3 <= #p1 do
-		v4 += p1[v3]
-		if p2 < v4 then
-			v5[#v5 + 1] = v4
-			v4 = 0
+	local i = 1
+	local v3 = 0
+	local v4 = {}
+	while i <= #p1 do
+		v3 += p1[i]
+		if p2 < v3 then
+			v4[#v4 + 1] = v3
+			v3 = 0
 		end
-		v3 += 1
+		i += 1
 	end
-	table.insert(v5, v4)
-	return table.concat(v5, ",")
+	table.insert(v4, v3)
+	return table.concat(v4, ",")
 end
 print(work({
 	5,
@@ -20,35 +20,35 @@ print(work({
 	7,
 	1
 }, 10), work({}, 1))
-local function f(p6, p7)
+local function f(p5, p6)
 	print("start")
-	print("mid", p6)
-	local v8 = if p7 < p6 then p6 - p7 else p7 - p6
-	print("end", v8)
-	return v8
+	print("mid", p5)
+	local v7 = if p6 < p5 then p5 - p6 else p6 - p5
+	print("end", v7)
+	return v7
 end
 print(f(1, 2), f(9, 3))
-local function lex(p9)
-	local action = "start"
+local function lex(p8)
+	local v9 = "start"
 	local v10 = {}
 	local v11 = ""
-	for i = 1, #p9 do
-		local v12 = p9:sub(i, i)
-		if action == "start" then
+	for i = 1, #p8 do
+		local v12 = p8:sub(i, i)
+		if v9 == "start" then
 			if v12 ~= " " then
 				v11 = v12
-				action = "word"
+				v9 = "word"
 			end
-		elseif action == "word" then
+		elseif v9 == "word" then
 			if v12 == " " then
 				table.insert(v10, v11)
-				action = "start"
+				v9 = "start"
 			else
 				v11 ..= v12
 			end
 		end
 	end
-	if action == "word" then
+	if v9 == "word" then
 		table.insert(v10, v11)
 	end
 	return v10

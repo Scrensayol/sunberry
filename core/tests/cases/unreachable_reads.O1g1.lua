@@ -1,13 +1,13 @@
-local function f(p1)
-	local v2 = math.clamp(p1, -4, 4) * 2
-	local v3 = (v2 + 0.5) % 3
-	local v4 = 0
-	while v4 < 2 and false do
-		v4 += 1
-		for k, v in {v2, v3, 4} do
+local function f(x)
+	local v1 = math.clamp(x, -4, 4) * 2
+	local v2 = (v1 + 0.5) % 3
+	local v3 = 0
+	while v3 < 2 and false do
+		v3 += 1
+		for k, v in {v1, v2, 4} do
 			print(k, v)
 		end
 	end
-	return v4, v3
+	return v3, v2
 end
 print(f(1), f(9))

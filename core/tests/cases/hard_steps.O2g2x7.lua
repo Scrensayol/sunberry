@@ -18,15 +18,15 @@ end
 v3(1)
 v3(2)
 v3(3)
-local v8 = {}
+local parts = {}
 for v in string.gmatch("one two three", "%a+") do
 	if #v > 3 then
-		v8[#v8 + 1] = string.upper(v)
+		parts[#parts + 1] = string.upper(v)
 	else
-		v8[#v8 + 1] = v
+		parts[#parts + 1] = v
 	end
 end
 local function k(...)
 	return select("#", ...), (select(2, ...))
 end
-print(v7(), table.concat(v8, ","), k("a", "b", "c"))
+print(v7(), table.concat(parts, ","), k("a", "b", "c"))

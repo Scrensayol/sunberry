@@ -2,15 +2,15 @@ local function show(...)
 	print(...)
 	return ...
 end
-local show2 = show(nil)
+local showResult = show(nil)
 local success, result = pcall(function()
-	local v1 = {x = 1, [show2] = show("value")}
+	local v1 = {x = 1, [showResult] = show("value")}
 	print("made", v1)
 end)
 print(success)
 local ok = pcall(function()
-	local show3 = show("first")
-	local v2 = {a = 1, [show2] = 2, b = show("second"), c = show3}
+	local first = show("first")
+	local v2 = {a = 1, [showResult] = 2, b = show("second"), c = first}
 	print("made", v2)
 end)
 print(ok)

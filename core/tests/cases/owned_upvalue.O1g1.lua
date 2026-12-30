@@ -4,8 +4,8 @@ local function nextId()
 	return v1
 end
 print(nextId(), nextId())
-local id = nextId()
-print(id, v1)
+local nextIdResult = nextId()
+print(nextIdResult, v1)
 local from = 1
 local function advance(seconds)
 	from += 1

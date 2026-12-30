@@ -19,21 +19,21 @@ local class Pool
 		if #self.items >= 3 then
 			return nil
 		end
-		local pool = Pool._make(kind)
-		self.items[#self.items + 1] = pool
-		return pool
+		local item = Pool._make(kind)
+		self.items[#self.items + 1] = item
+		return item
 	end
-	function put(self, p2)
-		table.insert(self._field1, p2)
+	function put(self, x)
+		table.insert(self._field1, x)
 	end
 end
-local pool = Pool()
-local v3 = pool:get("a")
-pool:get("b")
-pool:get("c")
-print(pool:get("d"), #pool.items)
-pool:put(v3)
-print(pool:get("e").kind, v1)
+local poolResult = Pool()
+local v2 = poolResult:get("a")
+poolResult:get("b")
+poolResult:get("c")
+print(poolResult:get("d"), #poolResult.items)
+poolResult:put(v2)
+print(poolResult:get("e").kind, v1)
 local class Empty
 end
 print(Empty ~= nil)

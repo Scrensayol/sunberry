@@ -1,27 +1,27 @@
-local v1 = {count = 0}
-local function chain(kind, p2, p3)
+local state = {count = 0}
+local function chain(kind, p1, p2)
 	if kind == "sum" then
-		local v4 = p2 + p3
-		print("sum", v4)
-		v4 *= 2
-		print(v4)
+		local v3 = p1 + p2
+		print("sum", v3)
+		v3 *= 2
+		print(v3)
 	elseif kind == "text" then
-		local v5 = tostring(p2)
-		print("text", v5)
-		v5 ..= "!"
-		print(v5)
+		local v4 = tostring(p1)
+		print("text", v4)
+		v4 ..= "!"
+		print(v4)
 	elseif kind == "none" then
 		print("none")
 	else
 		print("else", kind)
 	end
 end
-local function guards(key)
-	if key == "a" then
+local function guards(p5)
+	if p5 == "a" then
 		print("a")
 		return
 	end
-	if key == "b" then
+	if p5 == "b" then
 		print("b")
 		return
 	end
@@ -43,8 +43,8 @@ local function clean(text)
 	text = string["gsub"](text, "^%s+", "")
 	text = string["gsub"](text, "%s+$", "")
 	return function()
-		v1.count += #text
-		return v1.count
+		state.count += #text
+		return state.count
 	end
 end
 local function half(p8)

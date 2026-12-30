@@ -41,9 +41,9 @@ local function v14(p8, p9)
 	end
 	return v10
 end
-local function b(p15, p16)
-	for i, v in ipairs(p15) do
-		if v == p16 then
+local function b(list, p15)
+	for i, v in ipairs(list) do
+		if v == p15 then
 			if not (i > 3) then
 				break
 			end
@@ -54,34 +54,34 @@ local function b(p15, p16)
 	print("not late")
 	return nil
 end
-local function v12(p17)
-	return p17 * 2
+local function v12(p16)
+	return p16 * 2
 end
 for i = 1, 3 do
-	local v18 = i < 3 and v12 or nil
+	local v17 = i < 3 and v12 or nil
 	local tostring2 = tostring
 	local Error = error
-	local v19 = tostring2
-	local Error2
-	if v18 then
-		v19 = function(...)
-			v1[#v1 + 1] = v18
-			return tostring2(v18(...))
+	local v18 = tostring2
+	local err
+	if v17 then
+		v18 = function(...)
+			v1[#v1 + 1] = v17
+			return tostring2(v17(...))
 		end
 	end
-	Error2 = Error
+	err = Error
 	if #v1 > 7 then
-		Error2 = function(p20)
-			return "handled " .. tostring(p20)
+		err = function(p19)
+			return "handled " .. tostring(p19)
 		end
 	end
-	local v21 = v19
-	local v22 = Error2
-	print(v21(i), pcall(v22, "x" .. i))
+	local v20 = v18
+	local v21 = err
+	print(v20(i), pcall(v21, "x" .. i))
 end
 local print2 = print
 local localResult = v14(true, 20)
-local v23 = tostring(21)
-print("off", v23)
-print2(localResult, v23)
+local value = tostring(21)
+print("off", value)
+print2(localResult, value)
 print(b({1, 2, 3, 4}, 4), b({5, 6}, 5), b({}, 1))

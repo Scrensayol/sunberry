@@ -41,9 +41,9 @@ local function pairs(p6, p7)
 	end
 	return v8
 end
-local function upval0(p12, p13)
-	for i, v in ipairs(p12) do
-		if v == p13 then
+local function upval0(list, p12)
+	for i, v in ipairs(list) do
+		if v == p12 then
 			if not (i > 1) then
 				break
 			end
@@ -54,36 +54,36 @@ local function upval0(p12, p13)
 	print("not late")
 	return nil
 end
-local v15 = function(p14)
-	return p14 * 2
+local v14 = function(p13)
+	return p13 * 2
 end
 for i = 1, 3 do
-	local v16 = i < 3 and v15 or nil
+	local v15 = i < 3 and v14 or nil
 	local tostring2 = tostring
 	local Error = error
-	local v17 = tostring2
+	local v16 = tostring2
 	local typeof
-	local v18
-	if v16 then
-		v17 = function(...)
-			v1[#v1 + 1] = v16
-			return tostring2(v16(...))
+	local v17
+	if v15 then
+		v16 = function(...)
+			v1[#v1 + 1] = v15
+			return tostring2(v15(...))
 		end
 	end
 	typeof = Error
-	v18 = #v1
-	if v18 > 7 then
+	v17 = #v1
+	if v17 > 7 then
 		function typeof(value)
 			return "handled " .. tostring(value)
 		end
 	end
-	local v19 = v17
-	local v20 = typeof
-	print(v19(i), pcall(v20, "x" .. i))
+	local v18 = v16
+	local v19 = typeof
+	print(v18(i), pcall(v19, "x" .. i))
 end
 local print2 = print
 local pairs2 = pairs(true, 132)
-local v21 = tostring(133)
-print("off", v21)
-print2(pairs2, v21)
+local value = tostring(133)
+print("off", value)
+print2(pairs2, value)
 print(upval0({1, 2, 3, 4}, 4), upval0({5, 6}, 5), upval0({}, 1))

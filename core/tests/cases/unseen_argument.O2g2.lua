@@ -12,7 +12,7 @@ local function named(kind)
 	return #("abc" .. (if isText then "x" else "yz"))
 end
 local items = {count = 2}
-local lowerResult = ("nil"):lower()
+local lower = ("nil"):lower()
 local size = 7
 size //= 2
 print(size, math.max(-1, items.count))

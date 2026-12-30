@@ -5,19 +5,19 @@ end
 local function ready(p3, p4)
 	local active = p3 ~= nil and p3.active
 	local count = if p3 ~= nil then p3.count else nil
-	local count2 = if p3 ~= nil and p4 == nil then count else nil
-	local v5 = count ~= nil and count < (p4 or 10)
-	return active, count, count2, v5
+	local v5 = if p3 ~= nil and p4 == nil then count else nil
+	local v6 = count ~= nil and count < (p4 or 10)
+	return active, count, v5, v6
 end
-local function pick(p6, p7)
-	local v8 = p6 or p7
-	local v9 = p6 or p7
-	local trackedResult = (p6 == nil or p6.count == 1) and tracked("c", p7)
-	if p6 and (p6.name or p7) then
-		return v8, v9, trackedResult, p6.name or p7
+local function pick(p7, p8)
+	local v9 = p7 or p8
+	local v10 = p7 or p8
+	local trackedResult = (p7 == nil or p7.count == 1) and tracked("c", p8)
+	if p7 and (p7.name or p8) then
+		return v9, v10, trackedResult, p7.name or p8
 	end
-	local v10 = p7
-	return v8, v9, trackedResult, v10
+	local v11 = p8
+	return v9, v10, trackedResult, v11
 end
 local function named(kind)
 	if kind ~= "number" and kind ~= "boolean" and kind ~= "nil" then
@@ -26,10 +26,10 @@ local function named(kind)
 	return if kind == "number" then true else false
 end
 for _, v in {false, {active = true, count = 1}, {active = false, count = 20, name = "n"}} do
-	local v11 = v or nil
-	print(ready(v11))
-	print(ready(v11, 5))
-	local v12, v13, v14, v15 = pick(v11, "f")
-	print(v12 == v13, v14, v15)
+	local v12 = v or nil
+	print(ready(v12))
+	print(ready(v12, 5))
+	local ok, v13, v14, v15 = pick(v12, "f")
+	print(ok == v13, v14, v15)
 end
 print(named("number"), named("boolean"), named("x"))

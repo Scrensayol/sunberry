@@ -1,27 +1,27 @@
 local function scan(p1)
-	local v2, v3 = 0, {}
-	local traceback = 1
-	while traceback <= #p1 do
-		local char = string.sub(p1, traceback, traceback)
-		if char == "(" then
+	local v2, parts = 0, {}
+	local index = 1
+	while index <= #p1 do
+		local v3 = string.sub(p1, index, index)
+		if v3 == "(" then
 			v2 += 1
-		elseif char == ")" then
+		elseif v3 == ")" then
 			v2 -= 1
 			if v2 < 0 then
-				return "unbalanced at " .. traceback
+				return "unbalanced at " .. index
 			end
-		elseif char == "x" and v2 == 0 then
-			table.insert(v3, traceback)
+		elseif v3 == "x" and v2 == 0 then
+			table.insert(parts, index)
 		else
-			traceback += 1
+			index += 1
 			continue
 		end
-		traceback += 1
+		index += 1
 	end
 	if v2 ~= 0 then
 		return "open"
 	end
-	return table.concat(v3, ",")
+	return table.concat(parts, ",")
 end
 print(scan("x(x)x"), scan("(()"), scan("())x"), scan(""))
 local v4 = {}
@@ -33,17 +33,17 @@ repeat
 		return v6
 	end)
 until v6 > 10
-local v7 = {}
+local parts = {}
 for _, v in v4 do
-	table.insert(v7, v())
+	table.insert(parts, v())
 end
-print(table.concat(v7, ","))
-local function g(p8)
-	local v9 = 0
+print(table.concat(parts, ","))
+local function g(p7)
+	local count = 0
 	repeat
-		v9 += 1
-		local v10 = p8[v9]
-	until v10 == nil or v10 < 0
-	return v9
+		count += 1
+		local v8 = p7[count]
+	until v8 == nil or v8 < 0
+	return count
 end
 print(g({1, 2, -1, 5}), g({}))

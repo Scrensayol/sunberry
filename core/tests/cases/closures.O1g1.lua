@@ -11,29 +11,29 @@ local v4, v5 = makeCounter(10, 5)
 print(v4(), v4())
 v5()
 print(v4())
-local function memoize(p6)
-	local v7 = {}
-	return function(p8)
-		local v9 = v7[p8]
-		if v9 == nil then
-			v9 = p6(p8)
-			v7[p8] = v9
+local function memoize(Use)
+	local v6 = {}
+	return function(p7)
+		local value = v6[p7]
+		if value == nil then
+			value = Use(p7)
+			v6[p7] = value
 		end
-		return v9
+		return value
 	end
 end
-local v10
-v10 = memoize(function(p11)
-	if p11 < 2 then
-		return p11
+local v8
+v8 = memoize(function(p9)
+	if p9 < 2 then
+		return p9
 	end
-	return v10(p11 - 1) + v10(p11 - 2)
+	return v8(p9 - 1) + v8(p9 - 2)
 end)
-print(v10(40))
-local v12 = {}
+print(v8(40))
+local v10 = {}
 for i = 1, 3 do
-	v12[i] = function(p13)
-		return p13 * i
+	v10[i] = function(p11)
+		return p11 * i
 	end
 end
-print(v12[2](21))
+print(v10[2](21))

@@ -1,54 +1,54 @@
-local function v6(p1, p2)
-	local v3 = 1
-	local v4 = 0
-	local v5 = {}
-	while v3 <= #p1 do
-		v4 += p1[v3]
-		if p2 < v4 then
-			v5[#v5 + 1] = v4
-			v4 = 0
+local function v5(p1, p2)
+	local i = 1
+	local v3 = 0
+	local v4 = {}
+	while i <= #p1 do
+		v3 += p1[i]
+		if p2 < v3 then
+			v4[#v4 + 1] = v3
+			v3 = 0
 		end
-		v3 += 1
+		i += 1
 	end
-	table.insert(v5, v4)
-	return table.concat(v5, ",")
+	table.insert(v4, v3)
+	return table.concat(v4, ",")
 end
-print(v6({
+print(v5({
 	5,
 	9,
 	2,
 	7,
 	1
-}, 10), v6({}, 1))
-local function v10(p7, p8)
+}, 10), v5({}, 1))
+local function v9(p6, p7)
 	print("start")
-	print("mid", p7)
-	local v9 = if p8 < p7 then p7 - p8 else p8 - p7
-	print("end", v9)
-	return v9
+	print("mid", p6)
+	local v8 = if p7 < p6 then p6 - p7 else p7 - p6
+	print("end", v8)
+	return v8
 end
-print(v10(1, 2), v10(9, 3))
-local function v15(p11)
-	local action = "start"
+print(v9(1, 2), v9(9, 3))
+local function v15(p10)
+	local v11 = "start"
 	local v12 = {}
 	local v13 = ""
-	for i = 1, #p11 do
-		local v14 = p11:sub(i, i)
-		if action == "start" then
+	for i = 1, #p10 do
+		local v14 = p10:sub(i, i)
+		if v11 == "start" then
 			if v14 ~= " " then
 				v13 = v14
-				action = "word"
+				v11 = "word"
 			end
-		elseif action == "word" then
+		elseif v11 == "word" then
 			if v14 == " " then
 				table.insert(v12, v13)
-				action = "start"
+				v11 = "start"
 			else
 				v13 ..= v14
 			end
 		end
 	end
-	if action == "word" then
+	if v11 == "word" then
 		table.insert(v12, v13)
 	end
 	return v12

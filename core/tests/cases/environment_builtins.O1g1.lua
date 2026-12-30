@@ -1,5 +1,5 @@
 local env = getfenv()
-local function big(p1, value, p2, ...)
+local function big(p1, p2, str, ...)
 	local v3 = p1 + 0.5 + 1.5 + 2.5 + 3.5 + 4.5 + 5.5 + 6.5 + 7.5 + 8.5 + 9.5 + 10.5 + 11.5 + 12.5 + 13.5 + 14.5 + 15.5 + 16.5 + 17.5 + 18.5 + 19.5 + 20.5 + 21.5 + 22.5 + 23.5 + 24.5 + 25.5 + 26.5 + 27.5 + 28.5 + 29.5 + 30.5 + 31.5 + 32.5 + 33.5 + 34.5 + 35.5 + 36.5 + 37.5 + 38.5 + 39.5
 	local v4 = v3 + 40.5 + 41.5 + 42.5 + 43.5 + 44.5 + 45.5 + 46.5 + 47.5 + 48.5 + 49.5 + 50.5 + 51.5 + 52.5 + 53.5 + 54.5 + 55.5 + 56.5 + 57.5 + 58.5 + 59.5 + 60.5 + 61.5 + 62.5 + 63.5 + 64.5 + 65.5 + 66.5 + 67.5 + 68.5 + 69.5 + 70.5 + 71.5 + 72.5 + 73.5 + 74.5 + 75.5 + 76.5 + 77.5 + 78.5 + 79.5
 	local v5 = v4 + 80.5 + 81.5 + 82.5 + 83.5 + 84.5 + 85.5 + 86.5 + 87.5 + 88.5 + 89.5
@@ -36,37 +36,37 @@ local function big(p1, value, p2, ...)
 	local v36 = v35 + 990.5 + 991.5 + 992.5 + 993.5 + 994.5 + 995.5 + 996.5 + 997.5 + 998.5 + 999.5 + 1000.5 + 1001.5 + 1002.5 + 1003.5 + 1004.5 + 1005.5 + 1006.5 + 1007.5 + 1008.5 + 1009.5 + 1010.5 + 1011.5 + 1012.5 + 1013.5 + 1014.5 + 1015.5 + 1016.5 + 1017.5 + 1018.5 + 1019.5 + 1020.5 + 1021.5 + 1022.5 + 1023.5 + 1024.5 + 1025.5 + 1026.5 + 1027.5 + 1028.5 + 1029.5
 	local v37 = v36 + 1030.5 + 1031.5 + 1032.5 + 1033.5 + 1034.5 + 1035.5 + 1036.5 + 1037.5 + 1038.5 + 1039.5 + 1040.5 + 1041.5 + 1042.5 + 1043.5 + 1044.5 + 1045.5 + 1046.5 + 1047.5 + 1048.5 + 1049.5 + 1050.5 + 1051.5 + 1052.5 + 1053.5 + 1054.5 + 1055.5 + 1056.5 + 1057.5 + 1058.5 + 1059.5 + 1060.5 + 1061.5 + 1062.5 + 1063.5 + 1064.5 + 1065.5 + 1066.5 + 1067.5 + 1068.5 + 1069.5
 	local v38 = v37 + 1070.5 + 1071.5 + 1072.5 + 1073.5 + 1074.5 + 1075.5 + 1076.5 + 1077.5 + 1078.5 + 1079.5
-	local v39 = {value, 2}
+	local v39 = {p2, 2}
 	table.insert(v39, 3)
 	rawset(v39, "k", rawget(v39, 1))
 	print(v38, tostring((select(2, ...))), select("#", ...), math.max(...), tonumber(...))
 	print(
-		math.floor(value),
-		math.abs(value),
-		math.min(v38, value),
-		math.clamp(value, 0, 5),
-		math.sqrt(value),
-		math.fmod(value, 3),
-		math.sign(value)
+		math.floor(p2),
+		math.abs(p2),
+		math.min(v38, p2),
+		math.clamp(p2, 0, 5),
+		math.sqrt(p2),
+		math.fmod(p2, 3),
+		math.sign(p2)
 	)
 	print(
-		string.byte(p2, 2),
-		string.char(string.byte(p2, 1) + 1),
-		string.sub(p2, 1, 2),
-		string.len(p2),
-		type(p2),
-		typeof(value)
+		string.byte(str, 2),
+		string.char(string.byte(str, 1) + 1),
+		string.sub(str, 1, 2),
+		string.len(str),
+		type(str),
+		typeof(p2)
 	)
 	print(
-		bit32.band(value, 7),
-		bit32.bxor(value, 9),
-		bit32.lshift(value, 3),
-		bit32.extract(value, 2, 4),
-		bit32.countlz(value),
-		bit32.bor(value, 1, 6)
+		bit32.band(p2, 7),
+		bit32.bxor(p2, 9),
+		bit32.lshift(p2, 3),
+		bit32.extract(p2, 2, 4),
+		bit32.countlz(p2),
+		bit32.bor(p2, 1, 6)
 	)
 	print(table.unpack(v39, 1, 3))
-	print(rawlen(v39), rawequal(v39[1], value), getmetatable(v39), #setmetatable({}, v39), assert(value, p2))
+	print(rawlen(v39), rawequal(v39[1], p2), getmetatable(v39), #setmetatable({}, v39), assert(p2, str))
 end
 big(1, 20, "hello", "12", 7, 3)
 print(env == getfenv())
