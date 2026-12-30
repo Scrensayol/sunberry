@@ -23,6 +23,7 @@ pub fn shape(function: &mut Function, compound: bool, rewritten: bool) {
         }
         whiles(&mut function.body);
     }
+    going_on(&mut function.body, false);
     shared_returns(&mut function.body);
     chains(&mut function.body, true, rewritten);
     reassign(function);
@@ -274,6 +275,28 @@ fn too_deep(mut body: &[Stmt]) -> bool {
         body = else_body;
     }
     true
+}
+
+// `if not c then break end; A; continue` at the end of a loop's body: nobody writes that `continue`.
+// It's the jump over what an `else` does: `if c then A else break end`
+fn going_on(body: &mut Vec<Stmt>, looped: bool) {
+    if looped && matches!(body.last(), Some(Stmt::Continue)) {
+        let leaves = |s: &Stmt| matches!(s, Stmt::If { then_body, else_body, .. } if else_body.is_empty() && matches!(then_body.last(), Some(Stmt::Break | Stmt::Return(_))));
+        let rest = body.iter().rev().skip(1).take_while(|s| !leaves(s)).count();
+        let at = (body.len() - 1).checked_sub(rest + 1);
+        if let Some(at) = at.filter(|_| rest > 0 && rest <= MOST_MOVED && !too_deep(&body[body.len() - 1 - rest..])) {
+            body.pop();
+            let moved = body.drain(at + 1..).collect::<Vec<_>>();
+            let Stmt::If { cond, then_body, else_body, .. } = &mut body[at] else { unreachable!() };
+            *cond = crate::lift::negate(std::mem::replace(cond, Expr::Nil));
+            *else_body = std::mem::replace(then_body, moved);
+        }
+    }
+    for stmt in body.iter_mut() {
+        // (what a `repeat` declares, its condition can read)
+        let looped = matches!(stmt, Stmt::While { .. } | Stmt::NumericFor { .. } | Stmt::GenericFor { .. });
+        stmt.bodies_mut().into_iter().for_each(|b| going_on(b, looped));
+    }
 }
 
 // `if c then A; return x end; B; return x` where the source had an `else`: the compiler jumps from

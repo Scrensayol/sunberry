@@ -359,6 +359,9 @@ fn is_literal(e: &Expr) -> bool {
 
 // `rewritten`: no compiler laid this code out
 pub fn split(function: &mut Function, rewritten: bool) {
+    if !function.by_value.is_empty() {
+        renew(function);
+    }
     // (more locals than Luau allows in one function wouldn't compile)
     let names = function.names.len();
     if let Some(body) = separate(function, rewritten)
@@ -367,6 +370,181 @@ pub fn split(function: &mut Function, rewritten: bool) {
         function.body = body;
         function.names.truncate(names);
         function.regs.truncate(names);
+    }
+}
+
+// `x = f(x)` where a closure takes the value of x, before or after: the closure's x is never assigned
+// to, so this is another variable in the same register. In the block that declares x, everything
+// from there on is about the new one
+fn renew(function: &mut Function) {
+    let body = function.body.clone();
+    let count = function.names.len();
+    let steady = function.by_value.iter().copied().filter(|&l| function.names[l as usize].is_none() && !function.params.contains(&l)).collect::<HashSet<_>>();
+    // (Luau refuses a `continue` that skips the declaration of something the `until` reads)
+    let mut held = Vec::new();
+    until(&function.body, &mut held);
+    let steady = steady.into_iter().filter(|l| !held.contains(l)).collect();
+    let mut out = std::mem::take(&mut function.body);
+    renew_in(&mut out, &steady, function);
+    function.body = out;
+    if function.names.len() > count && crate::lift::most_locals(&function.body, function.params.len()) > 190 {
+        function.body = body;
+        function.names.truncate(count);
+        function.regs.truncate(count);
+        function.types.truncate(count);
+        function.by_value.retain(|&l| (l as usize) < count);
+    }
+}
+
+fn mentions(stmt: &Stmt, l: u32) -> bool {
+    let mut refs = Vec::new();
+    crate::lift::stmt_refs(stmt, &mut refs);
+    refs.contains(&l)
+}
+
+// `local v`, then `v = 5` for a function to take the value of: `local v = 5`. (Only once the loops
+// are rolled up again, which can tell from it that the source had the 5 right in the function)
+pub fn join_declared(function: &mut Function) {
+    fn walk(body: &mut Vec<Stmt>, by_value: &[u32]) {
+        body.iter_mut().for_each(|s| s.bodies_mut().into_iter().for_each(|b| walk(b, by_value)));
+        let mut k = 0;
+        while k + 1 < body.len() {
+            if let (Stmt::Local { locals, values: none }, Stmt::Assign { targets, values }) = (&body[k], &body[k + 1])
+                && let ([l], [], [Expr::Local(t)], [value]) = (&locals[..], &none[..], &targets[..], &values[..])
+                && l == t
+                && by_value.contains(l)
+            {
+                let mut refs = Vec::new();
+                crate::lift::expr_refs(value, &mut refs);
+                if !refs.contains(l) && !crate::lift::may_fold(value) {
+                    let Stmt::Assign { values, .. } = body.remove(k + 1) else { unreachable!() };
+                    let Stmt::Local { values: own, .. } = &mut body[k] else { unreachable!() };
+                    *own = values;
+                }
+            }
+            k += 1;
+        }
+    }
+    if !function.by_value.is_empty() {
+        walk(&mut function.body, &function.by_value);
+    }
+}
+
+// what the conditions of repeat loops with a `continue` read
+fn until(body: &[Stmt], out: &mut Vec<u32>) -> bool {
+    let mut continues = false;
+    for stmt in body {
+        let inside = stmt.bodies().iter().fold(false, |any, b| until(b, out) | any);
+        if let Stmt::Repeat { cond, .. } = stmt
+            && inside
+        {
+            crate::lift::expr_refs(cond, out);
+        }
+        continues |= *stmt == Stmt::Continue || inside && !is_loop(stmt);
+    }
+    continues
+}
+
+// (gives which locals the block's ended as)
+fn renew_in(body: &mut [Stmt], steady: &HashSet<u32>, function: &mut Function) -> Vec<(u32, u32)> {
+    let mut declared = Vec::new();
+    for i in 0..body.len() {
+        let mut ended = Vec::new();
+        for nested in body[i].bodies_mut() {
+            ended = renew_in(nested, steady, function);
+        }
+        // (the condition sees what's in the block)
+        if let Stmt::Repeat { cond, .. } = &mut body[i] {
+            ended.into_iter().filter(|(from, to)| from != to).for_each(|(from, to)| replace_in(cond, from, to));
+        }
+        match &body[i] {
+            Stmt::Local { locals, .. } => declared.extend(locals.iter().copied().filter(|l| steady.contains(l)).map(|l| (l, l, i))),
+            Stmt::Assign { targets, .. } => {
+                let [Expr::Local(target)] = targets[..] else { continue };
+                let Some(at) = declared.iter().position(|d| d.1 == target) else { continue };
+                let (first, now, since) = declared[at];
+                // (still the first value: see `join_declared`)
+                if matches!(&body[since], Stmt::Local { values, .. } if values.is_empty()) && !body[since + 1..i].iter().any(|s| mentions(s, now)) {
+                    declared[at].2 = i;
+                    continue;
+                }
+                // (up to the next time it's given a value here)
+                let next = body[i + 1..].iter().position(|s| matches!(s, Stmt::Assign { targets, .. } if targets[..] == [Expr::Local(now)])).map_or(body.len(), |n| i + 1 + n);
+                let takes = |stmts: &[Stmt]| {
+                    let (mut writes, mut captured, mut inside) = Default::default();
+                    count(stmts, &mut writes, &mut captured, &mut inside);
+                    captured.contains(&now)
+                };
+                if !takes(&body[since..i]) && !takes(&body[i..next]) {
+                    continue;
+                }
+                let new = function.names.len() as u32;
+                function.names.push(None);
+                if !function.regs.is_empty() {
+                    let reg = function.regs[first as usize].0;
+                    function.regs.push((reg, Put::Computed));
+                }
+                if !function.types.is_empty() {
+                    function.types.push(crate::types::ANY);
+                }
+                function.by_value.push(new);
+                let Stmt::Assign { values, .. } = &mut body[i] else { unreachable!() };
+                let values = std::mem::take(values);
+                body[i] = Stmt::Local { locals: vec![new], values };
+                body[i + 1..].iter_mut().for_each(|s| replace(s, now, new));
+                declared[at] = (first, new, i);
+            }
+            _ => {}
+        }
+    }
+    declared.into_iter().map(|d| (d.0, d.1)).collect()
+}
+
+// every mention of a local
+fn replace(stmt: &mut Stmt, from: u32, to: u32) {
+    match stmt {
+        Stmt::Local { values, .. } | Stmt::Return(values) | Stmt::GenericFor { values, .. } | Stmt::Class { values, .. } => values.iter_mut().for_each(|v| replace_in(v, from, to)),
+        Stmt::Assign { targets, values } => targets.iter_mut().chain(values).for_each(|v| replace_in(v, from, to)),
+        Stmt::Call(e) | Stmt::If { cond: e, .. } | Stmt::While { cond: e, .. } | Stmt::Repeat { cond: e, .. } => replace_in(e, from, to),
+        Stmt::NumericFor { from: a, to: b, step, .. } => [a, b].into_iter().chain(step).for_each(|e| replace_in(e, from, to)),
+        Stmt::LocalFunction { closure: c, .. } => replace_captured(c, from, to),
+        Stmt::Break | Stmt::Continue | Stmt::Do(_) => {}
+    }
+    for nested in stmt.bodies_mut() {
+        nested.iter_mut().for_each(|s| replace(s, from, to));
+    }
+}
+
+fn replace_captured(c: &mut Closure, from: u32, to: u32) {
+    c.captures.iter_mut().filter(|c| **c == Capture::Local(from)).for_each(|c| *c = Capture::Local(to));
+}
+
+fn replace_in(e: &mut Expr, from: u32, to: u32) {
+    match e {
+        Expr::Local(l) if *l == from => *l = to,
+        Expr::Closure(c) => replace_captured(c, from, to),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => {
+            replace_in(a, from, to);
+            replace_in(b, from, to);
+        }
+        Expr::Unary(_, a) => replace_in(a, from, to),
+        Expr::IfElse(a, b, c) => {
+            replace_in(a, from, to);
+            replace_in(b, from, to);
+            replace_in(c, from, to);
+        }
+        Expr::Call { func: a, args, .. } | Expr::MethodCall { object: a, args, .. } => {
+            replace_in(a, from, to);
+            args.iter_mut().for_each(|a| replace_in(a, from, to));
+        }
+        Expr::Table(fields) => fields.iter_mut().for_each(|f| match f {
+            Field::Positional(v) => replace_in(v, from, to),
+            Field::Keyed(k, v) => {
+                replace_in(k, from, to);
+                replace_in(v, from, to);
+            }
+        }),
+        _ => {}
     }
 }
 

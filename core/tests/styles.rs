@@ -105,3 +105,13 @@ fn every_case_in_every_style() {
     // (few cases are compiled with types)
     assert!(changed[..4].iter().all(|&n| n > 5) && changed[4..].iter().all(|&n| n > 0), "{changed:?} of {}", cases.len());
 }
+
+// (what a function does with its parameters has to leave one type)
+#[test]
+fn proven_types() {
+    let text = case("proven_types.O1g1", Style { proven_types: true, ..Style::default() });
+    for head in ["wait(seconds: number, callback)", "shout(p1: string?)", "either(p2)", "paint(instance: Instance)", "swap(p3, p4, p5)"] {
+        assert!(text.contains(head), "{head} in\n{text}");
+    }
+    assert!(!case("proven_types.O1g1", Style::default()).contains("number"));
+}

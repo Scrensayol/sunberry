@@ -347,6 +347,9 @@ pub struct Function {
     pub regs: Vec<(u8, Put)>,
     // locals declared in one statement with the one before them: `local a, b = x, y`
     pub beside: Vec<u32>,
+    // locals every closure that has them took the value of. The compiler does that only for
+    // variables nothing is ever assigned to
+    pub by_value: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

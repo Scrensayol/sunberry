@@ -88,6 +88,22 @@ pub fn only(members: &HashSet<Member>) -> Option<&'static str> {
     classes().with(members, None)
 }
 
+// Methods only Roblox's objects have: people don't call their own that
+const OWN: [&[u8]; 24] = [
+    b"IsA", b"GetChildren", b"GetDescendants", b"FindFirstChild", b"WaitForChild", b"FindFirstChildOfClass", b"FindFirstChildWhichIsA", b"FindFirstAncestor", b"FindFirstAncestorOfClass", b"FindFirstAncestorWhichIsA",
+    b"GetAttribute", b"SetAttribute", b"GetAttributeChangedSignal", b"GetPropertyChangedSignal", b"IsDescendantOf", b"IsAncestorOf", b"ClearAllChildren", b"PivotTo", b"GetPivot", b"TakeDamage", b"LoadAnimation",
+    b"SetPrimaryPartCFrame", b"GetFullName", b"IsInGroup",
+];
+
+// The same for variables the bytecode says nothing about, which could just as well hold a table of
+// the script's own: only where an event hands them over, or where it calls a method like that
+pub fn proven(facts: &Facts, asked: &HashSet<Var>, params: &dyn Fn(usize) -> Vec<u32>) -> HashMap<Var, &'static str> {
+    let handed = facts.handlers.iter().filter_map(|h| h.2.map_or_else(|v| facts.functions.get(&v).copied(), Some)).collect::<HashSet<_>>();
+    let mut out = types(facts, asked, params);
+    out.retain(|var, _| handed.contains(&var.0) || facts.members.get(var).is_some_and(|m| m.iter().any(|m| m.1 && OWN.contains(&&m.0[..]))));
+    out
+}
+
 // The types of the variables asked about that can be told. `params`: those of each function
 pub fn types(facts: &Facts, asked: &HashSet<Var>, params: &dyn Fn(usize) -> Vec<u32>) -> HashMap<Var, &'static str> {
     let classes = classes();

@@ -795,6 +795,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
     lifter.flush()?;
     let beside = lifter.declared_together();
     lifter.kept |= !beside.is_empty();
+    let by_value = (0..lifter.names.len()).filter(|&l| lifter.by_value.get(l) == Some(&true) && lifter.ever_by_ref.get(l) != Some(&true)).map(|l| l as u32).collect();
     let raw = if folded.is_some() { Vec::new() } else { lifter.body.clone() };
     let too_many = lifter.unsupported(TOO_MANY_LOCALS);
     let body = pin_constants(lifter.body, &lifter.ever_by_ref, chunk.has_powers());
@@ -804,7 +805,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
     if most_locals(&body, proto.num_params as usize) > 200 {
         return Err(too_many);
     }
-    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues, beside }, raw, extra: lifter.extra, found: lifter.found, kept: lifter.kept, work: lifter.work, how: Way::default() })
+    Ok(Lifted { function: Function { params, is_vararg: proto.is_vararg, body, names: lifter.names, regs: if chunk.retry { Vec::new() } else { lifter.regs }, types: lifter.types, upvalue_types: lifter.info.upvalues, beside, by_value }, raw, extra: lifter.extra, found: lifter.found, kept: lifter.kept, work: lifter.work, how: Way::default() })
 }
 
 // From O1 up, Luau folds a local that is never assigned and starts as a constant into every
@@ -4593,7 +4594,8 @@ impl Lifter<'_> {
         let mut target = None;
         if let Slot::Local(l) = self.slots[result as usize]
             && self.nested == 0
-            && (self.bare.contains(&l) || self.is_else_apart(first, join_index))
+            // (`x = x or y` works on a copy of x)
+            && (self.bare.contains(&l) || self.is_else_apart(first, join_index) || own(&insn) && !self.chunk.laid_out && insn.target() == Some(join))
         {
             self.kept = true;
             if self.keep {

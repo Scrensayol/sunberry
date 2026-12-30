@@ -155,6 +155,8 @@ pub struct Style {
     pub types: bool,
     // on parameters known only to be a table or a function too, as the widest type that is one
     pub loose_types: bool,
+    // on parameters without a type, what they have to be from how they're used (see proven.rs)
+    pub proven_types: bool,
     // letters outside ASCII as they are, or as `\u{...}`
     pub unicode: bool,
     pub single_quotes: bool,
@@ -194,6 +196,7 @@ impl Default for Style {
             methods: true,
             types: true,
             loose_types: false,
+            proven_types: false,
             unicode: true,
             single_quotes: false,
             indent: 0,

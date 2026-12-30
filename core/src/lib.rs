@@ -20,6 +20,7 @@ mod map;
 mod names;
 mod normalize;
 pub mod print;
+mod proven;
 mod shape;
 mod validate;
 mod webs;
@@ -366,7 +367,7 @@ fn decompile_flat(chunk: &bytecode::Chunk, script: Naming, roblox: bool, lost: V
             .into_par_iter()
             .map(|id| {
                 if !created[id] {
-                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() });
+                    return Ok(ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new(), by_value: Vec::new() });
                 }
                 if cells.flat[id] {
                     return flat::lift(chunk, id, &cells);
@@ -421,6 +422,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         });
         tidy(&mut function.body);
         unroll::reroll(function, unroll::evidence(chunk, id, ranges, optimized));
+        webs::join_declared(function);
     }
     shape::unwrap(&mut functions);
     // inlined closures nested a few deep would print as hundreds of megabytes of source
@@ -466,8 +468,48 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         };
         f.types.iter().enumerate().map(name).collect::<Vec<_>>()
     };
-    let types = functions.iter().enumerate().map(named).collect::<Vec<_>>();
+    let mut types = functions.iter().enumerate().map(named).collect::<Vec<_>>();
+    if script.style.types && script.style.proven_types {
+        prove(&functions, chunk.main, roblox, script.style.loose_types, &mut types);
+    }
     Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, &known, &guessed, script.style, script.renames))
+}
+
+// Types for the parameters that have none, where what's done with them leaves one
+fn prove(functions: &[ast::Function], main: usize, roblox: bool, loose: bool, types: &mut [Vec<Option<String>>]) {
+    let facts = about::facts(functions, main);
+    let itself = |f: &ast::Function, p: u32| f.names[p as usize].as_deref() == Some(b"self");
+    let asked = functions.iter().enumerate().flat_map(|(id, f)| f.params.iter().filter(move |&&p| f.types.get(p as usize).is_none_or(|&t| t == types::ANY) && !itself(f, p)).map(move |&p| (id, p))).collect::<map::HashSet<_>>();
+    let classes = if roblox || facts.roblox { classes::proven(&facts, &asked, &|id| functions[id].params.clone()) } else { Default::default() };
+    for var in asked {
+        let sign = facts.signs.of(var);
+        let (name, nil) = match (sign, classes.get(&var)) {
+            // (it's used as both)
+            (Some(_), Some(_)) => continue,
+            (Some((kind, nil)), None) => (match kind {
+                proven::Kind::Number => "number",
+                proven::Kind::String => "string",
+                proven::Kind::Boolean => "boolean",
+                proven::Kind::Table if loose => "{ [any]: any }",
+                proven::Kind::Function if loose => if nil { "((...any) -> ...any)" } else { "(...any) -> ...any" },
+                _ => continue,
+            }, nil),
+            (None, Some(class)) if !facts.signs.unclear.contains(&var) && !facts.signs.kinds.contains_key(&var) => (*class, facts.signs.nil.contains(&var)),
+            _ => continue,
+        };
+        // (a boolean is asked whether it's true)
+        let nil = nil && sign.is_none_or(|s| s.0 != proven::Kind::Boolean);
+        let list = &mut types[var.0];
+        list.resize(list.len().max(var.1 as usize + 1), None);
+        list[var.1 as usize] = Some(format!("{name}{}", if nil { "?" } else { "" }));
+    }
+    if std::env::var_os("SUNBERRY_PROVEN").is_some() {
+        for (id, f) in functions.iter().enumerate() {
+            for (i, &p) in f.params.iter().enumerate() {
+                eprintln!("PROVEN {id} {i} {}", types[id].get(p as usize).cloned().flatten().unwrap_or("-".into()));
+            }
+        }
+    }
 }
 
 // Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode
@@ -511,7 +553,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
             Ok(mut l) => {
                 let body = std::mem::take(&mut l.raw);
                 let raw = inline::Raw { ok: true, params: l.function.params.clone(), is_vararg: l.function.is_vararg, flags: flags(&l.function), body };
-                let function = std::mem::replace(&mut l.function, ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() });
+                let function = std::mem::replace(&mut l.function, ast::Function { params: Vec::new(), is_vararg: false, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new(), by_value: Vec::new() });
                 unaided.push(Some(l));
                 (function, raw)
             }
@@ -522,7 +564,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
                     errors.push((id, e));
                 }
                 let proto = &chunk.protos[id];
-                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() };
+                let empty = ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new(), by_value: Vec::new() };
                 (empty, inline::Raw { ok: false, params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), flags: Vec::new() })
             }
         })
@@ -532,7 +574,7 @@ fn deinline(chunk: &bytecode::Chunk, lifted: Vec<Result<lift::Lifted, Error>>) -
     let original_first = |functions: &Vec<ast::Function>, id: usize| {
         if first_failed.contains(&id) {
             let proto = &chunk.protos[id];
-            ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new() }
+            ast::Function { params: Vec::new(), is_vararg: proto.is_vararg, body: Vec::new(), names: Vec::new(), regs: Vec::new(), types: Vec::new(), upvalue_types: Vec::new(), beside: Vec::new(), by_value: Vec::new() }
         } else {
             functions[id].clone()
         }

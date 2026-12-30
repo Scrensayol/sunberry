@@ -55,6 +55,7 @@ pub struct Facts {
     pub calls: Vec<(Var, Vec<bool>)>,
     // whether it reads a global only Roblox has
     pub roblox: bool,
+    pub signs: crate::proven::Signs,
 }
 
 impl Facts {
@@ -169,6 +170,7 @@ impl Walk<'_> {
             if !matches!(stmt, Stmt::LocalFunction { .. }) {
                 crate::lift::stmt_exprs(stmt, &mut |e| self.expr(e, proto, upvalues));
             }
+            self.facts.signs.stmt(stmt, &|e| Self::var(e, proto, upvalues));
             for nested in stmt.bodies() {
                 self.body(nested, proto, upvalues);
             }
@@ -222,6 +224,7 @@ impl Walk<'_> {
                 self.facts.handlers.push((source, event.clone(), handler));
             }
         }
+        self.facts.signs.expr(e, &|e| Self::var(e, proto, upvalues));
         match e {
             Expr::Global(name) => self.facts.roblox |= matches!(&name[..], b"game" | b"workspace" | b"script" | b"Instance"),
             Expr::Closure(c) => self.closure(c, proto, upvalues),
