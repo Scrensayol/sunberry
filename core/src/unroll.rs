@@ -2,6 +2,8 @@
 // values folded into each. Every copy is the same instructions on the same registers and on the same
 // lines, which nothing else gives but a function inlined twice, whose lines are its own.
 
+use std::collections::VecDeque;
+
 use crate::map::{HashMap, HashSet};
 
 use crate::{
@@ -11,7 +13,7 @@ use crate::{
 
 // What every copy of a loop's body has in it: the globals, fields and methods it names, and
 // whether it calls anything or makes a function
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Says {
     names: Vec<Vec<u8>>,
     calls: bool,
@@ -157,6 +159,14 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
                     return None;
                 }
             }
+            // (something has to happen in it, and with other code on the same lines, as in a minified
+            // script, they tell nothing. Before the rest is compared: a line can be all there is)
+            let does = |t: &(Op, u8, u32, u32)| matches!(t.0, Op::CALL | Op::CALLFB | Op::SETTABLE | Op::SETTABLEKS | Op::SETUPVAL | Op::SETGLOBAL | Op::SETLIST) || is_math(t.0);
+            let body = &tokens[k..k + n];
+            let alone = |t: &(Op, u8, u32, u32)| unique_on_line.get(&t.3).is_none_or(|all| all.len() <= n && all.iter().all(|u| body.contains(u)));
+            if !body.iter().any(does) || lines.is_some() && !body.iter().all(alone) {
+                return None;
+            }
             let mut copies = 1;
             while k + (copies + 1) * n <= tokens.len() && tokens[k..k + n] == tokens[k + copies * n..k + (copies + 1) * n] {
                 copies += 1;
@@ -164,12 +174,7 @@ pub fn runs(chunk: &Chunk, id: usize, ranges: &[Range]) -> Vec<Run> {
             if copies < least {
                 return None;
             }
-            // (something has to happen in it)
-            let does = |t: &(Op, u8, u32, u32)| matches!(t.0, Op::CALL | Op::CALLFB | Op::SETTABLE | Op::SETTABLEKS | Op::SETUPVAL | Op::SETGLOBAL | Op::SETLIST) || is_math(t.0);
-            // (with other code on the same lines, as in a minified script, they tell nothing)
-            let body = &tokens[k..k + n];
-            let alone = |t: &(Op, u8, u32, u32)| unique_on_line.get(&t.3).is_none_or(|all| all.iter().all(|u| body.contains(u)));
-            (body.iter().any(does) && (lines.is_none() || body.iter().all(alone)) && !body_inlined(&insns[k..k + n], lines, &mut foreign, ranges, id, own)).then_some((n, copies))
+            (!body_inlined(&insns[k..k + n], lines, &mut foreign, ranges, id, own)).then_some((n, copies))
         };
         // (with lines, only what's on the same one can be the same)
         let found = if lines.is_some() {
@@ -261,7 +266,7 @@ pub fn reroll(function: &mut Function, evidence: Evidence) {
     if evidence.counts.is_empty() {
         return;
     }
-    let mut left = evidence.counts;
+    let mut left = Left::new(evidence.counts);
     let mut names = function.names.len() as u32;
     // (a local used outside of what would be its loop)
     let mut uses = HashMap::default();
@@ -284,13 +289,38 @@ fn count(body: &[Stmt], uses: &mut HashMap<u32, usize>) {
 
 const MOST_STMTS: usize = 12;
 
-fn block(body: &mut Vec<Stmt>, left: &mut Vec<(usize, Says)>, sure: bool, uses: &HashMap<u32, usize>, names: &mut u32) {
+// The loops still to find, those with the most copies first, and of the same the one that comes
+// first. What's there many times is only tried once, and one of them goes when it's found
+struct Left(Vec<(usize, Says, VecDeque<usize>)>);
+
+impl Left {
+    fn new(counts: Vec<(usize, Says)>) -> Left {
+        let mut at = std::collections::HashMap::<(usize, Says), VecDeque<usize>>::new();
+        for (i, one) in counts.into_iter().enumerate() {
+            at.entry(one).or_default().push_back(i);
+        }
+        let mut left = Left(at.into_iter().map(|((copies, says), at)| (copies, says, at)).collect());
+        left.sort();
+        left
+    }
+
+    fn sort(&mut self) {
+        self.0.sort_unstable_by_key(|l| (std::cmp::Reverse(l.0), l.2[0]));
+    }
+
+    fn take(&mut self, at: usize) {
+        self.0[at].2.pop_front();
+        if self.0[at].2.is_empty() {
+            self.0.remove(at);
+        }
+        self.sort();
+    }
+}
+
+fn block(body: &mut Vec<Stmt>, left: &mut Left, sure: bool, uses: &HashMap<u32, usize>, names: &mut u32) {
     let mut i = 0;
-    while i < body.len() && !left.is_empty() {
-        let mut order = (0..left.len()).collect::<Vec<_>>();
-        order.sort_by_key(|&k| std::cmp::Reverse(left[k].0));
-        let found = order.iter().find_map(|&at| {
-            let (copies, says) = &left[at];
+    while i < body.len() && !left.0.is_empty() {
+        let found = left.0.iter().enumerate().find_map(|(at, (copies, says, _))| {
             let copies = *copies;
             let max_n = MOST_STMTS.min((body.len() - i) / copies);
             let mut seen = SaysSeen::new(says);
@@ -314,7 +344,7 @@ fn block(body: &mut Vec<Stmt>, left: &mut Vec<(usize, Says)>, sure: bool, uses: 
             None
         });
         if let Some((n, at, stmts)) = found {
-            left.remove(at);
+            left.take(at);
             let added = stmts.len();
             body.splice(i..i + n, stmts);
             i += added;

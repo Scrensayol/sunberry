@@ -134,6 +134,13 @@ struct Lifter<'a> {
     if_at: At,
     slots: Vec<Slot>,
     slot_len: usize,
+    // the locals declared in the blocks that are still open, in order, with their registers
+    in_sight: Vec<(u8, u32)>,
+    // locals whose index got assigned its own binary value (`t.n = t.n + 1`): shape can fold
+    // the declaration into a compound assignment, so a later write must not keep it alive
+    compound: Vec<bool>,
+    // the end of each block being lifted, innermost last (see `block`)
+    block_ends: Vec<usize>,
     pending: Vec<Pending>,
     next_id: u64,
     // next_id when the last statement was emitted: pending values from before it were made
@@ -382,6 +389,7 @@ impl Used {
 
 struct Snapshot {
     slots: Vec<Slot>,
+    in_sight: Vec<(u8, u32)>,
     pending: Vec<Pending>,
     next_id: u64,
     emitted_id: u64,
@@ -638,6 +646,9 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
         if_at: At(0),
         slots: vec![Slot::Free; 256],
         slot_len: regs.clamp(1, 256),
+        in_sight: Vec::new(),
+        compound: Vec::new(),
+        block_ends: Vec::new(),
         pending: Vec::new(),
         next_id: 0,
         emitted_id: 0,
@@ -714,6 +725,7 @@ fn lift_with(chunk: &Chunk, proto_id: usize, inline: Option<&Ctx>, Way { drop_id
     let params = (0..proto.num_params)
         .map(|reg| {
             let local = lifter.new_local(reg, 0);
+            lifter.declare_local(local);
             lifter.slots[reg as usize] = Slot::Local(local);
             local
         })
@@ -1271,7 +1283,38 @@ impl Lifter<'_> {
         self.by_value.push(false);
         self.by_ref.push(false);
         self.ever_by_ref.push(false);
+        self.compound.push(false);
         (self.names.len() - 1) as u32
+    }
+
+    // `local` is declared in the innermost open block from here on
+    fn declare_local(&mut self, local: u32) {
+        self.in_sight.push((self.regs[local as usize].0, local));
+    }
+
+    fn in_scope(&self, local: u32) -> bool {
+        self.in_sight.iter().any(|d| d.1 == local)
+    }
+
+    // the last local declared for a register that's still in scope
+    fn scoped_at(&self, reg: u8) -> Option<u32> {
+        self.in_sight.iter().rev().find(|d| d.0 == reg).map(|d| d.1)
+    }
+
+    // the source line of insns[k], when the bytecode has line info
+    fn line_at(&self, k: usize) -> Option<u32> {
+        self.proto.lines.as_ref()?.get(self.insns.get(k)?.pc).copied()
+    }
+
+    // Whether the current block has another write to `reg` after this instruction, or a
+    // closure instruction taking it. A constant here means a new variable whose later write
+    // makes it change, rather than an assignment to the one already in the register.
+    fn written_later(&self, reg: u8) -> bool {
+        let end = self.block_ends.last().copied().unwrap_or(self.insns.len());
+        (self.at + 1..end.min(self.insns.len())).any(|k| {
+            let i = &self.insns[k];
+            liveness::writes(i).has(reg) || i.op == Op::CAPTURE && i.a != 2 && i.b == reg
+        })
     }
 
     // debug info (level 2) says exactly where locals live: a local starting here means what
@@ -1370,6 +1413,59 @@ impl Lifter<'_> {
         (self.by_ref[l as usize] || continues || self.rescue == Some(Rescue::Reuse)).then_some(l)
     }
 
+    // Whether a write of `expr` to `reg` is certainly an assignment to the variable already in
+    // it, when `assigns` couldn't say from debug names or joins. The variable has to be declared
+    // in a block that is still open, and it must be the one the register holds.
+    fn certain_assignment(&self, reg: u8, expr: &Expr) -> Option<u32> {
+        if self.nested > 0 || self.regions > 0 || self.chunk.laid_out || !self.proto.locals.is_empty() || self.rescue == Some(Rescue::Reuse) {
+            return None;
+        }
+        // (the slot may have been released by a try that gave it up, so go by the scopes)
+        let l = self.scoped_at(reg)?;
+        if let Slot::Local(slot) = self.slots[reg as usize]
+            && slot != l
+            && self.in_scope(slot)
+        {
+            return None;
+        }
+        // (this only writes assignments nothing reads afterwards: a value read later is
+        // either another variable's to come or an expression's operand)
+        if self.live.get(self.at).is_some_and(|live| live.has(reg)) {
+            return None;
+        }
+        // (the same reasons `assigns` gives for a new local)
+        if self.by_value[l as usize]
+            || self.starts_local(reg)
+            || !self.by_ref[l as usize] && self.loop_captures.iter().any(|v| v.contains(&reg))
+            || self.ever_by_ref[l as usize] && !self.by_ref[l as usize]
+            || self.compound.get(l as usize) == Some(&true)
+        {
+            return None;
+        }
+        let insn = self.insns.get(self.at)?;
+        // (without line info a run of declarations can look the same)
+        let line = self.line_at(self.at)?;
+        let writes = |k: usize| liveness::writes(&self.insns[k]).iter().next().is_some();
+        // A constant loaded straight into the variable's register. A new variable whose
+        // value is only ever a constant is left out by the compiler, so this can't be one;
+        // and one that changes later is written again in this block. A write right beside it
+        // on the same line is another variable of one declaration (`local a, b = 1, 2`).
+        if pure_constant(expr) {
+            let beside = [self.at.checked_sub(1), Some(self.at + 1)].into_iter().flatten().any(|k| k < self.insns.len() && self.line_at(k) == Some(line) && writes(k));
+            return (!beside && liveness::writes(insn).has(reg) && !self.written_later(reg)).then_some(l);
+        }
+        // A MOVE into the variable's register from a temporary above it. A new variable is
+        // worked out directly in its own register (or copied from an existing local, which
+        // holds a local, not a temporary): only assigning to the variable already there
+        // works the value out above it and copies it down. A write to another register right
+        // after it on the same line is another variable of one declaration.
+        if insn.op == Op::MOVE && insn.a == reg && insn.b > reg && !matches!(expr, Expr::Local(_)) && self.slots.get(insn.b as usize) == Some(&Slot::Free) {
+            let later = self.at + 1 < self.insns.len() && self.line_at(self.at + 1) == Some(line) && writes(self.at + 1);
+            return (!later && !self.written_later(reg)).then_some(l);
+        }
+        None
+    }
+
     // A register written on the way to a join is one variable around it, declared before: the
     // local it holds where that can be assigned, else a new one. When the register is read
     // before it's written again, the new one starts as what it holds (only rewritten code gets
@@ -1407,6 +1503,7 @@ impl Lifter<'_> {
             _ => None,
         };
         let local = self.new_local(r, self.pc);
+        self.declare_local(local);
         self.body.push(Stmt::Local { locals: vec![local], values: current.into_iter().collect() });
         self.slots[r as usize] = Slot::Local(local);
         Ok(())
@@ -1581,6 +1678,7 @@ impl Lifter<'_> {
                 .map(|i| {
                     let reg = pending.reg + i;
                     let local = self.new_local(reg, self.pc);
+                    self.declare_local(local);
                     self.regs[local as usize].1 = pending.put;
                     self.slots[reg as usize] = Slot::Local(local);
                     local
@@ -1752,6 +1850,16 @@ impl Lifter<'_> {
     }
 
     fn emit(&mut self, mut stmt: Stmt) -> Result<(), Error> {
+        // (`t.n = t.n + 1`: the declaration may become part of this assignment later)
+        if let Stmt::Assign { targets, values } = &stmt
+            && let ([Expr::Index(table, _)], [Expr::Binary(_, left, _)]) = (&targets[..], &values[..])
+            && **left == targets[0]
+            && let Expr::Local(l) = &**table
+        {
+            if let Some(compound) = self.compound.get_mut(*l as usize) {
+                *compound = true;
+            }
+        }
         if self.chunk.want_lines {
             let line = self.line(self.from.min(self.at), self.at);
             match &mut stmt {
@@ -2257,12 +2365,13 @@ impl Lifter<'_> {
                 self.bare.push(l);
             }
         }
-        match self.assigns(reg) {
+        match self.assigns(reg).or_else(|| self.certain_assignment(reg, &expr)) {
             Some(l) => {
                 // (in a branch, the other one's first value is its first too)
                 if !self.joins.iter().any(|j| j.regs.contains(&reg)) {
                     self.bare.retain(|&b| b != l);
                 }
+                self.slots[reg as usize] = Slot::Local(l);
                 self.emit(Stmt::Assign { targets: vec![Expr::Local(l)], values: vec![expr].into() })
             }
             None => {
@@ -2724,10 +2833,13 @@ impl Lifter<'_> {
         }
         let local = if into {
             self.flush_for_statement()?;
-            Some(self.new_local(u8::MAX, self.pc))
+            let local = self.new_local(u8::MAX, self.pc);
+            self.declare_local(local);
+            Some(local)
         } else if self_capture {
             self.flush_for_statement()?;
             let local = self.new_local(target, self.pc);
+            self.declare_local(local);
             self.slots[target as usize] = Slot::Local(local);
             Some(local)
         } else {
@@ -2742,6 +2854,7 @@ impl Lifter<'_> {
                 0 if c.b != target && matches!(self.slots[c.b as usize], Slot::Local(_)) && self.joins.iter().any(|j| j.regs.contains(&c.b) && self.written_from(at + 1, c.b, j)) => {
                     let Slot::Local(l) = self.slots[c.b as usize] else { unreachable!() };
                     let copy = self.new_local(u8::MAX, self.pc);
+                    self.declare_local(copy);
                     self.by_value[copy as usize] = true;
                     self.body.push(Stmt::Local { locals: vec![copy], values: vec![Expr::Local(l)].into() });
                     Capture::Local(copy)
@@ -2916,6 +3029,7 @@ impl Lifter<'_> {
                 // (`extends` takes a name or a path, nothing else)
                 if let Some(e) = parent.take_if(|e| !class::is_path(e)) {
                     let local = self.new_local(u8::MAX, self.pc);
+                    self.declare_local(local);
                     self.emit(Stmt::Local { locals: vec![local], values: vec![e].into() })?;
                     parent = Some(Expr::Local(local));
                 }
@@ -2926,7 +3040,11 @@ impl Lifter<'_> {
                 let fields = fields.into_iter().chain((0..names.private_fields).map(|k| Member { name: format!("_field{}", k + 1).into_bytes(), private: true })).collect();
                 let (local, place) = match self.slots[a as usize] {
                     Slot::Local(l) => (l, Place::Assigned),
-                    _ => (self.new_local(a, self.pc), Place::New),
+                    _ => {
+                        let local = self.new_local(a, self.pc);
+                        self.declare_local(local);
+                        (local, Place::New)
+                    }
                 };
                 self.names[local as usize].get_or_insert_with(|| name.clone());
                 self.slots[a as usize] = Slot::Local(local);
@@ -3223,6 +3341,7 @@ impl Lifter<'_> {
         if !literal(&expr) {
             self.flush_for_statement()?;
         }
+        self.declare_local(local);
         self.body.push(Stmt::Local { locals: vec![local], values: Vec::new().into() });
         self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![expr].into() });
         Ok(Expr::Local(local))
@@ -3456,7 +3575,9 @@ impl Lifter<'_> {
     // whatever happens, so a failed attempt can be retried another way
     fn sub_body(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Vec<Stmt>, Error> {
         let (outer, popped) = (std::mem::take(&mut self.body), self.popped.len());
+        let declared = self.in_sight.len();
         let result = f(self);
+        self.in_sight.truncate(declared);
         let inner = std::mem::replace(&mut self.body, outer);
         // (what was taken off this body goes with it: the outer one never had it)
         self.popped.truncate(popped);
@@ -3492,6 +3613,7 @@ impl Lifter<'_> {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             slots: self.slots.clone(),
+            in_sight: self.in_sight.clone(),
             pending: self.pending.clone(),
             next_id: self.next_id,
             emitted_id: self.emitted_id,
@@ -3512,6 +3634,8 @@ impl Lifter<'_> {
 
     fn restore(&mut self, s: &Snapshot) {
         self.slots.clone_from(&s.slots);
+        self.in_sight.clone_from(&s.in_sight);
+        self.compound.truncate(s.names);
         self.pending.clone_from(&s.pending);
         self.next_id = s.next_id;
         self.emitted_id = s.emitted_id;
@@ -3557,6 +3681,7 @@ impl Lifter<'_> {
             self.by_value.push(false);
             self.by_ref.push(false);
             self.ever_by_ref.push(false);
+            self.compound.push(false);
         }
         self.hoisted.extend(kept);
         Ok(())
@@ -3600,6 +3725,14 @@ impl Lifter<'_> {
 
     // lifts insns[start..end); `exits` are the pcs meaning "the end of this region"
     fn block(&mut self, start: usize, end: usize, exits: &[usize]) -> Result<(), Error> {
+        let depth = self.block_ends.len();
+        self.block_ends.push(end);
+        let result = self.block_inner(start, end, exits);
+        self.block_ends.truncate(depth);
+        result
+    }
+
+    fn block_inner(&mut self, start: usize, end: usize, exits: &[usize]) -> Result<(), Error> {
         let mut i = start;
         while i < end {
             // after a return nothing in the region runs (Luau leaves threaded RETURN copies
@@ -4711,6 +4844,7 @@ impl Lifter<'_> {
             Ok(Some(expr)) => {
                 if self.regions == 0 {
                     for (local, value) in std::mem::take(&mut self.hoisted) {
+                        self.declare_local(local);
                         self.body.push(Stmt::Local { locals: vec![local], values: Vec::new().into() });
                         self.body.push(Stmt::Assign { targets: vec![Expr::Local(local)], values: vec![value].into() });
                     }
@@ -5097,6 +5231,9 @@ impl Lifter<'_> {
         // where a `continue` goes)
         let mut split = 0;
         let body = self.sub_body(|l| {
+            for &(_, local) in vars {
+                l.declare_local(local);
+            }
             if let Some(t) = until {
                 l.block(start, t, &[l.pc_at(t)])?;
                 l.flush_branch()?;
@@ -5181,6 +5318,7 @@ impl Lifter<'_> {
         }
         self.flush()?;
         let flag = self.new_local(u8::MAX, self.pc);
+        self.declare_local(flag);
         self.body.push(Stmt::Local { locals: vec![flag], values: vec![Expr::Bool(false)].into() });
         Ok(Some((pcs, landing, flag)))
     }
@@ -5590,6 +5728,7 @@ impl Lifter<'_> {
                     (na.pre, Expr::Binary(op, Box::new(first), Box::new(nb.pred)))
                 } else {
                     let flag = self.new_local(u8::MAX, self.pc);
+                    self.declare_local(flag);
                     for stmt in &nb.pre {
                         declared_deep(stmt, &mut scoped);
                     }
@@ -5652,10 +5791,10 @@ struct Exact {
 enum Form {
     Plain,
     // `if c then a else b`
-    If(Expr, Box<Exact>, Box<Exact>),
+    If(Expr, Rc<Exact>, Rc<Exact>),
     // `c and a`, `c or a`
-    And(Expr, Box<Exact>),
-    Or(Expr, Box<Exact>),
+    And(Expr, Rc<Exact>),
+    Or(Expr, Rc<Exact>),
 }
 
 impl Exact {
@@ -5665,7 +5804,7 @@ impl Exact {
 
     fn joined(op: BinOp, c: Expr, a: Exact, start: usize) -> Exact {
         let expr = chain(op, c.clone(), a.expr.clone());
-        let form = if op == BinOp::And { Form::And(c, Box::new(a)) } else { Form::Or(c, Box::new(a)) };
+        let form = if op == BinOp::And { Form::And(c, Rc::new(a)) } else { Form::Or(c, Rc::new(a)) };
         Exact { expr, start, before: false, form }
     }
 
@@ -5697,7 +5836,7 @@ impl Exact {
         // (the first value's code comes first)
         let (p, t, f) = if f.start < t.start { (negate(p), f, t) } else { (p, t, f) };
         let expr = Expr::IfElse(Box::new(tidy_condition(p.clone())), Box::new(t.expr.clone()), Box::new(f.expr.clone()));
-        Exact { expr, start, before: false, form: Form::If(p, Box::new(t), Box::new(f)) }
+        Exact { expr, start, before: false, form: Form::If(p, Rc::new(t), Rc::new(f)) }
     }
 }
 
@@ -5786,15 +5925,22 @@ pub(crate) fn simplify_choice(p: Expr, t: Expr, f: Expr) -> Expr {
     // `p and t` / `p or f` already say it as one condition, unless merging makes the whole
     // thing a plain `and`/`or` chain
     if p.is_boolean() && (f == Expr::Bool(false) || t == Expr::Bool(true)) {
-        return match merge(p.clone(), t.clone(), f.clone()) {
+        return match merges(&t, &f).then(|| merge(p.clone(), t.clone(), f.clone())).flatten() {
             Some(merged) if !matches!(merged, Expr::IfElse(..)) => merged,
             _ => simplify_plain(p, t, f),
         };
     }
-    match merge(p.clone(), t.clone(), f.clone()) {
+    match merges(&t, &f).then(|| merge(p.clone(), t.clone(), f.clone())).flatten() {
         Some(merged) => merged,
         None => simplify_plain(p, t, f),
     }
+}
+
+// whether `merge` has anything to do
+fn merges(t: &Expr, f: &Expr) -> bool {
+    matches!(f, Expr::Binary(BinOp::And, _, t1) if **t1 == *t)
+        || matches!(t, Expr::IfElse(_, a, b) if **a == *f || **b == *f)
+        || matches!(f, Expr::IfElse(_, a, b) if **a == *t || **b == *t)
 }
 
 // A branch that ends in the other branch's value again is one condition: only truthiness
@@ -6079,7 +6225,7 @@ fn closure_of(proto: &Proto, insn: &Insn) -> Option<usize> {
 struct Regions {
     // lifted on their own, by where they end, whether as a function body, and whether with the
     // known copies inside made calls
-    lifted: HashMap<(usize, bool, bool), Result<Option<std::rc::Rc<Vec<Sub>>>, Error>>,
+    lifted: HashMap<(usize, bool, bool), Result<Option<Rc<Vec<Sub>>>, Error>>,
     // the registers written up to each instruction, and how far a FASTCALL and a jump reach
     upto: Vec<(Regs, usize, usize)>,
     // whether one that ends there can be a copy, and one that returns before its end (see
@@ -6441,7 +6587,7 @@ impl Lifter<'_> {
                 Some(sub) => sub.clone(),
                 None => {
                     let from = self.sandbox_from;
-                    let sub = self.sandbox(at, end, returns).map(|s| s.map(std::rc::Rc::new));
+                    let sub = self.sandbox(at, end, returns).map(|s| s.map(Rc::new));
                     self.sandbox_from = from;
                     if same {
                         plain.lifted.insert((end, returns, mode == Known), sub.clone());

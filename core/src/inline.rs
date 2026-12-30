@@ -1729,22 +1729,28 @@ impl Matcher<'_> {
 
     // the parameters an expression reads that aren't bound yet
     fn unknown(&self, e: &Expr, out: &mut Vec<usize>) {
+        self.unknown_in(e, out, &mut HashSet::default());
+    }
+
+    // (`seen`: a local that's worked out from the one before it twice, which is too, has as many
+    // ways to the first as there are numbers in so many bits)
+    fn unknown_in(&self, e: &Expr, out: &mut Vec<usize>, seen: &mut HashSet<u32>) {
         match e {
             Expr::Local(l) => match self.params.iter().position(|p| p == l) {
                 Some(i) if self.binds[i] == Bind::Unbound && !out.contains(&i) => out.push(i),
                 Some(_) => {}
                 None => {
-                    if let Some(e) = self.folded.get(l) {
-                        self.unknown(e, out)
+                    if let Some(e) = self.folded.get(l).filter(|_| seen.insert(*l)) {
+                        self.unknown_in(e, out, seen)
                     }
                 }
             },
-            Expr::Unary(_, a) => self.unknown(a, out),
+            Expr::Unary(_, a) => self.unknown_in(a, out, seen),
             Expr::Binary(_, a, b) | Expr::Index(a, b) => {
-                self.unknown(a, out);
-                self.unknown(b, out);
+                self.unknown_in(a, out, seen);
+                self.unknown_in(b, out, seen);
             }
-            Expr::IfElse(a, b, c) => [a, b, c].into_iter().for_each(|e| self.unknown(e, out)),
+            Expr::IfElse(a, b, c) => [a, b, c].into_iter().for_each(|e| self.unknown_in(e, out, seen)),
             _ => {}
         }
     }
@@ -1813,6 +1819,11 @@ impl Matcher<'_> {
 
     // what Luau's constant folding makes of `p` once constant parameters are substituted
     fn eval(&self, p: &Expr) -> Option<Expr> {
+        self.eval_in(p, &mut HashMap::default())
+    }
+
+    // (`known`: what each folded local comes to, once it's worked out)
+    fn eval_in(&self, p: &Expr, known: &mut HashMap<u32, Option<Expr>>) -> Option<Expr> {
         let number = |e: Option<Expr>| match e {
             Some(Expr::Number(n)) => Some(n),
             _ => None,
@@ -1822,23 +1833,30 @@ impl Matcher<'_> {
             Expr::Local(l) => match self.params.iter().position(|x| x == l).map(|i| &self.binds[i]) {
                 Some(Bind::Const(c)) => c.clone(),
                 Some(_) => return None,
-                None => self.eval(self.folded.get(l)?)?,
+                None => {
+                    if let Some(value) = known.get(l) {
+                        return value.clone();
+                    }
+                    let value = self.eval_in(self.folded.get(l)?, known);
+                    known.insert(*l, value.clone());
+                    value?
+                }
             },
-            Expr::Unary(UnOp::Neg, a) => Expr::Number(-number(self.eval(a))?),
-            Expr::Unary(UnOp::Not, a) => Expr::Bool(!truthy(&self.eval(a)?)),
-            Expr::Unary(UnOp::Len, a) => match self.eval(a)? {
+            Expr::Unary(UnOp::Neg, a) => Expr::Number(-number(self.eval_in(a, known))?),
+            Expr::Unary(UnOp::Not, a) => Expr::Bool(!truthy(&self.eval_in(a, known)?)),
+            Expr::Unary(UnOp::Len, a) => match self.eval_in(a, known)? {
                 Expr::String(s) => Expr::Number(s.len() as f64),
                 _ => return None,
             },
             Expr::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
-                let a = self.eval(a)?;
+                let a = self.eval_in(a, known)?;
                 match (op, truthy(&a)) {
-                    (BinOp::And, true) | (BinOp::Or, false) => self.eval(b)?,
+                    (BinOp::And, true) | (BinOp::Or, false) => self.eval_in(b, known)?,
                     _ => a,
                 }
             }
             Expr::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
-                let (a, b) = (self.eval(a)?, self.eval(b)?);
+                let (a, b) = (self.eval_in(a, known)?, self.eval_in(b, known)?);
                 let eq = match (&a, &b) {
                     (Expr::Number(x), Expr::Number(y)) => x == y,
                     (Expr::Vector(_), _) | (_, Expr::Vector(_)) => return None,
@@ -1846,15 +1864,15 @@ impl Matcher<'_> {
                 };
                 Expr::Bool(eq == (*op == BinOp::Eq))
             }
-            Expr::Binary(BinOp::Concat, a, b) => match (self.eval(a)?, self.eval(b)?) {
-                (Expr::String(mut x), Expr::String(y)) => {
+            Expr::Binary(BinOp::Concat, a, b) => match (self.eval_in(a, known)?, self.eval_in(b, known)?) {
+                (Expr::String(mut x), Expr::String(y)) if x.len() + y.len() <= 1 << 16 => {
                     x.extend(y);
                     Expr::String(x)
                 }
                 _ => return None,
             },
             Expr::Binary(op, a, b) => {
-                let (x, y) = (number(self.eval(a))?, number(self.eval(b))?);
+                let (x, y) = (number(self.eval_in(a, known))?, number(self.eval_in(b, known))?);
                 match op {
                     BinOp::Add => Expr::Number(x + y),
                     BinOp::Sub => Expr::Number(x - y),
@@ -1871,10 +1889,10 @@ impl Matcher<'_> {
                 }
             }
             Expr::IfElse(c, a, b) => {
-                if truthy(&self.eval(c)?) {
-                    self.eval(a)?
+                if truthy(&self.eval_in(c, known)?) {
+                    self.eval_in(a, known)?
                 } else {
-                    self.eval(b)?
+                    self.eval_in(b, known)?
                 }
             }
             _ => return None,
