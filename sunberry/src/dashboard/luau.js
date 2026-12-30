@@ -45,9 +45,14 @@ const Luau = (() => {
 
   const HEIGHT = 20;
 
-  function viewer(text) {
+  // "more.links": what in a line goes somewhere, as { line, from, length, href }. "more.rows": for the
+  // lines of a comparison, where each was and is, or null for what's left out between two
+  function viewer(text, more) {
+    const links = new Map(), rows = more?.rows;
+    for (const l of more?.links || []) { if (!links.has(l.line)) links.set(l.line, new Map()); links.get(l.line).set(l.from, l); }
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const numbers = rows ? rows.reduce((n, r) => Math.max(n, r ? (r.was ?? 0) + 1 : 0, r ? (r.is ?? 0) + 1 : 0), 0) : lines.length;
     // what each line starts inside of; only lines that could open something need a look
     const starts = new Array(lines.length);
     let open = null;
@@ -59,7 +64,7 @@ const Luau = (() => {
     box.className = "view"; box.tabIndex = 0; box.setAttribute("role", "region"); box.setAttribute("aria-label", "Source");
     sheet.className = "sheet"; sheet.style.height = lines.length * HEIGHT + 16 + "px";
     box.append(sheet);
-    const gutter = String(lines.length).length + 2;
+    const one = String(numbers).length + 2, gutter = rows ? one * 2 : one;
     let longest = 0;
     for (const l of lines) if (l.length < 400) longest = Math.max(longest, l.length + 3 * (l.match(/^\t*/)[0].length));
     sheet.style.width = "max(100%, " + (longest + gutter + 6) + "ch)";
@@ -74,18 +79,31 @@ const Luau = (() => {
         row.className = i === marked ? "line at" : "line";
         row.style.top = i * HEIGHT + 8 + "px";
         number.style.width = gutter + 2 + "ch";
-        number.textContent = i + 1;
+        if (rows) {
+          const r = rows[i], put = (n) => (n === null ? "" : String(n + 1)).padStart(one);
+          number.style.whiteSpace = "pre";
+          number.textContent = r ? put(r.was) + put(r.is) : "";
+          row.classList.add(!r ? "gap" : r.was === null ? "plus" : r.is === null ? "minus" : "same");
+        } else number.textContent = i + 1;
         row.append(number);
         // (a box of its own, so tabs are counted from where the code starts)
         const code = document.createElement("span");
         code.className = "text";
         // (minified scripts can be one line of a megabyte: past this it's plain text)
         if (lines[i].length > 5000) code.append(lines[i].slice(0, 20000));
-        else for (const [kind, piece] of pieces(lines[i], starts[i]).out) {
-          if (!kind) { code.append(piece); continue; }
-          const span = document.createElement("span");
-          span.className = "t-" + kind; span.textContent = piece;
-          code.append(span);
+        else {
+          const here = links.get(i);
+          let at = 0;
+          for (const [kind, piece] of pieces(lines[i], starts[i]).out) {
+            const link = here?.get(at);
+            at += piece.length;
+            if (!kind && !link) { code.append(piece); continue; }
+            const span = document.createElement(link ? "a" : "span");
+            if (kind) span.className = "t-" + kind;
+            if (link) span.href = link.href;
+            span.textContent = piece;
+            code.append(span);
+          }
         }
         row.append(code);
         shown.set(i, row); sheet.append(row);
@@ -117,7 +135,7 @@ const Luau = (() => {
     }
     box.addEventListener("scroll", draw, { passive: true });
     new ResizeObserver(draw).observe(box);
-    return { box, find, flash, lines: lines.length };
+    return { box, find, flash, go, lines: lines.length };
   }
   return { viewer, pieces };
 })();

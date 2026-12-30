@@ -407,14 +407,14 @@ impl State {
 /// A script that shows what the options do
 pub const SAMPLE: &[u8] = include_bytes!("../dashboard/sample.luauc");
 
-const PAGES: [&str; 9] = ["scripts", "decompile", "options", "people", "settings", "account", "server", "appearance", "overview"];
+const PAGES: [&str; 10] = ["games", "scripts", "decompile", "options", "people", "settings", "account", "server", "appearance", "overview"];
 
 type File_ = (StatusCode, [(header::HeaderName, &'static str); 5], &'static [u8]);
 
 /// The page and what it loads. `captcha`: whether the sign-in page shows one of Cloudflare's
 pub fn page(path: &str, captcha: bool) -> File_ {
     // (pages of the dashboard have addresses of their own, and are all the same file)
-    let path = if PAGES.contains(&path) || path.starts_with("script/") { "" } else { path };
+    let path = if PAGES.contains(&path) || path.starts_with("script/") || path.starts_with("game/") { "" } else { path };
     macro_rules! files {
         ($($name:literal => $file:literal, $kind:literal;)*) => {
             match path {
@@ -432,10 +432,13 @@ pub fn page(path: &str, captcha: bool) -> File_ {
         "standby.js" => "standby.js", "text/javascript; charset=utf-8";
         "standby.css" => "standby.css", "text/css; charset=utf-8";
         "charts.js" => "charts.js", "text/javascript; charset=utf-8";
+        "games.js" => "games.js", "text/javascript; charset=utf-8";
+        "games.css" => "games.css", "text/css; charset=utf-8";
         "luau.js" => "luau.js", "text/javascript; charset=utf-8";
         "sealed.js" => "sealed.js", "text/javascript; charset=utf-8";
         "ml-kem.js" => "ml-kem.js", "text/javascript; charset=utf-8";
         "client.luau" => "../../../scripts/client.luau", "text/plain; charset=utf-8";
+        "dump.luau" => "../../../scripts/dump.luau", "text/plain; charset=utf-8";
         "sunberry.svg" => "sunberry.svg", "image/svg+xml";
         "plex-sans-300.woff2" => "fonts/plex-sans-300.woff2", "font/woff2";
         "plex-sans-400.woff2" => "fonts/plex-sans-400.woff2", "font/woff2";

@@ -165,8 +165,21 @@ fn after_the_rest(_: &mut Command) {}
 // a file only this user can read, gone when this is dropped
 struct TempFile(PathBuf);
 
+/// Removes the ones left behind when sunberry was stopped in the middle of naming something. `older`
+/// than it can take: another sunberry may be using the rest
+pub fn sweep(dir: &std::path::Path, older: Duration) {
+    let ours = |name: &str| name.strip_prefix("sunberry-").and_then(|n| n.strip_suffix(".luau")).is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_str().is_some_and(ours)) {
+        if file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= older)) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+pub const LEFT_BEHIND: Duration = Duration::from_secs(2 * TIMEOUT.as_secs());
+
 impl TempFile {
     fn new(text: &str) -> Result<TempFile, Error> {
+        sweep(&std::env::temp_dir(), LEFT_BEHIND);
         let mut id = [0; 8];
         getrandom::fill(&mut id).map_err(|e| Error::other(e.to_string()))?;
         let path = std::env::temp_dir().join(format!("sunberry-{:016x}.luau", u64::from_le_bytes(id)));
@@ -189,7 +202,20 @@ impl Drop for TempFile {
 
 #[cfg(test)]
 mod tests {
-    use super::placeholder;
+    use super::{Duration, placeholder, sweep};
+
+    #[test]
+    fn only_removes_its_own() {
+        let dir = std::env::temp_dir().join(format!("sunberry-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["sunberry-0123456789abcdef.luau", "sunberry-notes.luau", "sunberry-0123456789abcdeg.luau", "other-0123456789abcdef.luau"];
+        names.iter().for_each(|n| std::fs::write(dir.join(n), "x").unwrap());
+        sweep(&dir, Duration::from_secs(600));
+        assert!(names.iter().all(|n| dir.join(n).exists()));
+        sweep(&dir, Duration::ZERO);
+        assert_eq!(names.map(|n| dir.join(n).exists()), [false, true, true, true]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn placeholders() {

@@ -1,0 +1,69 @@
+/* whole games */
+.game { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 24px; align-items: start; }
+.tree { position: sticky; top: calc(var(--top) + 24px); background: var(--layer); display: flex; flex-direction: column; height: calc(100vh - var(--top) - 160px); min-height: 320px; }
+.look input { width: 100%; height: 40px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-strong); background: var(--layer-2); }
+.branches { overflow: auto; flex: 1; padding: 8px 0; }
+.branch { display: flex; align-items: center; min-height: 26px; border-left: 3px solid transparent; }
+.branch > a, .branch > button:last-child { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 26px; padding: 0 12px 0 2px; border: 0; background: none; color: var(--text-2); white-space: nowrap; text-align: left; }
+.branch:hover { background: var(--hover); }
+.branch > a:hover, .branch:hover > button:last-child { color: var(--text); text-decoration: none; }
+.branch[aria-current] { background: var(--layer-2); border-color: var(--blue); }
+.branch[aria-current] > a { color: var(--text); }
+.branch.flat { padding-left: 14px; }
+.branch small, .paths small, .hit small { color: var(--text-3); font-size: 12px; }
+.turner { width: 22px; height: 26px; flex: none; padding: 0; border: 0; background: none; display: grid; place-items: center; color: var(--text-3); }
+.turner svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; transition: transform .11s var(--ease); }
+.turner[aria-expanded="true"] svg { transform: rotate(90deg); }
+.kind { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--text-3); stroke-width: 1.2; }
+.k-script { stroke: var(--t-k); } .k-module { stroke: var(--c2); } .k-remote { stroke: var(--t-n); } .k-bindable { stroke: var(--t-b); }
+.tree .all { display: block; padding: 6px 16px 10px; }
+.tree .more { padding: 8px 16px; }
+.game .panel { min-width: 0; display: grid; gap: 24px; }
+.game .view { height: calc(100vh - var(--top) - 210px); }
+.game .title { font-weight: 300; font-size: 22px; line-height: 28px; letter-spacing: 0; overflow-wrap: anywhere; }
+.game .facts { margin: 0; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.head a.plain { color: inherit; }
+.bar .where, .change .where { color: var(--text); overflow-wrap: anywhere; }
+.bar .tool { margin: 0; }
+.view a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.view a:hover { text-decoration-color: currentColor; }
+.used { padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 12px; }
+.used summary { padding: 8px 0; cursor: pointer; }
+.used ul { list-style: none; max-height: 160px; overflow: auto; padding-bottom: 10px; }
+.used li { padding: 2px 0; overflow-wrap: anywhere; }
+.titled { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.game h3 { font-size: 12px; font-weight: 400; color: var(--text-3); margin: 12px 0 4px; }
+.hit { display: grid; grid-template-columns: minmax(120px, 220px) minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 4px 8px; margin: 0 -8px; color: var(--text); }
+.hit:hover { background: var(--hover); text-decoration: none; }
+.hit > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.one { font: 400 12.5px/20px var(--mono); letter-spacing: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.remotes, .paths { list-style: none; }
+.remotes { columns: 240px; column-gap: 24px; }
+.remotes a, .paths a { display: inline-flex; align-items: center; gap: 8px; padding: 3px 0; max-width: 100%; overflow-wrap: anywhere; }
+.paths small { display: block; padding: 0 0 4px; overflow-wrap: anywhere; }
+.change { border-top: 1px solid var(--line); }
+.change > summary { display: flex; align-items: baseline; gap: 12px; padding: 10px 0; cursor: pointer; list-style: none; }
+.change > summary::-webkit-details-marker { display: none; }
+.change > summary::before { content: ""; width: 6px; height: 6px; flex: none; border: solid var(--text-3); border-width: 0 1.4px 1.4px 0; transform: rotate(-45deg); transition: transform .11s var(--ease); align-self: center; }
+.change[open] > summary::before { transform: rotate(45deg); }
+.change .where { margin-right: auto; }
+.more-lines { color: var(--good); } .less-lines { color: var(--danger); }
+.more-lines, .less-lines { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.change .about { display: grid; gap: 6px; padding: 0 0 12px 18px; justify-items: start; }
+.names { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-2); font-size: 12px; }
+.names b { font-weight: 400; color: var(--text-3); min-width: 56px; }
+.change .view { min-height: 0; margin-bottom: 16px; }
+.view .line.plus { background: color-mix(in srgb, var(--good) 16%, var(--code)); }
+.view .line.minus { background: color-mix(in srgb, var(--bad) 18%, var(--code)); }
+.view .line.plus > span:first-child, .view .line.minus > span:first-child { background: inherit; }
+.view .line.gap { background: var(--layer-2); }
+.view .line.gap > span:first-child { background: var(--layer-2); }
+.progress { height: 4px; background: var(--layer-2); margin-top: 12px; }
+.progress i { display: block; height: 100%; width: 0; background: var(--c3); transition: width .3s var(--ease); }
+@media (max-width: 1000px) {
+  .game { grid-template-columns: minmax(0, 1fr); }
+  .tree { position: static; height: 300px; min-height: 0; }
+  .game .view { height: 70vh; }
+  .hit { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .branch, .branch > a, .branch > button:last-child { min-height: 34px; height: auto; }
+}

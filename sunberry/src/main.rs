@@ -3,6 +3,7 @@ use clap::Parser;
 use crate::commands::{Cli, Options, Users, decompile, serve};
 
 mod commands;
+mod game;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -58,6 +59,9 @@ fn run() -> Result<(), std::io::Error> {
             }
         }
         commands::Commands::Key { output } => commands::new_key(output.as_deref())?,
+        commands::Commands::Game { input, output, how } => commands::game(&input, &output, how.encode_key, how.options.as_deref())?,
+        commands::Commands::Changes { old, new, output, how } => commands::changes(&old, &new, output.as_deref(), how.encode_key, how.options.as_deref())?,
+        commands::Commands::Find { input, what, how } => commands::find(&input, &what, how.encode_key, how.options.as_deref())?,
         commands::Commands::Disasm { input, encode_key } => commands::disasm(&input, encode_key)?,
         // only the server needs the async runtime and the logger: starting them for a
         // one-shot decompile costs more CPU than the decompile itself on a small script

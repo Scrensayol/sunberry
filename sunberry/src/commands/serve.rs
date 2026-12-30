@@ -29,6 +29,7 @@ use crate::commands::{
     dashboard::{self, History, Sent},
     decompile::{self, Job, decompile_no_io},
     front::{self, Front, Most, Visitor},
+    games::Games,
     machine::Machine,
     options::Options as Wanted,
     picture::{self, Picture},
@@ -94,6 +95,7 @@ struct Server {
     asking: Semaphore,
     // what the dashboard shows, when there is one
     history: Option<Arc<History>>,
+    games: Arc<Games>,
     // how the computer is doing, for the same
     machine: Option<Arc<Machine>>,
     front: Arc<Front>,
@@ -119,6 +121,9 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
     let Options { port, luau, lua51, core, key_file, dashboard, data, cloudflare, captcha, rename_when_asked, longest, most_memory, in_process, mut renamer } = options;
     renamer.most_lines = rename_when_asked;
     let front = Arc::new(Front::new(cloudflare, captcha.as_deref())?);
+    if renamer.rename.is_some() {
+        super::rename::sweep(&std::env::temp_dir(), super::rename::LEFT_BEHIND);
+    }
     renamer.ai.check()?;
     let access = if dashboard {
         let dir = data.unwrap_or_else(accounts::default_dir);
@@ -165,6 +170,7 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
         renaming: Semaphore::new(turns),
         asking: Semaphore::new(8),
         machine: history.is_some().then(Machine::watch),
+        games: Arc::default(),
         history,
         front: front.clone(),
     });
@@ -185,6 +191,8 @@ pub async fn serve(options: Options) -> Result<(), std::io::Error> {
             .route("/dashboard", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
             .route("/dashboard/", get(|| async { Redirect::permanent("/dashboard") }))
             .route("/dashboard/{file}", get(|Path(file): Path<String>, State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page(&file, server.asks(who)) }))
+            .route("/dashboard/game/{*rest}", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
+            .route("/api/game", post(send_game))
             .route("/dashboard/script/{id}", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
             .route("/login", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
             .route("/join", get(|State(server): State<Arc<Server>>, Extension(who): Extension<Visitor>| async move { dashboard::page("", server.asks(who)) }))
@@ -284,6 +292,17 @@ async fn decompile_api(State(server): State<Arc<Server>>, reading: Option<Extens
     drop((body, reading));
     let text = server.request(&opened.text, &opened.who).await;
     seal(&opened.key, &opened.salt, &text)
+}
+
+// A whole game, sent from the dashboard like a script is
+async fn send_game(State(server): State<Arc<Server>>, reading: Option<Extension<front::Reading>>, body: Bytes) -> Answer {
+    let opened = match server.open(&body) {
+        Ok(opened) => opened,
+        Err(answer) => return answer,
+    };
+    drop((body, reading));
+    let answer = server.game(&opened.text, &opened.who).await;
+    seal(&opened.key, &opened.salt, &reply(answer))
 }
 
 fn seal(key: &Key, salt: &[u8; 16], text: &str) -> Answer {
@@ -393,6 +412,15 @@ enum Ask {
     /// names for a script's leftover variables, and how that's going
     Name { id: u64 },
     Naming { id: u64 },
+    /// whole games: which there are, what's in one, and looking through it
+    Games,
+    Game { id: u64 },
+    GameScript { id: u64, node: usize },
+    GameFind { id: u64, what: String },
+    GameFiles { id: u64 },
+    GameChanges { old: u64, new: u64 },
+    GameDiff { old: u64, new: u64, node: usize },
+    DropGame { id: u64 },
     Keys,
     NewKey { label: String },
     DropKey { id: String },
@@ -514,6 +542,34 @@ impl Server {
             _ => None,
         };
         self.either(query, bytecode, who).await
+    }
+
+    async fn game(&self, request: &[u8], who: &Caller) -> Result<Value, String> {
+        let (Access::Accounts(accounts), Some(me), Some(_)) = (&self.access, &who.account, &who.session) else { return Err("Sign in first.".into()) };
+        let at = request.iter().position(|&b| b == b'\n').ok_or("That request doesn't read.")?;
+        let uri = std::str::from_utf8(&request[..at]).ok().and_then(|q| format!("/?{q}").parse().ok());
+        let Query(query) = uri.and_then(|uri| Query::<LuauQuery>::try_from_uri(&uri).ok()).ok_or("That request doesn't read.")?;
+        let (book, data) = (accounts.book(), request[at + 1..].to_vec());
+        if !book.settings.keep_source {
+            return Err("This server doesn't keep any source, so it can't show games.".into());
+        }
+        if !me.master && book.settings.paused {
+            return Err("This server is paused.".into());
+        }
+        if !me.master && data.len() > (book.settings.max_mb as usize) << 20 {
+            return Err(format!("That's over {} MB.", book.settings.max_mb));
+        }
+        let core = me.options.core().unwrap_or(self.core);
+        let job = Job { encode_key: query.encode_key, lua51: false, name: None, core, options: me.options.clone(), names: None };
+        let limits = (!me.master).then(|| most(me, &book.settings));
+        let today = limits.map(|_| self.today(me)).unwrap_or_default();
+        let (games, workers, front, id) = (self.games.clone(), self.workers.clone(), self.front.clone(), me.id.clone());
+        let add = move || {
+            let counted = |scripts| limits.map_or(Ok(()), |most| front.count_game(&id, scripts, most, || today).map_err(|busy| format!("This game has {scripts} scripts, and {busy}.")));
+            games.add(&id, data, job, workers, counted)
+        };
+        tokio::task::spawn_blocking(add).await.map_err(|e| e.to_string())??;
+        Ok(json!({}))
     }
 
     fn today(&self, account: &Account) -> VecDeque<u64> {
@@ -674,6 +730,27 @@ impl Server {
                 }
                 Ok(json!(self.naming_of(id)))
             }
+            Ask::Games => Ok(self.games.list(only, &me.id)),
+            Ask::DropGame { id } => {
+                self.games.remove(id, only);
+                Ok(json!({}))
+            }
+            Ask::Game { .. } | Ask::GameScript { .. } | Ask::GameFind { .. } | Ask::GameFiles { .. } | Ask::GameChanges { .. } | Ask::GameDiff { .. } => {
+                let (server, only) = (self.clone(), only.map(str::to_string));
+                let look = move || {
+                    let (games, only) = (&server.games, only.as_deref());
+                    match ask {
+                        Ask::Game { id } => games.tree(id, only),
+                        Ask::GameScript { id, node } => games.script(id, node, only),
+                        Ask::GameFind { id, what } => games.find(id, &what, only),
+                        Ask::GameFiles { id } => games.files(id, only),
+                        Ask::GameChanges { old, new } => games.changes(old, new, only, &server.workers),
+                        Ask::GameDiff { old, new, node } => games.diff(old, new, node, only, &server.workers),
+                        _ => unreachable!(),
+                    }
+                };
+                tokio::task::spawn_blocking(look).await.map_err(|e| e.to_string())?
+            }
             Ask::Keys => Ok(book.keys.iter().filter(|k| k.account == me.id).map(|k| json!({ "id": k.id, "label": k.label, "created": k.created })).collect()),
             Ask::NewKey { label } => self.change(accounts, &session, master_only, |b| b.add_key(&me.id, &label)).map(Value::from).map_err(failed),
             Ask::DropKey { id } => {
@@ -754,11 +831,15 @@ impl Server {
                 let kept = settings.clone();
                 self.change(accounts, &session, master_only, |b| { b.settings = settings; Ok(()) }).map_err(failed)?;
                 history.apply(&kept, &accounts.dir.join("history.jsonl")).map_err(failed)?;
+                if !kept.keep_source {
+                    self.games.clear(None);
+                }
                 Ok(json!({ "settings": kept, "model": self.renamer.active().then(|| self.renamer.model()) }))
             }
             Ask::Clear => {
                 self.change(accounts, &session, master_only, |_| Ok(())).map_err(failed)?;
                 history.clear().map_err(failed)?;
+                self.games.clear(None);
                 Ok(json!({}))
             }
             Ask::SignOut => {
@@ -799,6 +880,7 @@ impl Server {
             }
             Ask::Remove { id } => {
                 self.change(accounts, &session, master_only, |b| b.remove(&id)).map_err(failed)?;
+                self.games.clear(Some(&id));
                 Ok(json!({}))
             }
         }

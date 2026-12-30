@@ -290,6 +290,18 @@ impl Front {
         self.turns(account, today, |t| t.count(most))
     }
 
+    /// The same for all the scripts of a game. How many a minute doesn't matter there: a game is sent
+    /// once, and decompiled one after another
+    pub fn count_game(&self, account: &str, scripts: usize, most: Most, today: impl FnOnce() -> VecDeque<u64>) -> Result<(), Busy> {
+        self.turns(account, today, |t| {
+            let most = Most { per_minute: 0, ..most };
+            if most.daily > 0 && t.day.len() + scripts > most.daily as usize {
+                return Err(Busy::Daily(most.daily));
+            }
+            (0..scripts).try_for_each(|_| t.count(most))
+        })
+    }
+
     /// This account's turn to decompile something that's this big. It waits for the ones before it,
     /// unless there are too many already
     pub async fn turn(&self, account: &str, most: Most, size: usize, today: impl FnOnce() -> VecDeque<u64>) -> Result<Turn, Busy> {
@@ -383,7 +395,7 @@ pub async fn guard(State(front): State<Arc<Front>>, ConnectInfo(from): ConnectIn
     };
     // the whole body before anything is done with it, so a slow one holds nothing else up
     let most = match path {
-        "/api/decompile" => MAX_BODY,
+        "/api/decompile" | "/api/game" => MAX_BODY,
         "/api/dashboard" => MAX_ASK,
         _ => SMALL,
     };

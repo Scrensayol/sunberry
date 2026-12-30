@@ -18,6 +18,9 @@ mod ai;
 mod dashboard;
 mod decompile;
 mod front;
+mod game;
+pub use game::{changes, find, game};
+mod games;
 mod machine;
 pub use decompile::*;
 mod options;
@@ -30,11 +33,11 @@ mod serve;
 mod session;
 pub use serve::*;
 mod worker;
-pub use worker::{STACK, work};
+pub use worker::{STACK, Workers, work};
 
 /// Text without line breaks, control characters, and the invisible ones that make a name look like
 /// another (Unicode's Cc and Cf)
-fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+pub fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().filter(|&c| {
         !c.is_control()
             && !matches!(c,
@@ -94,6 +97,50 @@ pub enum Commands {
 
         #[command(flatten)]
         renamer: Renamer,
+    },
+
+    /// Write a whole game as a folder: every script where it sits in the game, set up for VS Code
+    /// (with the Luau Language Server extension) to follow each `require`. Save the game with
+    /// scripts/dump.luau first
+    Game {
+        /// The .sbgame file
+        input: PathBuf,
+
+        /// The folder to make
+        #[arg(short, long)]
+        output: PathBuf,
+
+        #[command(flatten)]
+        how: How,
+    },
+
+    /// Show what an update of a game changed: scripts, functions and remotes
+    Changes {
+        /// The game before, a .sbgame file
+        old: PathBuf,
+
+        /// The game after
+        new: PathBuf,
+
+        /// Also write the changed lines to a file, as a diff
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        #[command(flatten)]
+        how: How,
+    },
+
+    /// Look for something in a whole game: who fires a remote, who loads a module, who calls its
+    /// functions, and each line that says a word
+    Find {
+        /// The .sbgame file
+        input: PathBuf,
+
+        /// A name, the end of a path (Remotes/Buy), a module's function (Shop.Buy), or any text
+        what: String,
+
+        #[command(flatten)]
+        how: How,
     },
 
     /// Disassemble Luau bytecode (raw or base64) with the new core's reader
@@ -199,6 +246,18 @@ pub enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+}
+
+/// How to decompile the scripts of a game
+#[derive(Debug, clap::Args)]
+pub struct How {
+    /// What encode key the game's bytecode uses (shuffles instructions)
+    #[arg(short, long, default_value_t = default_encode_key())]
+    pub encode_key: u8,
+
+    /// How to write the source, a JSON file (the dashboard's Options page can save one)
+    #[arg(long, value_name = "FILE")]
+    pub options: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]

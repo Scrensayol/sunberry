@@ -258,6 +258,8 @@ for (const kind of ["dragover", "dragleave", "drop"]) addEventListener(kind, (e)
 const work = { key: 203, rename: true, busy: false };
 async function take(files) {
   files = [...files];
+  const games = files.filter((f) => /\.sbgame$/i.test(f.name));
+  if (games.length) { files = files.filter((f) => !games.includes(f)); if (!files.length) return Games.take(games); toast("Drop games and scripts one after the other", true); return; }
   if (!files.length || work.busy) return;
   work.busy = true;
   status("busy", "Decompiling " + files.length);
@@ -570,6 +572,7 @@ async function options() {
         flip("interpolation", "Interpolated strings", [code("`Hi {name}`"), " instead of ", code('("Hi %*"):format(name)')]),
         flip("methods", "Method definitions", [code("function t:m()"), " instead of ", code("function t.m(self)")]),
         flip("types", "Parameter types", ["When the bytecode has them: ", code("amount: number")]),
+        flip("proven_types", "Types from how it's used", ["For parameters without one: ", code("amount: number"), " when it's compared with 5"]),
         flip("loose_types", "Table and function types", ["What's inside is lost: ", code("callback: (...any) -> ...any")]),
         flip("hex", "Big numbers as hex", [code("0xFFFFFFFF"), " instead of ", code("4294967295"), ". Round ones stay"]),
         flip("unicode", "Readable Unicode", [code('"é"'), " instead of ", code('"\\u{E9}"')])),
@@ -807,7 +810,7 @@ async function signIn(why, joining) {
   const kept = joining && store.get();
   if (!kept) store.clear();
   pictures.clear(); document.querySelector("dialog.crop")?.close();
-  key = null; info = null; showMe(); all = []; boot = null; fresh = null; newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
+  key = null; info = null; showMe(); all = []; boot = null; fresh = null; Games.forget(); newestSeen = Infinity; show.who = ""; work.busy = false; $("search").value = ""; $("count").textContent = "";
   document.body.classList.add("out"); Tip.hide(); document.title = "Sign in · sunberry";
   if (location.pathname.startsWith("/dashboard")) wanted = location.pathname;
   const invited = joining && location.hash.startsWith("#sba_") ? location.hash.slice(1) : "";
@@ -859,10 +862,10 @@ async function signIn(why, joining) {
 
 // ---- pages ----
 
-const PAGES = { overview: "Overview", scripts: "Scripts", decompile: "Decompile", server: "Server", people: "People", account: "Account", options: "Options", settings: "Settings", appearance: "Appearance" };
+const PAGES = { overview: "Overview", scripts: "Scripts", games: "Games", decompile: "Decompile", server: "Server", people: "People", account: "Account", options: "Options", settings: "Settings", appearance: "Appearance" };
 function route() {
-  const [page, id] = location.pathname.split("/").slice(2);
-  return { page: page === "script" || Object.hasOwn(PAGES, page || "") ? page : "overview", id: Number(id) };
+  const [page, id, ...rest] = location.pathname.split("/").slice(2);
+  return { rest: [id, ...rest], page: page === "script" || page === "game" || Object.hasOwn(PAGES, page || "") ? page : "overview", id: Number(id) };
 }
 function go(path) { if (path !== location.pathname) history.pushState(null, "", path); arrived(); }
 function arrived() { fresh = null; $("side").classList.remove("show"); $("menu").setAttribute("aria-expanded", "false"); render(); }
@@ -881,23 +884,27 @@ function countUp(node) {
 
 async function render(stay) {
   if (!info) return;
-  const turn = ++drawing, { page, id } = route();
+  const turn = ++drawing, { page, id, rest } = route();
   Tip.hide();
   if (page !== "scripts" && page !== "script") $("search").value = "";
-  document.querySelectorAll(".side a, #me").forEach((a) => a.toggleAttribute("aria-current", a.pathname === (page === "overview" ? "/dashboard" : "/dashboard/" + (page === "script" ? "scripts" : page))));
+  document.querySelectorAll(".side a, #me").forEach((a) => a.toggleAttribute("aria-current", a.pathname === (page === "overview" ? "/dashboard" : "/dashboard/" + (page === "script" ? "scripts" : page === "game" ? "games" : page))));
   let made;
-  try { made = page === "script" ? await scriptPage(id) : await { overview, scripts, decompile: decompilePage, server, people, account, options, settings, appearance }[page](); }
+  try { made = page === "script" ? await scriptPage(id) : page === "game" ? await Games.page(rest) : await { overview, scripts, games: Games.list, decompile: decompilePage, server, people, account, options, settings, appearance }[page](); }
   catch (e) { if (turn !== drawing) return; if (e instanceof SignedOut) return signIn("You've been signed out."); made = [el("p", { class: "empty" }, e.message)]; }
   if (turn !== drawing) return;
+  // (another script of the game that's open already)
+  if (page === "game") document.title = Games.title() + " · sunberry";
+  if (made === null) return;
   // (a redraw under someone's hands: leave the menu they have open, or put them back where they were)
   const active = document.activeElement, label = stay && main.contains(active) ? active.getAttribute("aria-label") : null;
   // (only a page that was just opened moves in, not one that's redrawn with new numbers)
   main.classList.toggle("enter", !stay);
   main.replaceChildren(...made);
   if (label) main.querySelector('[aria-label="' + CSS.escape(label) + '"]')?.focus({ preventScroll: true });
-  document.title = (page === "script" ? main.querySelector("h1").textContent : PAGES[page]) + " · sunberry";
+  if (page !== "game") document.title = (page === "script" ? main.querySelector("h1").textContent : PAGES[page]) + " · sunberry";
   if (fit(!stay)) return;
   if (!stay) main.querySelectorAll("[data-count]").forEach(countUp);
+  if (page === "game") Games.arrived();
   if (!stay) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 // the big chart is drawn as wide as it is, so its text keeps its size
