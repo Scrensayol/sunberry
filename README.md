@@ -39,6 +39,7 @@ Sunberry's core is written from scratch and works by undoing what Luau's compile
 - Methods print as `function Class:Method()` with `self`, and modules are named after their script.
 - Local variables are where the source had them, even ones it could have done without. So are `local a, b = f()`, `if` expressions and `x and y`.
 - Small functions that the compiler copied into their callers at `-O2` turn back into calls.
+- `if`, `else` and `x = x or y` are written the way the source had them, where the bytecode tells.
 - `x += 1` and `` `{name} joined` `` print that way, instead of `x = x + 1` and a `format` call.
 
 The same bytecode always gives the same text. It's fast too: a 1.8 MB script takes about 1 second on a Raspberry Pi 5.
@@ -52,6 +53,7 @@ sunberry decompile -i Script.luauc -o Script.lua     # Roblox bytecode
 sunberry decompile -e 1 -i vanilla.luauc -o out.lua  # bytecode from luau-compile
 sunberry disasm -i Script.luauc                      # show the instructions
 sunberry serve --port 3000                           # decompile over HTTP
+sunberry game MyGame.sbgame -o MyGame                # a whole game, see below
 ```
 
 Useful options for `decompile`:
@@ -63,6 +65,23 @@ Useful options for `decompile`:
 | `--core old` | Use the original core from shiny and medal |
 | `--rename <model>` | Name the leftover `v1`, `p2` variables with an AI model on your machine, see below |
 | `--ai <provider>` | The same with a provider's model and your API key |
+
+### Whole games
+
+Run [`scripts/dump.luau`](scripts/dump.luau) in your executor while you're in a game. It saves every script with its place in the game to one file, in the folder `sunberry` of the executor's workspace. Your name and other players' characters are left out. Then:
+
+```bash
+sunberry game 12345-v67.sbgame -o MyGame                      # a folder with all of it
+sunberry changes 12345-v67.sbgame 12345-v70.sbgame            # what an update changed
+sunberry changes 12345-v67.sbgame 12345-v70.sbgame -o up.diff # and the changed lines
+sunberry find 12345-v67.sbgame BuyItem                        # who uses it
+```
+
+- **`game`** puts each script where it is in the game. Open the folder in VS Code with the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) extension to jump from a `require` to its module.
+- **`changes`** lists new, gone, moved and changed scripts, the functions that changed in them, and new and gone remotes. It compares what the code does: a variable that only got another name doesn't count.
+- **`find`** says who fires or listens to a remote, who loads a module and who calls its functions, then every other line with that word. It takes a name, the end of a path (`Remotes/BuyItem`) or a module's function (`Shop.Buy`).
+
+An executor only sees what the game sends to players, so server scripts aren't in there. The dashboard does the same on its Games page.
 
 ### From an executor
 
@@ -173,7 +192,7 @@ sunberry users promote mila    # make them a master too, demote undoes it
 
 Everyone sees their own scripts, and masters see all of them. There can be as many masters as you like, and there's always at least one. For the executor, make an API key on the Account page and copy the script that comes with it.
 
-Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, the longest line, short tables on one line, big numbers as hex, the original line numbers as comments and so on. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
+Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, the longest line, short tables on one line, big numbers as hex, the original line numbers as comments and so on. Parameters can get types from how they're used, like `amount: number` when it's compared with 5. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
 
 The Settings page is only for masters and applies to everyone: whether script names are logged, how long the log is kept, pausing the server, and how many scripts each person can send a day, a minute and at the same time. The People page can give someone limits of their own. Masters have none.
 
