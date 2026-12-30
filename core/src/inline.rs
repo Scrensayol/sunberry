@@ -1269,11 +1269,12 @@ fn returns_everywhere(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::If { then_body, else_body, .. } if ends_in_return(then_body) && ends_in_return(else_body))
 }
 
-// an `if` tree whose branches only return one value each, as one value
+// an `if` tree whose branches only return one value each, as one value. (Or more, where the others
+// take nothing to work out: the caller wants one)
 fn value_of(stmt: &Stmt) -> Option<Expr> {
     fn branch(body: &[Stmt]) -> Option<Expr> {
         match body {
-            [Stmt::Return(v)] if v.len() == 1 => Some(v[0].clone().single()),
+            [Stmt::Return(v)] if !v.is_empty() && v[1..].iter().all(free) => Some(v[0].clone().single()),
             [s @ Stmt::If { .. }] => value_of(s),
             _ => None,
         }
@@ -1410,6 +1411,11 @@ fn literal(e: &Expr) -> bool {
     matches!(e, Expr::Nil | Expr::Bool(_) | Expr::Number(_) | Expr::String(_) | Expr::Vector(_))
 }
 
+// a value that's there already
+fn free(e: &Expr) -> bool {
+    matches!(e, Expr::Local(_) | Expr::Upvalue(_)) || literal(e)
+}
+
 fn same_literal(a: &Expr, b: &Expr) -> bool {
     match (a, b) {
         (Expr::Number(x), Expr::Number(y)) => x.to_bits() == y.to_bits(),
@@ -1434,7 +1440,7 @@ impl Matcher<'_> {
 
     // an expression the callee evaluates for nothing, that the region can leave out
     fn pure(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Local(_) | Expr::Upvalue(_)) || literal(e)
+        free(e)
     }
 
     fn param(&mut self, i: usize, s: &Expr) -> bool {
@@ -1792,7 +1798,12 @@ impl Matcher<'_> {
             ) => m == n && x == y && self.expr(o, p) && self.list(a, b),
             (Expr::Binary(o1, a, b), Expr::Binary(o2, c, d)) => {
                 if o1 != o2 {
-                    return false;
+                    // `a > b` is `b < a` in the bytecode, and which was written shows only in which
+                    // side is read first. The copy has the caller's variables and constants in place
+                    // of upvalues, and those aren't read at all
+                    let turned = matches!((o1, o2), (BinOp::Gt, BinOp::Lt) | (BinOp::Lt, BinOp::Gt) | (BinOp::Ge, BinOp::Le) | (BinOp::Le, BinOp::Ge));
+                    let unread = |e: &Expr| matches!(e, Expr::Local(_)) || literal(e);
+                    return turned && (unread(c) || unread(d)) && self.expr(a, d) && self.expr(b, c);
                 }
                 // (a side that binds an unbound parameter first lets the other side, folded
                 // like `#p` against a constant, be worked out)
