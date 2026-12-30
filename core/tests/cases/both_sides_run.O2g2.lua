@@ -14,17 +14,17 @@ local function known(first)
 	local b = name("last")
 	return a and b
 end
-local v1 = print
-local v2 = shown("display")
-local display = name("none")
+local print2 = print
+local display = shown("display")
+local display2 = name("none")
 local user = name("user")
-local v3 = display or user
+local v1 = display2 or user
 local a = name("x")
 local b = name("last")
-local v4 = a and b
+local v2 = a and b
 local a2 = name("none")
 local b2 = name("last")
-v1(v2, v3, v4, a2 and b2)
+print2(display, v1, v2, a2 and b2)
 local function height(size, divider, extra)
 	local total = name("base") and 10
 	if size then
@@ -38,7 +38,7 @@ local function height(size, divider, extra)
 	end
 	return total
 end
-local v5 = print
-v2 = height(true, nil, true)
-v5(v2, name("base") and 10, (name("base") and 10) + #name("size"))
+local print3 = print
+display = height(true, nil, true)
+print3(display, name("base") and 10, (name("base") and 10) + #name("size"))
 print(table.concat(log, " "))

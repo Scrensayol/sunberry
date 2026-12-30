@@ -16,15 +16,15 @@ local class Node
 			next = next.next
 		end
 	end
-	function __concat(self, p5)
-		return (if type(self) == "string" then self else self.value) .. (if type(p5) == "string" then p5 else p5.value)
+	function __concat(self, other)
+		return (if type(self) == "string" then self else self.value) .. (if type(other) == "string" then other else other.value)
 	end
 end
-local v6 = Node.new("a"):chain("b"):chain("c")
-v6:walk(print)
-print(v6 .. "!", "?" .. v6, v1)
-local function make(p7)
-	return Node(p7)
+local chain = Node.new("a"):chain("b"):chain("c")
+chain:walk(print)
+print(chain .. "!", "?" .. chain, v1)
+local function make(p5)
+	return Node(p5)
 end
 print(make({value = 9}).value)
 local class open

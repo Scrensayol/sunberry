@@ -1,24 +1,24 @@
 local v1 = {}
-local function box(p2, n)
+local function box(parent, n)
 	return setmetatable({n = n}, {
-		__add = function(p3, p4)
-			table.insert(v1, p2 .. "+")
-			return (type(p3) == "table" and p3.n or p3) + (type(p4) == "table" and p4.n or p4)
+		__add = function(a, b)
+			table.insert(v1, parent .. "+")
+			return (type(a) == "table" and a.n or a) + (type(b) == "table" and b.n or b)
 		end,
-		__le = function(p5, p6)
-			table.insert(v1, p2 .. "<=")
-			return (type(p5) == "table" and p5.n or p5) <= (type(p6) == "table" and p6.n or p6)
+		__le = function(a, b)
+			table.insert(v1, parent .. "<=")
+			return (type(a) == "table" and a.n or a) <= (type(b) == "table" and b.n or b)
 		end
 	})
 end
-local function rows(p7, p8, p9)
-	local v10 = p7 + p8.rows
-	if p9 <= box("z", 0) then
-		v10 += p9
+local function rows(p2, p3, p4)
+	local v5 = p2 + p3.rows
+	if p4 <= box("z", 0) then
+		v5 += p4
 	else
-		v10 += math.min(p9.n, p8.rows)
+		v5 += math.min(p4.n, p3.rows)
 	end
-	return (math.max(1, v10))
+	return (math.max(1, v5))
 end
 print(rows(box("b", 4), {rows = 2}, box("f", 0)))
 print(rows(box("b", 4), {rows = 2}, box("f", 7)))

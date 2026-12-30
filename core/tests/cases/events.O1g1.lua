@@ -1,10 +1,10 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local function onCharacter(p1)
-	local Humanoid = p1:WaitForChild("Humanoid")
+local function onCharacter(character)
+	local Humanoid = character:WaitForChild("Humanoid")
 	Humanoid.Died:Connect(function()
-		print(p1.Name, "died")
+		print(character.Name, "died")
 	end)
 end
 Players.PlayerAdded:Connect(function(player)
@@ -33,9 +33,9 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		print("interact")
 	end
 end)
-local v2 = 0
+local elapsed = 0
 RunService.Heartbeat:Connect(function(deltaTime)
-	v2 += deltaTime
+	elapsed += deltaTime
 end)
 for _, child in ipairs(workspace:GetChildren()) do
 	print(child.Name)
@@ -46,5 +46,5 @@ for _, descendant in workspace:GetDescendants() do
 	end
 end
 for _, player in pairs(Players:GetPlayers()) do
-	print(player.DisplayName, v2)
+	print(player.DisplayName, elapsed)
 end

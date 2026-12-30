@@ -22,51 +22,51 @@ local function resolveHost()
 	local _ = v1()
 	return urls.plain
 end
-local v2 = print
+local print2 = print
 if flags.force then
 	local delivery = urls.delivery
 else
-	local v3
-	local edge = flags.edge
-	if edge then
-		v3 = layers:get("edge")
-		edge = v3
+	local edge
+	local edge2 = flags.edge
+	if edge2 then
+		edge = layers:get("edge")
+		edge2 = edge
 	end
-	local v4 = not edge
-	if not v4 then
-		local v5 = not v3.fromEdge
-		if not v5 then
+	local notEdge = not edge2
+	if not notEdge then
+		local notFromEdge = not edge.fromEdge
+		if not notFromEdge then
 			local delivery = urls.delivery
-			v5 = false
+			notFromEdge = false
 		end
-		v4 = v5
+		notEdge = notFromEdge
 	end
 end
-v2(urls.plain)
+print2(urls.plain)
 flags.edge = false
-local v6 = print
+local print3 = print
 if flags.force then
 	local delivery = urls.delivery
 else
-	local v7
-	local edge = flags.edge
-	if edge then
-		v7 = layers:get("edge")
-		edge = v7
+	local edge
+	local edge2 = flags.edge
+	if edge2 then
+		edge = layers:get("edge")
+		edge2 = edge
 	end
-	local v8 = not edge
-	if not v8 then
-		local v9 = not v7.fromEdge
-		if not v9 then
+	local notEdge = not edge2
+	if not notEdge then
+		local notFromEdge = not edge.fromEdge
+		if not notFromEdge then
 			local delivery = urls.delivery
-			v9 = false
+			notFromEdge = false
 		end
-		v8 = v9
+		notEdge = notFromEdge
 	end
 end
-v6(urls.plain)
+print3(urls.plain)
 local function pick()
-	local v10 = function()
+	local v2 = function()
 		if flags.force then
 			return urls.delivery
 		end
@@ -78,81 +78,81 @@ local function pick()
 		end
 		return urls.plain
 	end
-	local host = v10()
+	local host = v2()
 	return host
 end
-local v11 = print
-local v12
+local print4 = print
+local delivery
 if flags.force then
-	v12 = urls.delivery
+	delivery = urls.delivery
 else
-	local v13
-	local edge = flags.edge
-	if edge then
-		v13 = layers:get("edge")
-		edge = v13
+	local edge
+	local edge2 = flags.edge
+	if edge2 then
+		edge = layers:get("edge")
+		edge2 = edge
 	end
-	local v14 = not edge
-	if not v14 then
-		local v15 = not v13.fromEdge
-		if not v15 then
-			v12 = urls.delivery
-			v15 = false
+	local notEdge = not edge2
+	if not notEdge then
+		local notFromEdge = not edge.fromEdge
+		if not notFromEdge then
+			delivery = urls.delivery
+			notFromEdge = false
 		end
-		v14 = v15
+		notEdge = notFromEdge
 	end
-	if v14 then
-		v12 = urls.plain
+	if notEdge then
+		delivery = urls.plain
 	end
 end
-v11(v12)
+print4(delivery)
 flags.edge = true
-local v16 = print
+local print5 = print
 if flags.force then
-	v12 = urls.delivery
+	delivery = urls.delivery
 else
-	local v17
-	local edge = flags.edge
-	if edge then
-		v17 = layers:get("edge")
-		edge = v17
+	local edge
+	local edge2 = flags.edge
+	if edge2 then
+		edge = layers:get("edge")
+		edge2 = edge
 	end
-	local v18 = not edge
-	if not v18 then
-		local v19 = not v17.fromEdge
-		if not v19 then
-			v12 = urls.delivery
-			v19 = false
+	local notEdge = not edge2
+	if not notEdge then
+		local notFromEdge = not edge.fromEdge
+		if not notFromEdge then
+			delivery = urls.delivery
+			notFromEdge = false
 		end
-		v18 = v19
+		notEdge = notFromEdge
 	end
-	if v18 then
-		v12 = urls.plain
+	if notEdge then
+		delivery = urls.plain
 	end
 end
-v16(v12)
+print5(delivery)
 flags.force = true
-local v20 = print
+local print6 = print
 if flags.force then
-	v12 = urls.delivery
+	delivery = urls.delivery
 else
-	local v21
-	local edge = flags.edge
-	if edge then
-		v21 = layers:get("edge")
-		edge = v21
+	local edge
+	local edge2 = flags.edge
+	if edge2 then
+		edge = layers:get("edge")
+		edge2 = edge
 	end
-	local v22 = not edge
-	if not v22 then
-		local v23 = not v21.fromEdge
-		if not v23 then
-			v12 = urls.delivery
-			v23 = false
+	local notEdge = not edge2
+	if not notEdge then
+		local notFromEdge = not edge.fromEdge
+		if not notFromEdge then
+			delivery = urls.delivery
+			notFromEdge = false
 		end
-		v22 = v23
+		notEdge = notFromEdge
 	end
-	if v22 then
-		v12 = urls.plain
+	if notEdge then
+		delivery = urls.plain
 	end
 end
-v20(v12)
+print6(delivery)

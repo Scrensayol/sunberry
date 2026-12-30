@@ -13,17 +13,17 @@ local function f0(p6, p7)
 end
 local function f4(p8, _)
 	local v9 = v3
-	local v10
+	local abs
 	if type(p8) == "number" then
-		local v11 = p8
-		v10 = math.abs
-		v10 = v10(v11)
+		local v10 = p8
+		abs = math.abs
+		abs = abs(v10)
 	else
-		local v12 = p8
-		v10 = math.sign
-		v10 = v10(v12)
+		local v11 = p8
+		abs = math.sign
+		abs = abs(v11)
 	end
-	return v9:m(v10)
+	return v9:m(abs)
 end
-local v13, v14, v15, v16 = 1, 2, 3, tonumber1
-print(v16, f4(f0(3, 2), 2))
+local v12, v13, v14, v15 = 1, 2, 3, tonumber1
+print(v15, f4(f0(3, 2), 2))

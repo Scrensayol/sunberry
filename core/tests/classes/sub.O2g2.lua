@@ -21,10 +21,10 @@ local class Square extends shapes.Shape
 		return self._field1 ^ 2
 	end
 	function grow(self, by)
-		local v1 = self._field1 + by
-		local v2 = "bigger"
-		self._field1 = v1
-		self.id = v2
+		local field1 = self._field1 + by
+		local id = "bigger"
+		self._field1 = field1
+		self.id = id
 		return self
 	end
 	function same(self, other)

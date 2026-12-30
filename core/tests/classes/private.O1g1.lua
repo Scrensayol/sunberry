@@ -33,8 +33,8 @@ local class Account
 		return "Account(" .. self.owner .. ")"
 	end
 end
-local v6 = Account("mila", 10)
-v6:deposit(5)
-print(v6:withdraw(100), v6:withdraw(12))
-print(v6:report())
-print(tostring(v6))
+local accountResult = Account("mila", 10)
+accountResult:deposit(5)
+print(accountResult:withdraw(100), accountResult:withdraw(12))
+print(accountResult:report())
+print(tostring(accountResult))

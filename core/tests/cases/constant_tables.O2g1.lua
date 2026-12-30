@@ -18,16 +18,16 @@ local function touch(p10)
 	p10.high += 10
 end
 local function show(p11, p12, p13)
-	local v14 = days(p11, p12)
-	local v15 = mode(p13)
-	print(v14, v15, changed(p13), passed(p13))
+	local daysResult = days(p11, p12)
+	local mode2 = mode(p13)
+	print(daysResult, mode2, changed(p13), passed(p13))
 end
 show(2, "week", true)
 v3.high = 5
 touch(v4)
-local v16 = days(3, "year")
+local daysResult = days(3, "year")
 local open = v2.open
-print(v16, open, changed(), passed())
-local v17 = days(3, "year")
+print(daysResult, open, changed(), passed())
+local daysResult2 = days(3, "year")
 local closed = v2.closed
-print(v17, closed, changed(true), passed(true))
+print(daysResult2, closed, changed(true), passed(true))

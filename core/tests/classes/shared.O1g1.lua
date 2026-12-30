@@ -11,29 +11,29 @@ local class Pool
 		return {kind = kind}
 	end
 	function get(self, kind)
-		local v2 = table.remove(self._field1)
-		if v2 then
-			v2.kind = kind
-			return v2
+		local removeResult = table.remove(self._field1)
+		if removeResult then
+			removeResult.kind = kind
+			return removeResult
 		end
 		if #self.items >= 3 then
 			return nil
 		end
-		local v3 = Pool._make(kind)
-		self.items[#self.items + 1] = v3
-		return v3
+		local pool = Pool._make(kind)
+		self.items[#self.items + 1] = pool
+		return pool
 	end
-	function put(self, p4)
-		table.insert(self._field1, p4)
+	function put(self, p2)
+		table.insert(self._field1, p2)
 	end
 end
-local v5 = Pool()
-local v6 = v5:get("a")
-v5:get("b")
-v5:get("c")
-print(v5:get("d"), #v5.items)
-v5:put(v6)
-print(v5:get("e").kind, v1)
+local pool = Pool()
+local v3 = pool:get("a")
+pool:get("b")
+pool:get("c")
+print(pool:get("d"), #pool.items)
+pool:put(v3)
+print(pool:get("e").kind, v1)
 local class Empty
 end
 print(Empty ~= nil)

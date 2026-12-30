@@ -29,50 +29,50 @@ local function f(p6, p7)
 end
 print(f(1, 2), f(9, 3))
 local function lex(p9)
-	local v10 = "start"
-	local v11 = {}
-	local v12 = ""
+	local action = "start"
+	local v10 = {}
+	local v11 = ""
 	for i = 1, #p9 do
-		local v13 = p9:sub(i, i)
-		if v10 == "start" then
-			if v13 ~= " " then
-				v12 = v13
-				v10 = "word"
+		local v12 = p9:sub(i, i)
+		if action == "start" then
+			if v12 ~= " " then
+				v11 = v12
+				action = "word"
 			end
-		elseif v10 == "word" then
-			if v13 == " " then
-				table["insert"](v11, v12)
-				v10 = "start"
+		elseif action == "word" then
+			if v12 == " " then
+				table["insert"](v10, v11)
+				action = "start"
 			else
-				v12 ..= v13
+				v11 ..= v12
 			end
 		end
 	end
-	if v10 == "word" then
-		table["insert"](v11, v12)
+	if action == "word" then
+		table["insert"](v10, v11)
 	end
-	return v11
+	return v10
 end
 print(table["concat"](lex("ab c  def"), "|"))
-local v14 = 1
-local v15 = 0
-while v14 ~= 0 do
-	if v14 == 1 then
-		v15 += 1
-		if v15 > 2 then
-			v14 = 2
+local v13 = 1
+local v14 = 0
+while v13 ~= 0 do
+	if v13 == 1 then
+		v14 += 1
+		if v14 > 2 then
+			v13 = 2
 		end
-	elseif v14 == 2 then
-		print("two", v15)
-		v14 = 0
+	elseif v13 == 2 then
+		print("two", v14)
+		v13 = 0
 	end
 end
-local v16 = false
-local v17 = 0
-while not v16 do
-	v17 += 1
-	if v17 * v17 > 50 then
-		v16 = true
+local v15 = false
+local v16 = 0
+while not v15 do
+	v16 += 1
+	if v16 * v16 > 50 then
+		v15 = true
 	end
 end
-print(v17, v16)
+print(v16, v15)

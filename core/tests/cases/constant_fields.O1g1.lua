@@ -6,6 +6,6 @@ local function show(p1)
 end
 show(result("success", {}))
 show(result("failure", {1, 2}, 5))
-local v2 = result("later", {...}, "x")
-v2.data[1] = 1
-show(v2)
+local resultResult = result("later", {...}, "x")
+resultResult.data[1] = 1
+show(resultResult)

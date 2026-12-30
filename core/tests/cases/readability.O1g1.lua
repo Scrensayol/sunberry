@@ -1,42 +1,42 @@
-local v1 = {}
-v1.util = {}
-local function area(p2, p3)
-	return p2 * p3
+local LuauPolyfill = {}
+LuauPolyfill.util = {}
+local function area(p1, p2)
+	return p1 * p2
 end
-v1.util.area = area
-function v1.new(kind, w, h)
-	return setmetatable({kind = kind, w = w, h = h}, {__index = v1})
+LuauPolyfill.util.area = area
+function LuauPolyfill.new(kind, w, h)
+	return setmetatable({kind = kind, w = w, h = h}, {__index = LuauPolyfill})
 end
-function v1:describe()
-	return self.kind .. " " .. v1.util.area(self.w, self.h)
+function LuauPolyfill:describe()
+	return self.kind .. " " .. LuauPolyfill.util.area(self.w, self.h)
 end
-local function parse(p4)
-	local v5 = tonumber(p4)
-	if v5 == nil then
-		error("not a number: " .. p4)
+local function parse(text)
+	local v3 = tonumber(text)
+	if v3 == nil then
+		error("not a number: " .. text)
 	end
-	return v5
+	return v3
 end
 local success, result = pcall(parse, "12")
 print(success, result)
 local success2, result2 = pcall(parse, "twelve")
 print(success2, (string.gsub(result2, "^.-: ", "")))
-local v6 = {v1.new("square", 2, 2), v1.new("strip", 1, 9)}
-for i, v in ipairs(v6) do
+local v4 = {LuauPolyfill.new("square", 2, 2), LuauPolyfill.new("strip", 1, 9)}
+for i, v in ipairs(v4) do
 	print(i, v:describe())
 end
-local v7 = {a = 1}
-local v8 = {}
-for k, v in pairs(v7) do
-	table.insert(v8, k .. "=" .. v)
+local v5 = {a = 1}
+local v6 = {}
+for k, v in pairs(v5) do
+	table.insert(v6, k .. "=" .. v)
 end
-print(table.concat(v8))
-local v9 = v6[3] and v6[3].kind or "none"
-print(v9)
-local v10
-if #v6 > 1 then
-	v10 = "many"
+print(table.concat(v6))
+local kind = v4[3] and v4[3].kind or "none"
+print(kind)
+local v7
+if #v4 > 1 then
+	v7 = "many"
 else
-	v10 = "few"
+	v7 = "few"
 end
-print(v10)
+print(v7)

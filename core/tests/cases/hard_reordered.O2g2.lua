@@ -118,8 +118,8 @@ print(
 	pick({payload = 1, request = {kind = 5}, price = 8}),
 	pick({payload = {}, price = 9})
 )
-local v1 = print
-local v2 = flag
+local print2 = print
+local flag2 = flag
 if count > 1000 then
 end
-v1(v2, "no")
+print2(flag2, "no")

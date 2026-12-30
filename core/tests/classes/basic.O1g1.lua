@@ -13,6 +13,6 @@ local class Point
 		return Point({x = 0, y = 0})
 	end
 end
-local v2 = Point({x = 3, y = 4})
-print(v2:length(), v2:scale(2):length())
-print(Point.origin().x, v2.y)
+local point = Point({x = 3, y = 4})
+print(point:length(), point:scale(2):length())
+print(Point.origin().x, point.y)

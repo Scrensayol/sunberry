@@ -1,15 +1,15 @@
 local v1 = {}
-local function tap(p2, p3)
+local function tap(p2, tapHandler)
 	table.insert(v1, p2)
-	return p3
+	return tapHandler
 end
-local v4 = {}
-local v5, v6 = tap("a", 1), tap("b", 2)
-local v7 = tap("b2", v6)
-local v8 = tap("a2", v5)
-local v9 = v7
-local v10 = tap("x", v9)
-local v11 = tap("y", v8)
-v4.x = v10
-v4.y = v11
-print(table.concat(v1, ","), v9, v8, v4.x, v4.y)
+local v3 = {}
+local promise, promise2 = tap("a", 1), tap("b", 2)
+local promise3 = tap("b2", promise2)
+local promise4 = tap("a2", promise)
+local promise5 = promise3
+local x = tap("x", promise5)
+local y = tap("y", promise4)
+v3.x = x
+v3.y = y
+print(table.concat(v1, ","), promise5, promise4, v3.x, v3.y)

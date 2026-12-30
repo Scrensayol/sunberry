@@ -28,51 +28,51 @@ local function v10(p7, p8)
 	return v9
 end
 print(v10(1, 2), v10(9, 3))
-local function v16(p11)
-	local v12 = "start"
-	local v13 = {}
-	local v14 = ""
+local function v15(p11)
+	local action = "start"
+	local v12 = {}
+	local v13 = ""
 	for i = 1, #p11 do
-		local v15 = p11:sub(i, i)
-		if v12 == "start" then
-			if v15 ~= " " then
-				v14 = v15
-				v12 = "word"
+		local v14 = p11:sub(i, i)
+		if action == "start" then
+			if v14 ~= " " then
+				v13 = v14
+				action = "word"
 			end
-		elseif v12 == "word" then
-			if v15 == " " then
-				table.insert(v13, v14)
-				v12 = "start"
+		elseif action == "word" then
+			if v14 == " " then
+				table.insert(v12, v13)
+				action = "start"
 			else
-				v14 ..= v15
+				v13 ..= v14
 			end
 		end
 	end
-	if v12 == "word" then
-		table.insert(v13, v14)
+	if action == "word" then
+		table.insert(v12, v13)
 	end
-	return v13
+	return v12
 end
-print(table.concat(v16("ab c  def"), "|"))
-local v17 = 1
-local v18 = 0
-while v17 ~= 0 do
-	if v17 == 1 then
-		v18 += 1
-		if v18 > 2 then
-			v17 = 2
+print(table.concat(v15("ab c  def"), "|"))
+local v16 = 1
+local v17 = 0
+while v16 ~= 0 do
+	if v16 == 1 then
+		v17 += 1
+		if v17 > 2 then
+			v16 = 2
 		end
-	elseif v17 == 2 then
-		print("two", v18)
-		v17 = 0
+	elseif v16 == 2 then
+		print("two", v17)
+		v16 = 0
 	end
 end
-local v19 = false
-local v20 = 0
-while not v19 do
-	v20 += 1
-	if v20 * v20 > 50 then
-		v19 = true
+local v18 = false
+local v19 = 0
+while not v18 do
+	v19 += 1
+	if v19 * v19 > 50 then
+		v18 = true
 	end
 end
-print(v20, v19)
+print(v19, v18)

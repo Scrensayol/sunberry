@@ -12,5 +12,5 @@ for i = 1, 5 do
 	v3 += 0.5
 end
 print(v3)
-local v4 = `{3} cubed is {27}, {4} letters`
-print(v4)
+local formatResult = `{3} cubed is {27}, {4} letters`
+print(formatResult)

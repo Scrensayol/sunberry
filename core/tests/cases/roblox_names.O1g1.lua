@@ -1,64 +1,64 @@
-local v1 = {}
-v1.__index = v1
-function v1.new(x)
-	local self = setmetatable({x = x}, v1)
-	local v2 = setmetatable({x = -x}, v1)
-	self.peer = v2
+local index = {}
+index.__index = index
+function index.new(x)
+	local self = setmetatable({x = x}, index)
+	local v1 = setmetatable({x = -x}, index)
+	self.peer = v1
 	function self.get()
-		return self.x + v2.x
+		return self.x + v1.x
 	end
 	return self
 end
-function v1:clone()
-	local v3 = setmetatable({x = self.x}, v1)
-	return v3
+function index:clone()
+	local v2 = setmetatable({x = self.x}, index)
+	return v2
 end
-function v1:spawner()
-	return function(p4)
-		local v5 = setmetatable({x = self.x + p4}, v1)
-		return v5
+function index:spawner()
+	return function(p3)
+		local v4 = setmetatable({x = self.x + p3}, index)
+		return v4
 	end
 end
-local v6 = setmetatable({}, {__index = v1})
-v6.__index = v6
-function v6.new(p7)
-	local self = setmetatable(v1.new(p7), v6)
+local v5 = setmetatable({}, {__index = index})
+v5.__index = v5
+function v5.new(p6)
+	local self = setmetatable(index.new(p6), v5)
 	self.sub = true
 	return self
 end
 local function signal()
-	local v8 = {}
+	local v7 = {}
 	return {
-		Connect = function(_, p9)
-			table.insert(v8, p9)
+		Connect = function(_, fn)
+			table.insert(v7, fn)
 		end,
 		Fire = function(_, ...)
-			for _, v in v8 do
+			for _, v in v7 do
 				v(...)
 			end
 		end
 	}
 end
-local v10 = {PlayerAdded = signal(), Stepped = signal()}
-local v11 = {}
+local Players = {PlayerAdded = signal(), Stepped = signal()}
+local v8 = {}
 local function onStep(time, deltaTime)
-	table.insert(v11, time + deltaTime)
+	table.insert(v8, time + deltaTime)
 end
-v10.PlayerAdded:Connect(function(player)
-	table.insert(v11, player .. " joined")
+Players.PlayerAdded:Connect(function(player)
+	table.insert(v8, player .. " joined")
 end)
-v10.Stepped:Connect(onStep)
-v10.PlayerAdded:Fire("luna")
-v10.Stepped:Fire(1, 0.5)
-local v12 = {}
-function v12:GetChildren()
+Players.Stepped:Connect(onStep)
+Players.PlayerAdded:Fire("luna")
+Players.Stepped:Fire(1, 0.5)
+local v9 = {}
+function v9:GetChildren()
 	return {"a", "b", "c"}
 end
-for _, child in v12:GetChildren() do
-	table.insert(v11, child)
+for _, child in v9:GetChildren() do
+	table.insert(v8, child)
 end
-for i, child in ipairs(v12:GetChildren()) do
-	table.insert(v11, i .. child)
+for i, child in ipairs(v9:GetChildren()) do
+	table.insert(v8, i .. child)
 end
-local v13, v14 = v1.new(2), v6.new(5)
-print(v13.get(), v13:clone().x, v13:spawner()(3).x, v14.sub, v14.get(), table.concat(v11, ","))
+local index2, v10 = index.new(2), v5.new(5)
+print(index2.get(), index2:clone().x, index2:spawner()(3).x, v10.sub, v10.get(), table.concat(v8, ","))

@@ -1,10 +1,10 @@
-local function build(p1)
+local function build(tag)
 	local class Outer
 		public tag
 		private _field1
 		function __init(self, _field1)
 			self._field1 = _field1
-			self.tag = p1
+			self.tag = tag
 		end
 		function inner(self)
 			local class Inner
@@ -12,8 +12,8 @@ local function build(p1)
 				function __init(self, _field2)
 					self._field2 = _field2
 				end
-				function sum(self, p2)
-					return self._field2 + p2._field1 + 10
+				function sum(self, p1)
+					return self._field2 + p1._field1 + 10
 				end
 				private function _hidden(self)
 					return self._field2 * 2
@@ -35,10 +35,10 @@ local function build(p1)
 	end
 	return Outer
 end
-local v3, v4 = build("a"), build("b")
-local v5 = v3(5)
-local v6 = v5:inner()
-print(v5.tag, v4(1).tag, v6:sum(v5), v6:twice(), v3 == v4)
-v5:each(function(callback)
+local buildResult, buildResult2 = build("a"), build("b")
+local v2 = buildResult(5)
+local inner = v2:inner()
+print(v2.tag, buildResult2(1).tag, inner:sum(v2), inner:twice(), buildResult == buildResult2)
+v2:each(function(callback)
 	print(callback())
 end)

@@ -5,31 +5,31 @@ local function nextId()
 	v1 += 5
 	return v1
 end
-local function setup(player, p3)
-	local v4 = 0
-	local v5
-	v5 = player.Changed:Connect(function(what)
-		v4 += 1
-		if v4 > 5 then
-			v5:Disconnect()
+local function setup(player, settings)
+	local v3 = 0
+	local connection
+	connection = player.Changed:Connect(function(what)
+		v3 += 1
+		if v3 > 5 then
+			connection:Disconnect()
 		end
-		v2[player] = {id = nextId(), name = "coins", settings = p3, what = what}
+		v2[player] = {id = nextId(), name = "coins", settings = settings, what = what}
 	end)
 	return function()
-		v4 = 0
+		v3 = 0
 		v1 = 0
 	end
 end
 Players.PlayerAdded:Connect(setup)
-local v6
+local v4
 local function full()
-	return v6
+	return v4
 end
 print(full())
-v6 = 5
-local v7 = 0
+v4 = 5
+local v5 = 0
 local function full()
-	v7 = 1
+	v5 = 1
 end
 print(full)
 return {
@@ -38,6 +38,6 @@ return {
 		v1 = nil
 	end,
 	mode = function()
-		return v7
+		return v5
 	end
 }

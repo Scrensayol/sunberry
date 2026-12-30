@@ -13,10 +13,10 @@ return function(p1, p2, p3, p4)
 		v8 = 1
 	else
 		if type(v5[1]) ~= "function" then
-			local v10 = getmetatable(v5[1])
-			if type(v10) == "table" and v10.__iter then
-				v5[1], p2, p3 = v10.__iter(v5[1])
-			elseif not (type(v10) == "table" and v10.__call) then
+			local metatable = getmetatable(v5[1])
+			if type(metatable) == "table" and metatable.__iter then
+				v5[1], p2, p3 = metatable.__iter(v5[1])
+			elseif not (type(metatable) == "table" and metatable.__call) then
 				if type(v5[1]) == "table" then
 					v5[1], p2, p3 = nil, v5[1], nil
 				else

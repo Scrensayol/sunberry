@@ -1,23 +1,23 @@
-local v1 = 1
+local value = 1
 local function bump()
-	v1 += 10
-	return v1
+	value += 10
+	return value
 end
 local max = math.max
-local v2 = {}
-function v2:show(...)
+local v1 = {}
+function v1:show(...)
 	return select("#", ...), ...
 end
-print(v1, bump(), v1)
-print(math.max(v1, bump()), v1)
-print(max(v1, bump()), v1)
-print(v2:show(v1, bump(), v1))
-print(tostring(v1) .. tostring(bump()), v1)
-local v3 = {v1, bump(), v1}
-print(v3[1], v3[2], v3[3])
-print(v1 + bump(), v1)
-local v4, v5 = print, select
-local v6
-v6 = 2
-local v7 = v1
-v4(v5(v6, v7, bump(), v1))
+print(value, bump(), value)
+print(math.max(value, bump()), value)
+print(max(value, bump()), value)
+print(v1:show(value, bump(), value))
+print(tostring(value) .. tostring(bump()), value)
+local v2 = {value, bump(), value}
+print(v2[1], v2[2], v2[3])
+print(value + bump(), value)
+local print2, select2 = print, select
+local i
+i = 2
+local v3 = value
+print2(select2(i, v3, bump(), value))

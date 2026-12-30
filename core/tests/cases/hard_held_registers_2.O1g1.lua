@@ -1,43 +1,43 @@
 local v1 = {}
-local function advance(p2, p3, p4)
-	local v5 = p3
-	if p2 then
-		v5 = function(...)
-			v1[#v1 + 1] = p2
-			return p3(p2(...))
+local function advance(seconds, p2, text)
+	local v3 = p2
+	if seconds then
+		v3 = function(...)
+			v1[#v1 + 1] = seconds
+			return p2(seconds(...))
 		end
 	end
-	local v6 = p4
+	local v4 = text
 	if #v1 > 7 then
-		v6 = function(p7)
-			return "handled " .. tostring(p7)
+		v4 = function(p5)
+			return "handled " .. tostring(p5)
 		end
 	end
-	return v5, v6
+	return v3, v4
 end
-local function counters(p8, p9)
-	local v10 = p9
-	if p8 then
-		local v11 = {}
+local function counters(p6, p7)
+	local v8 = p7
+	if p6 then
+		local v9 = {}
 		for i = 1, 2 do
-			local v12 = i * 4
-			v11[i] = function()
-				v10 += v12
-				v12 += 1
-				return v10 + v12
+			local v10 = i * 4
+			v9[i] = function()
+				v8 += v10
+				v10 += 1
+				return v8 + v10
 			end
-			v10 -= 3
+			v8 -= 3
 		end
-		print("counters", v11[1](), v11[2](), v11[1](), v10)
+		print("counters", v9[1](), v9[2](), v9[1](), v8)
 	else
-		v10 = tostring(v10)
-		print("off", v10)
+		v8 = tostring(v8)
+		print("off", v8)
 	end
-	return v10
+	return v8
 end
-local function find(p13, p14)
-	for i, v in ipairs(p13) do
-		if v == p14 then
+local function find(p11, p12)
+	for i, v in ipairs(p11) do
+		if v == p12 then
 			if not (i > 3) then
 				break
 			end
@@ -48,12 +48,12 @@ local function find(p13, p14)
 	print("not late")
 	return nil
 end
-local v16 = function(p15)
-	return p15 * 2
+local v14 = function(p13)
+	return p13 * 2
 end
 for i = 1, 3 do
-	local v17, v18 = advance(i < 3 and v16 or nil, tostring, error)
-	print(v17(i), pcall(v18, "x" .. i))
+	local v15, v16 = advance(i < 3 and v14 or nil, tostring, error)
+	print(v15(i), pcall(v16, "x" .. i))
 end
 print(counters(true, 20), counters(false, 21))
 print(find({1, 2, 3, 4}, 4), find({5, 6}, 5), find({}, 1))

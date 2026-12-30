@@ -14,42 +14,42 @@ local function f3(_, _)
 end
 local function f4(_, p4)
 	local v5 = p4
-	local v6
+	local max
 	if type(p4) == "number" and type(p4) == "number" then
+		local v6 = p4
 		local v7 = p4
-		local v8 = p4
-		v6 = math.max
-		v6 = v6(v7, v8)
+		max = math.max
+		max = max(v6, v7)
 	else
+		local v8 = p4
 		local v9 = p4
-		local v10 = p4
-		v6 = math.min
-		v6 = v6(v9, v10)
+		max = math.min
+		max = max(v8, v9)
 	end
-	return v6
+	return max
 end
-local v11, v12 = 1, 2
-local v13 = 3
-local v14 = "4"
-local v15 = 31
-local v16 = tonumber(v14)
-local v17
-v17 = v15 % 997
-local sign = v15 * 3
-local v18
-local abs = f2(v17, 7)
+local v10, v11 = 1, 2
+local v12 = 3
+local v13 = "4"
+local v14 = 31
+local warn2 = tonumber(v13)
+local sign
+sign = v14 % 997
+local sign2 = v14 * 3
+local v15
+local abs = f2(sign, 7)
 if type(abs) == "number" then
-	local v19 = abs
+	local v16 = abs
 	abs = math.abs
-	abs = abs(v19)
+	abs = abs(v16)
 else
-	sign = math.sign
-	sign = sign(abs)
-	v16 = v18 + sign
-	local v20 = v16 % 997
-	v16 = warn
-	sign = f01
+	sign2 = math.sign
+	sign2 = sign2(abs)
+	warn2 = v15 + sign2
+	local warn3 = warn2 % 997
+	warn2 = warn
+	sign2 = f01
 	abs = f1
 	abs = abs(2)
 end
-v16(f2(sign, abs), 10)
+warn2(f2(sign2, abs), 10)

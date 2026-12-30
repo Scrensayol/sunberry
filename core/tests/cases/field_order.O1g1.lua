@@ -1,48 +1,48 @@
 local v1 = {}
-local v3 = setmetatable({}, {
-	__index = function(_, p2)
-		table.insert(v1, p2)
-		return p2
+local v2 = setmetatable({}, {
+	__index = function(_, key)
+		table.insert(v1, key)
+		return key
 	end
 })
-local function make(p4, buy)
-	table.insert(v1, p4)
+local function make(p3, buy)
+	table.insert(v1, p3)
 	return buy
 end
-local function build(p5)
-	local v6
-	if p5 == 1 then
-		v6 = {Buy = make("buy", v3.buy)}
-	elseif p5 == 2 then
-		v6 = {
+local function build(p4)
+	local buy
+	if p4 == 1 then
+		buy = {Buy = make("buy", v2.buy)}
+	elseif p4 == 2 then
+		buy = {
 			Join = make("join", {
-				text = v3.a,
-				size = v3.b,
+				text = v2.a,
+				size = v2.b,
 				onActivated = function()
-					return v3.z
+					return v2.z
 				end,
 				LayoutOrder = 1
 			})
 		}
 	else
-		v6 = {
+		buy = {
 			Save = make("save", {
-				text = v3.c,
-				size = v3.d,
-				isLoading = v3.e,
-				isDisabled = v3.f,
-				onActivated = v3.g,
+				text = v2.c,
+				size = v2.d,
+				isLoading = v2.e,
+				isDisabled = v2.f,
+				onActivated = v2.g,
 				LayoutOrder = 1
 			})
 		}
 	end
-	return make("done", v6)
+	return make("done", buy)
 end
 for i = 1, 3 do
 	for k, v in build(i) do
 		if type(v) == "table" then
-			for v2 in v do
-				table.insert(v1, k .. "." .. v2)
+			for v3 in v do
+				table.insert(v1, k .. "." .. v3)
 			end
 		end
 	end

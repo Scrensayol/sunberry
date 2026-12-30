@@ -9,41 +9,41 @@ local function x(p2, p3, p4)
 	end
 	local typeof = p4
 	if #v1 > 7 then
-		function typeof(p6)
-			return "handled " .. tostring(p6)
+		function typeof(value)
+			return "handled " .. tostring(value)
 		end
 	end
 	return v5, typeof
 end
-local function pairs(p7, p8)
-	local v9 = p8
-	if p7 then
-		local v10 = 8
-		local v11 = {
+local function pairs(p6, p7)
+	local v8 = p7
+	if p6 then
+		local v9 = 8
+		local v10 = {
 			[1] = function()
-				v9 += v10
-				v10 += 1
-				return v9 + v10
+				v8 += v9
+				v9 += 1
+				return v8 + v9
 			end
 		}
-		v9 -= 5
-		local v12 = 16
-		v11[2] = function()
-			v9 += v12
-			v12 += 1
-			return v9 + v12
+		v8 -= 5
+		local v11 = 16
+		v10[2] = function()
+			v8 += v11
+			v11 += 1
+			return v8 + v11
 		end
-		v9 -= 5
-		print("counters", v11[1](), v11[2](), v11[1](), v9)
+		v8 -= 5
+		print("counters", v10[1](), v10[2](), v10[1](), v8)
 	else
-		v9 = tostring(v9)
-		print("off", v9)
+		v8 = tostring(v8)
+		print("off", v8)
 	end
-	return v9
+	return v8
 end
-local function upval0(p13, p14)
-	for i, v in ipairs(p13) do
-		if v == p14 then
+local function upval0(p12, p13)
+	for i, v in ipairs(p12) do
+		if v == p13 then
 			if not (i > 1) then
 				break
 			end
@@ -54,36 +54,36 @@ local function upval0(p13, p14)
 	print("not late")
 	return nil
 end
-local v16 = function(p15)
-	return p15 * 2
+local v15 = function(p14)
+	return p14 * 2
 end
 for i = 1, 3 do
-	local v17 = i < 3 and v16 or nil
-	local v18 = tostring
-	local v19 = error
-	local v20 = v18
+	local v16 = i < 3 and v15 or nil
+	local tostring2 = tostring
+	local Error = error
+	local v17 = tostring2
 	local typeof
-	local v21
-	if v17 then
-		v20 = function(...)
-			v1[#v1 + 1] = v17
-			return v18(v17(...))
+	local v18
+	if v16 then
+		v17 = function(...)
+			v1[#v1 + 1] = v16
+			return tostring2(v16(...))
 		end
 	end
-	typeof = v19
-	v21 = #v1
-	if v21 > 7 then
-		function typeof(p22)
-			return "handled " .. tostring(p22)
+	typeof = Error
+	v18 = #v1
+	if v18 > 7 then
+		function typeof(value)
+			return "handled " .. tostring(value)
 		end
 	end
-	local v23 = v20
-	local v24 = typeof
-	print(v23(i), pcall(v24, "x" .. i))
+	local v19 = v17
+	local v20 = typeof
+	print(v19(i), pcall(v20, "x" .. i))
 end
-local v25 = print
-local v26 = pairs(true, 132)
-local v27 = tostring(133)
-print("off", v27)
-v25(v26, v27)
+local print2 = print
+local pairs2 = pairs(true, 132)
+local v21 = tostring(133)
+print("off", v21)
+print2(pairs2, v21)
 print(upval0({1, 2, 3, 4}, 4), upval0({5, 6}, 5), upval0({}, 1))

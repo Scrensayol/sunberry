@@ -20,33 +20,33 @@ local function f(c)
 	v1[4] = v2
 	return t[4]
 end
-local v4 = print
-local v5
+local print2 = print
+local v4
 if rawequal(nil, nil) then
 	local q = math.max(n, r.h)
 	local p
 	local q2 = r.y ^ 0.25
-	local v6 = nil ~= 2
-	v5 = tostring
-	v5 = v5(v6)
+	local v5 = nil ~= 2
+	v4 = tostring
+	v4 = v4(v5)
 else
-	v5 = "v=a%*"
-	v5 = v5:format(8)
+	v4 = "v=a%*"
+	v4 = v4:format(8)
 end
-t[4] = v5
-v4(t[4])
-local v7 = print
-local v8
+t[4] = v4
+print2(t[4])
+local print3 = print
+local v6
 if rawequal(1, nil) then
 	local q = math.max(n, r.h)
 	local p
 	local q2 = r.y ^ 0.25
-	local v9 = nil ~= 2
-	v8 = tostring
-	v8 = v8(v9)
+	local v7 = nil ~= 2
+	v6 = tostring
+	v6 = v6(v7)
 else
-	v8 = "v=a%*"
-	v8 = v8:format(8)
+	v6 = "v=a%*"
+	v6 = v6:format(8)
 end
-t[4] = v8
-v7(t[4])
+t[4] = v6
+print3(t[4])

@@ -1,54 +1,54 @@
 local v1 = {count = 0}
-local function chain(p2, p3, p4)
-	if p2 == "sum" then
-		local v5 = p3 + p4
-		print("sum", v5)
-		v5 *= 2
+local function chain(kind, p2, p3)
+	if kind == "sum" then
+		local v4 = p2 + p3
+		print("sum", v4)
+		v4 *= 2
+		print(v4)
+	elseif kind == "text" then
+		local v5 = tostring(p2)
+		print("text", v5)
+		v5 ..= "!"
 		print(v5)
-	elseif p2 == "text" then
-		local v6 = tostring(p3)
-		print("text", v6)
-		v6 ..= "!"
-		print(v6)
-	elseif p2 == "none" then
+	elseif kind == "none" then
 		print("none")
 	else
-		print("else", p2)
+		print("else", kind)
 	end
 end
-local function guards(p7)
-	if p7 == "a" then
+local function guards(key)
+	if key == "a" then
 		print("a")
 		return
 	end
-	if p7 == "b" then
+	if key == "b" then
 		print("b")
 		return
 	end
 	print("neither")
 end
-local function pick(p8)
-	local v9
-	if p8 > 2 then
-		v9 = "big"
-		return v9
-	elseif p8 < 0 then
+local function pick(p6)
+	local v7
+	if p6 > 2 then
+		v7 = "big"
+		return v7
+	elseif p6 < 0 then
 		return "negative"
 	end
-	local v10 = "small"
-	return v10
+	local v8 = "small"
+	return v8
 end
-local function clean(p11)
-	p11 = p11 or "  nothing "
-	p11 = string.gsub(p11, "^%s+", "")
-	p11 = string.gsub(p11, "%s+$", "")
+local function clean(text)
+	text = text or "  nothing "
+	text = string.gsub(text, "^%s+", "")
+	text = string.gsub(text, "%s+$", "")
 	return function()
-		v1.count += #p11
+		v1.count += #text
 		return v1.count
 	end
 end
-local function half(p12)
-	return p12 / 2
+local function half(p9)
+	return p9 / 2
 end
 chain("sum", 1, 2)
 chain("text", 1, 2)

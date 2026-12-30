@@ -8,9 +8,9 @@ v3 = math.clamp(math.clamp(v3 * -0, -4, 4), -4, 4)
 local a13 = 65536 * select("#", ...)
 for _ = 1, 5 do
 	local v1 = "s"
-	local v2 = rawequal(true, false)
+	local rawequalResult = rawequal(true, false)
 	a11 = v1
-	r9[1] = v2
+	r9[1] = rawequalResult
 end
 out("L1", a13, a11, r9, v5, nil, v3)
 out("L4", 1)

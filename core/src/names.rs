@@ -8,7 +8,7 @@ use crate::map::HashMap;
 use crate::ast::{Closure, Expr, Function, Stmt};
 use crate::print::is_identifier;
 
-type Name = Option<Vec<u8>>;
+pub type Name = Option<Vec<u8>>;
 
 // `protos`: each function's own name, which Luau keeps even at debug level 1. `script`: the
 // script's name, for the local a module returns when nothing better suggests itself.
@@ -210,7 +210,7 @@ fn is_pcall(e: &Expr) -> bool {
     matches!(e, Expr::Call { func, .. } if matches!(func.as_ref(), Expr::Global(g) if g == b"pcall" || g == b"xpcall"))
 }
 
-const LOOKUPS: &[&[u8]] = &[
+pub const LOOKUPS: &[&[u8]] = &[
     b"GetService",
     b"WaitForChild",
     b"FindFirstChild",
@@ -384,7 +384,7 @@ fn iterated_field(values: &[Expr]) -> Option<&[u8]> {
 }
 
 // a plural field name's singular, lowercased like a local: Items -> item, entries -> entry
-fn singular(plural: &[u8]) -> Option<Vec<u8>> {
+pub fn singular(plural: &[u8]) -> Option<Vec<u8>> {
     let word = std::str::from_utf8(plural).ok()?;
     let lower = word.to_ascii_lowercase();
     let one = if word.len() > 4 && lower.ends_with("ies") {

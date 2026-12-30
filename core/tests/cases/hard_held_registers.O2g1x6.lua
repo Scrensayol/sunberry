@@ -60,29 +60,29 @@ local v20 = function(p19)
 end
 for i = 1, 3 do
 	local v21 = i < 3 and v20 or nil
-	local v22 = tostring
-	local v23 = error
-	local v24 = v22
+	local tostring2 = tostring
+	local Error = error
+	local v22 = tostring2
 	if v21 then
-		v24 = function(...)
+		v22 = function(...)
 			v1[#v1 + 1] = v21
-			return v22(v21(...))
+			return tostring2(v21(...))
 		end
 	end
-	local v25 = v23
-	local v26
+	local Error2 = Error
+	local v23
 	if #v1 > 5 then
-		function v25(p27)
-			return "handled " .. tostring(p27)
+		function Error2(p24)
+			return "handled " .. tostring(p24)
 		end
 	end
-	v26 = v24
-	local v28 = v25
-	print(v26(i), pcall(v28, "x" .. i))
+	v23 = v22
+	local v25 = Error2
+	print(v23(i), pcall(v25, "x" .. i))
 end
-local v29 = print
-local v30 = v15(true, 74)
-local v31 = tostring(75)
-print("off", v31)
-v29(v30, v31)
+local print2 = print
+local v26 = v15(true, 74)
+local v27 = tostring(75)
+print("off", v27)
+print2(v26, v27)
 print(v18({1, 2, 3, 4}, 4), v18({5, 6}, 5), v18({}, 1))

@@ -1,33 +1,33 @@
 local v1 = {}
 local v2 = {}
-function v2.fetch(p3, p4, p5, p6)
-	local v7 = function()
+function v2.fetch(url, p3, p4, p5)
+	local v6 = function()
+		p3()
 		p4()
 		p5()
-		p6()
 	end
-	local v8 = v7
-	if p3 then
-		local v9 = v2.watch(p3)
-		v8 = function()
-			v9()
+	local v7 = v6
+	if url then
+		local stop = v2.watch(url)
+		v7 = function()
+			stop()
+			p3()
 			p4()
 			p5()
-			p6()
-			v1[p3] = nil
+			v1[url] = nil
 		end
-		v1[p3] = v8
+		v1[url] = v7
 	end
-	return v8
+	return v7
 end
-function v2.watch(p10)
+function v2.watch(p8)
 	return function()
-		table.insert(v1, "stop " .. p10)
+		table.insert(v1, "stop " .. p8)
 	end
 end
-local function say(p11)
+local function say(text)
 	return function()
-		table.insert(v1, p11)
+		table.insert(v1, text)
 	end
 end
 v2.fetch(nil, say("a"), say("b"), say("c"))()

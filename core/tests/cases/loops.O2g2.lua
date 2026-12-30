@@ -37,11 +37,11 @@ local function f(a, t)
 	end
 	return hit * 10
 end
-local v1 = print
-local v2 = f(true, {1, 3, 4})
-local v3 = f(true, {1})
-local v4 = {9}
-v1(v2, v3, f())
+local print2 = print
+local v1 = f(true, {1, 3, 4})
+local v2 = f(true, {1})
+local v3 = {9}
+print2(v1, v2, f())
 local out = {}
 for i = 1, 4 do
 	for j = 1, 4 do
@@ -141,40 +141,40 @@ local function g(list)
 	end
 	print("end")
 end
-local v5 = print
+local print3 = print
 local list = {1, 2, 30, 40}
 local n = 0
-local v6 = false
-local v7
+local v4 = false
+local v5
 for _, v in list do
 	n += 1
 	if v > 10 then
 		print("big flag", v)
-		v7 = n
-		v6 = true
+		v5 = n
+		v4 = true
 		break
 	end
 end
-if not v6 then
-	v7 = 0
+if not v4 then
+	v5 = 0
 end
-local v8 = f({1, 50})
+local v6 = f({1, 50})
 local list2 = {1}
 local n2 = 0
-local v9 = false
-local v10
+local v7 = false
+local v8
 for _, v in list2 do
 	n2 += 1
 	if v > 10 then
 		print("big flag", v)
-		v10 = n2
-		v9 = true
+		v8 = n2
+		v7 = true
 		break
 	end
 end
-if not v9 then
-	v10 = 0
+if not v7 then
+	v8 = 0
 end
-v5(v7, v8, v10)
+print3(v5, v6, v8)
 g({5, 2, 1})
 g({5, 6})

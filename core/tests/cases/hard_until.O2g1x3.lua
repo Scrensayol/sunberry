@@ -66,15 +66,15 @@ for k, v in v15 do
 	v19[k] = v()
 end
 print(table.concat(v19, ","))
-local v20 = {n = 0}
+local args = {n = 0}
 local function step()
-	v20.n += 3
-	return v20.n
+	args.n += 3
+	return args.n
 end
-local v21 = {}
+local v20 = {}
 repeat
-	local n = v20.n
-	v21[#v21 + 1] = n
-	v20.n += 3
-until v20.n > 10 and n > 5
-print(table.concat(v21, ","), v20.n)
+	local n = args.n
+	v20[#v20 + 1] = n
+	args.n += 3
+until args.n > 10 and n > 5
+print(table.concat(v20, ","), args.n)

@@ -33,34 +33,34 @@ local class Box
 				self:add(v2)
 			end
 		end
-		local v3 = self._field2 + p1._field2
+		local out = self._field2 + p1._field2
 		if self:_full() then
-			return v3, "full"
+			return out, "full"
 		end
-		return v3, "room"
+		return out, "room"
 	end
-	function raw(_, p4)
-		return p4["_items"], p4["_other"]
+	function raw(_, p3)
+		return p3["_items"], p3["_other"]
 	end
 	function drain(self)
 		while self._field2 > 0 do
-			local v5 = table.remove(self._field1)
+			local action = table.remove(self._field1)
 			self._field2 -= 1
-			if v5 == "stop" then
+			if action == "stop" then
 				break
 			end
-			print(v5)
+			print(action)
 		end
 		repeat
 			self._field2 = 0
 		until self._field2 == 0
 	end
 end
-local v6 = Box(3)
-local v7 = Box(2)
-print(v6:add(1, 2))
-print(v7:add("stop", "x", "y"))
-print(v6:merge(v7))
-print(v6:raw({_items = "plain", _other = 2}))
-v6:drain()
-print(v6:merge(v7))
+local box = Box(3)
+local remoteEvent = Box(2)
+print(box:add(1, 2))
+print(remoteEvent:add("stop", "x", "y"))
+print(box:merge(remoteEvent))
+print(box:raw({_items = "plain", _other = 2}))
+box:drain()
+print(box:merge(remoteEvent))

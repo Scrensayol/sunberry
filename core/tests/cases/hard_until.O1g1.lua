@@ -67,14 +67,14 @@ for k, v in v13 do
 	v9[k] = v()
 end
 print(table.concat(v9, ","))
-local v16 = {n = 0}
+local args = {n = 0}
 local function step()
-	v16.n += 3
-	return v16.n
+	args.n += 3
+	return args.n
 end
-local v17 = {}
+local v16 = {}
 repeat
-	local n = v16.n
-	v17[#v17 + 1] = n
+	local n = args.n
+	v16[#v16 + 1] = n
 until step() > 10 and n > 5
-print(table.concat(v17, ","), v16.n)
+print(table.concat(v16, ","), args.n)

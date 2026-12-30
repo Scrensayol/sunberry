@@ -24,12 +24,12 @@ if continue then
 		break
 	end
 end
-local function type(p2)
-	return p2 .. "!"
+local function type(typeName)
+	return typeName .. "!"
 end
-local v3 = {continue = 1}
-v3.continue += 1
-local v4 = type("go")
-table.insert(v1, v4)
-table.insert(v1, v3.continue)
+local v2 = {continue = 1}
+v2.continue += 1
+local go = type("go")
+table.insert(v1, go)
+table.insert(v1, v2.continue)
 print(table.concat(v1, " "))

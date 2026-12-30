@@ -14,11 +14,11 @@ class Counter
 		return self.n
 	end
 end
-local v1 = Counter(3)
-print(v1:tick(), v1:tick())
+local counterResult = Counter(3)
+print(counterResult:tick(), counterResult:tick())
 local Late
-local function make(p2)
-	return Late(p2)
+local function make(p1)
+	return Late(p1)
 end
 class Late
 	public v

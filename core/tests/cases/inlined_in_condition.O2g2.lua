@@ -90,11 +90,11 @@ f2(3, b)
 local v7, v8 = two(if c % 2 == 0 then d else l9029)
 local v9 = v7
 d = (v8 - (b == l9029 and l9029 or 2)) % 997
-local v10 = print
+local print2 = print
 f2(b, d)
-local v11, v12 = two(c)
-local v13 = v11
-v10(v12, a)
+local v10, v11 = two(c)
+local v12 = v10
+print2(v11, a)
 local x = if b % 2 == 0 then a else b
 log[#log + 1] = 0
 local l4798 = (if x == x then (if x % 2 == 0 then 4 else 2) else x) * a
@@ -105,51 +105,51 @@ d = (if b < f3(c, c) then c elseif b % 2 == 0 then a % 2 == 0 and a or -1 else a
 print(2, b % 2 == 0 and b < b and f1(a, b) or c - 2)
 b = a % 997
 c = f1(#T.list, d <= a and f1(b, d) or f0(d, b)) % 997
-local v14 = print
-local v15
-local v16 = d % 2 == 0 or d % 2 == 0
-if v16 then
+local print3 = print
+local v13
+local v14 = d % 2 == 0 or d % 2 == 0
+if v14 then
 	log[#log + 1] = 0
-	v15 = if c == c then (if c % 2 == 0 then 8 else 2) else c
-	v16 = v15
+	v13 = if c == c then (if c % 2 == 0 then 8 else 2) else c
+	v14 = v13
 end
-local v17 = not v16
-if v17 then
+local v15 = not v14
+if v15 then
 	log[#log + 1] = b - b
-	local v18 = not (b ~= 2 and b == b)
-	if not v18 then
-		local v19 = b % 2 ~= 0
-		if not v19 then
-			v15 = b
-			v19 = false
+	local v16 = not (b ~= 2 and b == b)
+	if not v16 then
+		local v17 = b % 2 ~= 0
+		if not v17 then
+			v13 = b
+			v17 = false
 		end
-		local v20 = v19
-		if v20 then
-			v15 = 2
-			v20 = false
+		local v18 = v17
+		if v18 then
+			v13 = 2
+			v18 = false
 		end
-		v18 = v20
+		v16 = v18
 	end
-	v17 = v18
+	v15 = v16
 end
-if v17 then
-	v15 = b
+if v15 then
+	v13 = b
 end
-v14(v15, f3(d, c) - (if b % 2 == 0 then b else c))
+print3(v13, f3(d, c) - (if b % 2 == 0 then b else c))
 if b == 5 then
 	T.n = (T.n + b) % 11
 end
 f2(if c % 2 == 0 then a else a, b)
-local v21, v22 = two(b - d)
-local v23 = v21
-c = v22 % 997
+local v19, v20 = two(b - d)
+local v21 = v19
+c = v20 % 997
 print(f1(f2(b, c), f0(b, d)), f0(math.abs(d), if b < d then c else a))
 a = (if c * 6 == f3(c, b) then a else a) % 997
 if a % 2 == 0 or f2(a, a) < f1(d, a) then
 	log[#log + 1] = b
 end
-local v24 = print
-local v25 = c
+local print4 = print
+local v22 = c
 log[#log + 1] = 0
-v24(v25, f3(b, 2))
+print4(v22, f3(b, 2))
 print(a, b, c, d, g, T.n, #log, log[1], log[#log])

@@ -1,45 +1,45 @@
 local v1 = {force = false, edge = true}
-local v3 = {
-	get = function(_, p2)
-		return {fromEdge = p2 == "edge"}
+local v2 = {
+	get = function(_, key)
+		return {fromEdge = key == "edge"}
 	end
 }
-local v4 = {}
-v4.delivery = "https://delivery/"
-v4.plain = "https://plain/"
+local v3 = {}
+v3.delivery = "https://delivery/"
+v3.plain = "https://plain/"
 local function resolveHost()
-	local v6 = function()
+	local v4 = function()
 		if v1.force then
-			return v4.delivery
+			return v3.delivery
 		end
 		if v1.edge then
-			local v5 = v3:get("edge")
-			if v5 and v5.fromEdge then
-				return v4.delivery
+			local edge = v2:get("edge")
+			if edge and edge.fromEdge then
+				return v3.delivery
 			end
 		end
 	end
-	local v7 = v6()
-	return v4.plain
+	local v5 = v4()
+	return v3.plain
 end
 print(resolveHost())
 v1.edge = false
 print(resolveHost())
 local function pick()
-	local v9 = function()
+	local v6 = function()
 		if v1.force then
-			return v4.delivery
+			return v3.delivery
 		end
 		if v1.edge then
-			local v8 = v3:get("edge")
-			if v8 and v8.fromEdge then
-				return v4.delivery
+			local edge = v2:get("edge")
+			if edge and edge.fromEdge then
+				return v3.delivery
 			end
 		end
-		return v4.plain
+		return v3.plain
 	end
-	local v10 = v9()
-	return v10
+	local v7 = v6()
+	return v7
 end
 print(pick())
 v1.edge = true

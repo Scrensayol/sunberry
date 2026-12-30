@@ -1,42 +1,42 @@
 local v1 = {}
-local function tap(p2, p3)
+local function tap(p2, tapHandler)
 	table["insert"](v1, p2)
-	return p3
+	return tapHandler
 end
-local function clamp(p4, p5, p6)
-	if p4 < p5 then
-		return p5
-	elseif p6 < p4 then
-		return p6
+local function clamp(value, p3, p4)
+	if value < p3 then
+		return p3
+	elseif p4 < value then
+		return p4
 	end
-	return p4
+	return value
 end
 local function guard(_)
 end
-local v7 = 0
-local function bump(p8)
-	v7 += p8
+local value = 0
+local function bump(p5)
+	value += p5
 end
-local v9 = tap("l", 1) + tap("r", 2) * tap("m", 3)
-local v10 = tap("p", false) and tap("q", 1) or tap("z", 2)
-local v11 = {}
-v11[tap("ck", "count")] = (v11.count or 0) + tap("cv", 1)
+local promise = tap("l", 1) + tap("r", 2) * tap("m", 3)
+local promise2 = tap("p", false) and tap("q", 1) or tap("z", 2)
+local v6 = {}
+v6[tap("ck", "count")] = (v6.count or 0) + tap("cv", 1)
 for i = -2, 12, 5 do
 	print(i, clamp(i, 0, 10))
 	bump(i)
 end
 guard(nil)
 guard("yes")
-local function scaled(p12)
-	return clamp(p12 * 2, 1, 9)
+local function scaled(p7)
+	return clamp(p7 * 2, 1, 9)
 end
-if clamp(v9, 0, 5) == 5 and scaled(3) > 4 then
+if clamp(promise, 0, 5) == 5 and scaled(3) > 4 then
 	print("both")
 end
-while not (v7 > 0) do
-	v7 -= clamp(v7, 1, 7)
-	if v7 % 3 == 0 then
+while not (value > 0) do
+	value -= clamp(value, 1, 7)
+	if value % 3 == 0 then
 		break
 	end
 end
-print(v9, v10, v11.count, v7, table["concat"](v1, ","))
+print(promise, promise2, v6.count, value, table["concat"](v1, ","))

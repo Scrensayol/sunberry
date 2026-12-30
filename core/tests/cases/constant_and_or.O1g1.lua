@@ -18,7 +18,7 @@ for _, v in {false, nil, 1, "x"} do
 			print("loop")
 			break
 		end
-		local v1 = (v2 or v) and show(v, "v")
-		print(v1)
+		local show2 = (v2 or v) and show(v, "v")
+		print(show2)
 	end
 end

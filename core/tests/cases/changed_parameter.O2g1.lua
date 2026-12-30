@@ -1,30 +1,30 @@
-local function scaled(p1, p2)
-	if p2 == nil then
-		p2 = 2
+local function scaled(p1, k)
+	if k == nil then
+		k = 2
 	end
-	return p1 * p2
+	return p1 * k
 end
-local function clampTo(p3, p4)
-	if p4 < p3 then
-		p3 = p4
-	elseif p3 < 0 then
-		p3 = 0
+local function clampTo(p2, p3)
+	if p3 < p2 then
+		p2 = p3
+	elseif p2 < 0 then
+		p2 = 0
 	end
-	return p3
+	return p2
 end
-local function report(p5, p6)
-	local v7 = p5 .. "=" .. p6
-	print(v7, #v7)
-	return scaled(p6, #p5)
+local function report(p4, p5)
+	local v6 = p4 .. "=" .. p5
+	print(v6, #v6)
+	return scaled(p5, #p4)
 end
-local v8 = 0
+local v7 = 0
 for i = 1, 3 do
-	local v9 = "round" .. i
-	v8 += report(v9, scaled(i))
-	if v8 > 40 then
-		v8 = 40
-	elseif v8 < 0 then
-		v8 = 0
+	local v8 = "round" .. i
+	v7 += report(v8, scaled(i))
+	if v7 > 40 then
+		v7 = 40
+	elseif v7 < 0 then
+		v7 = 0
 	end
 end
-print(v8, scaled(v8), scaled(v8, 3), clampTo(-1, 5))
+print(v7, scaled(v7), scaled(v7, 3), clampTo(-1, 5))

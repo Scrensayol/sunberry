@@ -1,15 +1,15 @@
-local function helper(p1)
-	return if p1 > 1 then p1 + 1 else p1
+local function helper(obj)
+	return if obj > 1 then obj + 1 else obj
 end
-local v2 = {[1] = helper, [2] = helper(1) + helper(2)}
-local function depth(p3)
-	if type(p3) ~= "table" then
+local v1 = {[1] = helper, [2] = helper(1) + helper(2)}
+local function depth(p2)
+	if type(p2) ~= "table" then
 		return 0
 	end
-	local v4 = 0
-	for _, v in p3 do
-		v4 = math.max(v4, depth(v))
+	local depth2 = 0
+	for _, v in p2 do
+		depth2 = math.max(depth2, depth(v))
 	end
-	return v4 + 1
+	return depth2 + 1
 end
-print(v2[2], depth({1, {2, {3}}}))
+print(v1[2], depth({1, {2, {3}}}))

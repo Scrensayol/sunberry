@@ -33,9 +33,9 @@ local function last(limit)
 	until done(step())
 	return n, debug.info(done, "n")
 end
-local v1 = print
-local v2 = made(1)
-local v3 = outer()
-local v4 = both()
-local v5 = 11
-v1(v2, v3, v4, last(5))
+local print2 = print
+local madeResult = made(1)
+local outerResult = outer()
+local bothResult = both()
+local v1 = 11
+print2(madeResult, outerResult, bothResult, last(5))

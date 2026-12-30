@@ -7,8 +7,8 @@ local function bumpTwice(by)
 	bump(by)
 	return bump(by)
 end
-local v1 = print
+local print2 = print
 state.count += 2
 local count = state.count
 state.count += 2
-v1(state.count, state.count)
+print2(state.count, state.count)

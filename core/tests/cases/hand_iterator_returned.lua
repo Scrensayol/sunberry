@@ -1,19 +1,19 @@
 -- 1 of the 2 functions here have control flow that doesn't fit ifs and loops, and run as numbered steps
-return function(p1, p2, p3, p4)
-	if p4 then
-	elseif type(p1) ~= "function" then
-		local v5 = getmetatable(p1)
-		if type(v5) == "table" and v5.__iter then
-			p1, p2, p3 = v5.__iter(p1)
-		elseif not (type(v5) == "table" and v5.__call) then
-			if type(p1) == "table" then
-				p1, p2, p3 = nil, p1, nil
+return function(value, p1, p2, p3)
+	if p3 then
+	elseif type(value) ~= "function" then
+		local metatable = getmetatable(value)
+		if type(metatable) == "table" and metatable.__iter then
+			value, p1, p2 = metatable.__iter(value)
+		elseif not (type(metatable) == "table" and metatable.__call) then
+			if type(value) == "table" then
+				value, p1, p2 = nil, value, nil
 			else
-				for _ in p1 do
+				for _ in value do
 					break
 				end
 			end
 		end
 	end
-	return p1
+	return value
 end

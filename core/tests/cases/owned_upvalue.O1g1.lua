@@ -4,43 +4,43 @@ local function nextId()
 	return v1
 end
 print(nextId(), nextId())
-local v2 = nextId()
-print(v2, v1)
-local v3 = 1
-local function advance(p4)
-	v3 += 1
-	return p4
+local id = nextId()
+print(id, v1)
+local from = 1
+local function advance(seconds)
+	from += 1
+	return seconds
 end
-local v5 = {}
+local v2 = {}
 for _ = 1, 3 do
-	table.insert(v5, {from = v3, to = advance(v3)})
+	table.insert(v2, {from = from, to = advance(from)})
 end
-print(#v5, v5[3].from, v5[3].to, v3)
-local v6 = {"a", "b", false, "c"}
-local v7 = 0
+print(#v2, v2[3].from, v2[3].to, from)
+local v3 = {"a", "b", false, "c"}
+local v4 = 0
 local function nextItem()
-	v7 += 1
-	return v6[v7]
+	v4 += 1
+	return v3[v4]
 end
 while true do
-	local v8 = nextItem()
-	if not v8 then
+	local nextItemResult = nextItem()
+	if not nextItemResult then
 		break
 	end
-	print("item", v8)
+	print("item", nextItemResult)
 end
-print("stopped at", v7)
-local v9 = 1
+print("stopped at", v4)
+local v5 = 1
 local function chain()
 	local function c0()
-		v9 += 1
+		v5 += 1
 		local function c1()
-			v9 += 1
+			v5 += 1
 			local function c2()
-				v9 += 1
+				v5 += 1
 				local function c3()
-					v9 += 1
-					return v9 + 3
+					v5 += 1
+					return v5 + 3
 				end
 				return c3() + 1
 			end
@@ -50,4 +50,4 @@ local function chain()
 	end
 	return c0()
 end
-print(chain(), chain(), v9)
+print(chain(), chain(), v5)

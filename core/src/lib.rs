@@ -2,9 +2,11 @@ mod about;
 pub mod ast;
 pub mod bytecode;
 mod class;
+mod clues;
 mod classes;
 pub mod disasm;
 mod flat;
+mod guess;
 mod simplify;
 mod structure;
 mod types;
@@ -427,7 +429,12 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
     }
     let protos = chunk.protos.iter().map(|p| p.debug_name.clone()).collect::<Vec<_>>();
     let known = functions.iter().map(|f| f.names.iter().map(Option::is_some).collect::<Vec<_>>()).collect::<Vec<_>>();
+    if std::env::var_os("SUNBERRY_LEARN").is_some() {
+        clues::learn(&functions, &protos, chunk.main, script.script);
+        return Ok(String::new());
+    }
     names::infer(&mut functions, &protos, chunk.main, script.script);
+    let guessed = if script.style.guess_names { guess::guess(&mut functions, &known, &protos, chunk.main) } else { vec![Vec::new(); functions.len()] };
     restyle_names(&mut functions, &known, &protos, script.style);
     // with debug info, a function without a name was anonymous in the source, and the forms
     // that would give it one (`local function f`, `function t.f`, `{f = function}`) change what
@@ -460,7 +467,7 @@ fn finish(chunk: &bytecode::Chunk, mut functions: Vec<ast::Function>, script: Na
         f.types.iter().enumerate().map(name).collect::<Vec<_>>()
     };
     let types = functions.iter().enumerate().map(named).collect::<Vec<_>>();
-    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, &known, script.style, script.renames))
+    Ok(print::print_chunk(&functions, chunk.main, roblox, &anonymous, &about, &types, &known, &guessed, script.style, script.renames))
 }
 
 // Guessed names in the casing that's wanted, or left out. A function's own name stays: the bytecode

@@ -16,18 +16,18 @@ end)
 CollectionService:GetInstanceAddedSignal("Lamp"):Connect(function(p2: Instance)
 	p2.Enabled = true
 end)
-local function recolor(p3: Instance)
-	if p3:IsA("BasePart") then
-		p3.Color = Color3.new()
-	elseif p3:IsA("Humanoid") then
-		p3:TakeDamage(1)
+local function recolor(humanoid: Instance)
+	if humanoid:IsA("BasePart") then
+		humanoid.Color = Color3.new()
+	elseif humanoid:IsA("Humanoid") then
+		humanoid:TakeDamage(1)
 	end
 end
-local function move(p4)
-	p4.CFrame += Vector3.new(0, 1, 0)
+local function move(p3)
+	p3.CFrame += Vector3.new(0, 1, 0)
 end
-local function find(p5)
-	return p5.Head, p5.Character, p5.Humanoid
+local function find(player)
+	return player.Head, player.Character, player.Humanoid
 end
 local function either(player)
 	print(player.Name)
@@ -39,7 +39,7 @@ local function halt(input)
 end
 UserInputService.InputEnded:Connect(halt)
 halt(5)
-local function named(p6)
-	return p6:IsA("KeyCode")
+local function named(name)
+	return name:IsA("KeyCode")
 end
 return {recolor = recolor, move = move, find = find, named = named}

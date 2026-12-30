@@ -1,69 +1,69 @@
 local v1 = {1, 2, 3}
 while true do
-	local v2 = table.remove(v1)
-	if not v2 then
+	local removeResult = table.remove(v1)
+	if not removeResult then
 		break
 	end
-	print(v2, #v1)
+	print(removeResult, #v1)
 end
-local v3 = {"a", "b", false, "c"}
-local v4 = 0
+local v2 = {"a", "b", false, "c"}
+local v3 = 0
 local function nextItem()
-	v4 += 1
-	return v3[v4]
+	v3 += 1
+	return v2[v3]
 end
 while true do
-	local v5 = nextItem()
-	if not v5 then
+	local nextItemResult = nextItem()
+	if not nextItemResult then
 		break
 	end
-	print("item", v5)
+	print("item", nextItemResult)
 end
-print("stopped at", v4)
-local v6 = {}
-local v7 = {10, 20, 30}
+print("stopped at", v3)
+local v4 = {}
+local v5 = {10, 20, 30}
 while true do
-	local v8 = table.remove(v7, 1)
-	if not v8 then
+	local removeResult = table.remove(v5, 1)
+	if not removeResult then
 		break
 	end
-	table.insert(v6, function()
-		return v8
+	table.insert(v4, function()
+		return removeResult
 	end)
 end
-print(v6[1](), v6[2](), v6[3]())
+print(v4[1](), v4[2](), v4[3]())
 print("else", "outer")
-local v9 = "inner"
+local v6 = "inner"
 print("then", "inner")
 print("after", "outer")
-local function classify(p10)
-	local v11 = tonumber(p10)
-	if v11 then
-		return "number " .. v11 * 2
+local function classify(p7)
+	local v8 = tonumber(p7)
+	if v8 then
+		return "number " .. v8 * 2
 	end
-	local v12 = string.match(p10, "^%a+")
-	if v12 then
-		return "word " .. v12
+	local matchResult = string.match(p7, "^%a+")
+	if matchResult then
+		return "word " .. matchResult
 	end
-	local v13 = string.match(p10, "^%p")
-	if v13 then
-		return "symbol " .. v13
+	local matchResult2 = string.match(p7, "^%p")
+	if matchResult2 then
+		return "symbol " .. matchResult2
 	end
 	return "other"
 end
 print(classify("21"), classify("hello world"), classify("!?"), classify("  "))
-local function lookup(p14, p15)
-	local v16 = p14[p15]
-	return if v16 then v16 .. "!" else "missing"
+local function lookup(p9, p10)
+	local v11 = p9[p10]
+	return if v11 then v11 .. "!" else "missing"
 end
-local v17 = {a = "x", b = "y"}
-print(lookup(v17, "a"), lookup(v17, "z"))
-local v18 = 0
+local v12 = {a = "x", b = "y"}
+print(lookup(v12, "a"), lookup(v12, "z"))
+local v13 = 0
 while true do
-	local v19 = v18 < 3 and v18
-	if not v19 then
+	local v14 = v13 < 3 and v13
+	if not v14 then
 		break
 	end
-	v18 = v19 + 1
+	v13 = v14 + 1
 end
-print("count", v18)
+print("count", v13)

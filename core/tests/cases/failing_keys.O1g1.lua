@@ -2,29 +2,29 @@ local function show(...)
 	print(...)
 	return ...
 end
-local v1 = show(nil)
+local show2 = show(nil)
 local success, result = pcall(function()
-	local v2 = {x = 1, [v1] = show("value")}
-	print("made", v2)
+	local v1 = {x = 1, [show2] = show("value")}
+	print("made", v1)
 end)
 print(success)
-local v5 = pcall(function()
-	local v3 = show("first")
-	local v4 = {a = 1, [v1] = 2, b = show("second"), c = v3}
-	print("made", v4)
+local ok = pcall(function()
+	local show3 = show("first")
+	local v2 = {a = 1, [show2] = 2, b = show("second"), c = show3}
+	print("made", v2)
 end)
-print(v5)
-local v7 = pcall(function()
-	local v6 = {a = 1, [nil] = 2}
+print(ok)
+local ok2 = pcall(function()
+	local v3 = {a = 1, [nil] = 2}
 	show("third")
-	v6.b = 2
-	print(v6)
+	v3.b = 2
+	print(v3)
 end)
-print(v7)
-local v9 = pcall(function()
-	local v8 = {[1] = type(true) == "boolean", [(0 / 0)] = 5}
+print(ok2)
+local ok3 = pcall(function()
+	local v4 = {[1] = type(true) == "boolean", [(0 / 0)] = 5}
 	print("after", nil)
-	v8[1] = 2
-	print(v8)
+	v4[1] = 2
+	print(v4)
 end)
-print(v9)
+print(ok3)

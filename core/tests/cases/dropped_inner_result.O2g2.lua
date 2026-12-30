@@ -11,7 +11,7 @@ local function bump()
 	end
 	inner()
 end
-local v2 = print
+local print2 = print
 local function inner(t)
 	if skip then
 		return
@@ -20,12 +20,12 @@ local function inner(t)
 end
 if skip and false then
 end
-v2(nil, bump())
+print2(nil, bump())
 if skip then
 	return
 end
-local v3 = print
-local v4 = "loop"
+local print3 = print
+local v2 = "loop"
 local function inner(t)
 	if skip then
 		return
@@ -34,4 +34,4 @@ local function inner(t)
 end
 if skip and false then
 end
-v3(v4, nil, bump())
+print3(v2, nil, bump())

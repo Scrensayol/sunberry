@@ -6,10 +6,10 @@ local function run(a)
 	end
 	return a
 end
-local v1 = print
+local print2 = print
 print("always", 1)
-local v2
-v2 = 1
+local v1
+v1 = 1
 print("always", 2)
 print("on")
-v1(v2, 2)
+print2(v1, 2)

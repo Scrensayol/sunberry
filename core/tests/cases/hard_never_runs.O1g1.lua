@@ -6,44 +6,44 @@ v1 = math.clamp(math.clamp(-0 * v1, -4, 4), -4, 4)
 local v4 = 65536 * select("#", ...)
 for _ = 4, 0, -1 do
 	local v5 = "s"
-	local v6 = rawequal(true, false)
+	local rawequalResult = rawequal(true, false)
 	a11 = v5
-	v3[1] = v6
+	v3[1] = rawequalResult
 end
 if math.clamp(-1e300, -4, 4) >= (0 / 0) then
-	local v7 = {[1e300] = string.len("a"), ["1abc"] = 10000000000, name = "[["}
+	local v6 = {[1e300] = string.len("a"), ["1abc"] = 10000000000, name = "[["}
 end
 out("L1", v4, a11, v3, v2, nil, v1)
-local v8 = out
-local v9 = "L4"
-local v10
-v10 = math.sign(-1)
-v8(v9, -v10 ^ 3)
-local v11 = `v={false}{-(0 / 0)}` == tostring(123456789.125)
-local v12 = 0
-while v12 < 3 and false do
-	v12 += 1
+local v7 = out
+local v8 = "L4"
+local sign
+sign = math.sign(-1)
+v7(v8, -sign ^ 3)
+local v9 = `v={false}{-(0 / 0)}` == tostring(123456789.125)
+local v10 = 0
+while v10 < 3 and false do
+	v10 += 1
 end
-local v13 = not not (select("#", ...) < select("#", ...))
-out("L5", v12)
+local v11 = not not (select("#", ...) < select("#", ...))
+out("L5", v10)
 local function f39(_, _, _)
 	return false
 end
-out("L6", v12)
-v12 = {}
-v12[1] = tostring(false)
-v12[2] = ""
-local v14 = tostring(string.len(v12[1]))
-local v15 = select("#", ...) <= 4294967296
+out("L6", v10)
+v10 = {}
+v10[1] = tostring(false)
+v10[2] = ""
+local v12 = tostring(string.len(v10[1]))
+local v13 = select("#", ...) <= 4294967296
 local function f65()
 	return tostring("-3.5" < "{braces}"), 1 + math.ceil(100)
 end
-out("L12", v15, false, v12)
+out("L12", v13, false, v10)
 local function va67(...)
-	local v16 = select("#", ...)
-	local v17 = table.pack(...)
-	local v18, v19 = ...
-	return v16, v17.n, v18, v19, select(-1, ...)
+	local length = select("#", ...)
+	local args = table.pack(...)
+	local v14, v15 = ...
+	return length, args.n, v14, v15, select(-1, ...)
 end
 local function fwd68(...)
 	return va67(...)
@@ -56,24 +56,24 @@ out("L14", fwd68("a"), tail69(1, 2), tail69(3))
 out("L15", tail69(1, 2), {tail69(1, 2, 3)}, {tail69(1, 2), 9}, select(2, "a", "b", "c"))
 out("L16", #{...}, select("#", ...), {n = select("#", tail69())})
 out("L17", -5)
-local v20 = tonumber("1e3") + 4294967296
-out("L18", v20, math.clamp(v20, -4, 4) == math.huge, "10", v20)
+local v16 = tonumber("1e3") + 4294967296
+out("L18", v16, math.clamp(v16, -4, 4) == math.huge, "10", v16)
 for _ = 3, 1 do
 	out(
 		"L19",
-		(string.rep("end", 0) .. tostring(v20)) .. string.format("%s|%g", "{braces}a]]b", 0.30000000000000004),
-		not (v20 > 1),
-		math.max(0, math.min(select("#", ...), math.max(v20, v20)))
+		(string.rep("end", 0) .. tostring(v16)) .. string.format("%s|%g", "{braces}a]]b", 0.30000000000000004),
+		not (v16 > 1),
+		math.max(0, math.min(select("#", ...), math.max(v16, v16)))
 	)
 	break
 end
-local v21 = tonumber("-3.5")
+local v17 = tonumber("-3.5")
 for _, _ in {} do
-	local v22 = ("\000nul"):sub(2, -1)
+	local v18 = ("\000nul"):sub(2, -1)
 end
-local v23 = 0
-while v23 < 4 and false do
-	v23 += 1
-	local v24 = math.floor(5e-324)
+local v19 = 0
+while v19 < 4 and false do
+	v19 += 1
+	local v20 = math.floor(5e-324)
 end
-out("L27", v23)
+out("L27", v19)

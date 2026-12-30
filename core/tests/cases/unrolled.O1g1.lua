@@ -41,9 +41,9 @@ local function g(p5, p6)
 	end
 	return v7, v8
 end
-local function note(p10)
-	print("note", p10)
-	k = p10
+local function note(text)
+	print("note", text)
+	k = text
 end
 print(g({4, 5, 6, 7}, 4))
 note(1)
@@ -55,27 +55,27 @@ end
 for _ = 1, 2 do
 	print(1)
 end
-local v11 = {}
+local v10 = {}
 for i = 1, 2 do
-	local v12 = i * -0.5
-	v11[i] = function(p13)
-		v12 += p13
-		return i + v12
+	local v11 = i * -0.5
+	v10[i] = function(p12)
+		v11 += p12
+		return i + v11
 	end
 end
-print(v11[1](1), v11[2](2))
+print(v10[1](1), v10[2](2))
 local function five()
 	return 5
 end
 print(five())
 for i = 1, 3 do
-	v11[i] = function()
+	v10[i] = function()
 		return i
 	end
 end
-print(v11[1](), v11[3]())
-local v14 = {[78] = {78}, [82] = {82}, [1] = {1}, [2] = {2}}
-print(#v14, v14[78][1], v14[82][1])
+print(v10[1](), v10[3]())
+local v13 = {[78] = {78}, [82] = {82}, [1] = {1}, [2] = {2}}
+print(#v13, v13[78][1], v13[82][1])
 for i = -2, 2 do
 	print("z", 0 * (i * 0))
 end

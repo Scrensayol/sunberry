@@ -30,28 +30,28 @@ local function find(list, flag)
 	end
 end
 found = "yes"
-local v1 = print
+local print2 = print
 local list = {1, 2, 30, 40}
-local v2 = false
-local v3
+local v1 = false
+local v2
 for _ = 1, 1 do
 	for _2, v in list do
 		if v > 10 then
 			print("big", v)
-			v3 = found
-			v2 = true
+			v2 = found
+			v1 = true
 			break
 		end
 	end
-	if v2 then
+	if v1 then
 		break
 	end
 end
-if not v2 then
-	v3 = nil
+if not v1 then
+	v2 = nil
 end
 for _, v in {1, 2} do
 	if v > 10 then
 	end
 end
-v1(v3, nil, find({1}, true))
+print2(v2, nil, find({1}, true))

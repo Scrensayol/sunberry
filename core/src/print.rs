@@ -421,6 +421,8 @@ struct Printer<'a> {
     types: &'a [Vec<Option<String>>],
     // which locals the bytecode has the name of
     known: &'a [Vec<bool>],
+    // the ones guess.rs named
+    guessed: &'a [Vec<bool>],
     functions: &'a [Function],
     main: usize,
     // per function: anonymous in the source, so printed in a form that doesn't name it
@@ -464,8 +466,8 @@ const ROBLOX_NOT_IMPORTED: &[&[u8]] = &[b"game", b"Game", b"workspace", b"Worksp
 
 // `roblox`: the bytecode came from Roblox's compiler, which imports differently (see
 // Expr::RuntimeKey)
-pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
-    let print_with = |renames| print_with(functions, main, roblox, anonymous, about, types, known, style, renames);
+pub fn print_chunk(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], guessed: &[Vec<bool>], style: Style, renames: Option<&HashMap<String, String>>) -> String {
+    let print_with = |renames| print_with(functions, main, roblox, anonymous, about, types, known, guessed, style, renames);
     let (text, given, reserved) = print_with(HashMap::new());
     let text = match renames.map(|r| settle_names(r, &given, &reserved)) {
         Some(renames) if !renames.is_empty() => print_with(renames).0,
@@ -501,7 +503,7 @@ fn settle_names(renames: &HashMap<String, String>, given: &[String], reserved: &
     out
 }
 
-fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, QSet<Vec<u8>>) {
+fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bool], about: &[about::Proto], types: &[Vec<Option<String>>], known: &[Vec<bool>], guessed: &[Vec<bool>], style: Style, renames: HashMap<String, String>) -> (String, Vec<String>, QSet<Vec<u8>>) {
     let mut reserved = QSet::default();
     let mut methods = QSet::default();
     for function in functions {
@@ -529,7 +531,7 @@ fn print_with(functions: &[Function], main: usize, roblox: bool, anonymous: &[bo
         })
         .collect();
     let facts = if style.function_comments { about::facts(functions, main) } else { Default::default() };
-    let mut printer = Printer { style, about, facts, types, known, functions, main, anonymous, reserved, taken: QMap::default(), visible: Vec::new(), next_number: QMap::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: QSet::default(), no_imports, renames, given: Vec::new(), hides: QSet::default(), asked: 0, lead: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
+    let mut printer = Printer { style, about, facts, types, known, guessed, functions, main, anonymous, reserved, taken: QMap::default(), visible: Vec::new(), next_number: QMap::default(), counter: 0, scopes: Vec::new(), methods, used, class_tables: QSet::default(), no_imports, renames, given: Vec::new(), hides: QSet::default(), asked: 0, lead: 0, vector_ctor: if roblox { "Vector3.new" } else { "vector.create" } };
     printer.scopes.push(Scope { proto: main, locals: vec![None; functions[main].names.len()], upvalues: Vec::new(), origins: Vec::new() });
     let mut out = String::new();
     printer.body(&functions[main].body, 0, &mut out);
@@ -1529,7 +1531,9 @@ impl Printer<'_> {
     fn is_method(&self, closure: &Closure, table: &Expr, name: &[u8]) -> bool {
         let function = &self.functions[closure.proto];
         let Some(&first) = function.params.first() else { return false };
-        let named = function.names.get(first as usize).cloned().flatten();
+        // (a guess at what it is doesn't make it something else than `self`)
+        let guessed = self.guessed[closure.proto].get(first as usize) == Some(&true);
+        let named = function.names.get(first as usize).cloned().flatten().filter(|_| !guessed);
         let likely = match &named {
             Some(n) => n == b"self",
             None => {

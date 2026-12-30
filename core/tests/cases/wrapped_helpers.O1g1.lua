@@ -1,4 +1,4 @@
-local v6 = function()
+local v4 = function()
 	local function escape(name)
 		if name ~= "" then
 			return "%00"
@@ -23,8 +23,8 @@ local v6 = function()
 		end
 		return table.concat(v3, "/")
 	end
-	local v4 = {name = ""}
-	local v5 = {name = "a.b", parent = v4}
-	print(pathOf({name = "c", parent = v5}, {{node = v5, segment = "M"}}))
+	local parent = {name = ""}
+	local node = {name = "a.b", parent = parent}
+	print(pathOf({name = "c", parent = node}, {{node = node, segment = "M"}}))
 end
-local v7 = v6()
+local v5 = v4()

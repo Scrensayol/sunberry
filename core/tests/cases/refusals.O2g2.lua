@@ -107,19 +107,19 @@ local function hasKeys(folder)
 end
 print(hasKeys({X = curve({}), Z = curve({1})}), hasKeys({}), hasKeys({Y = curve({1, 2})}))
 local flag = count > 3
-local v1 = print
-local v2 = count
-local v3 = check(tree, "quote")
-local v4 = check(tree, "table")
-local v5 = false
-v1(v2, v3, v4, "outside doc")
+local print2 = print
+local count2 = count
+local check2 = check(tree, "quote")
+local check3 = check(tree, "table")
+local v1 = false
+print2(count2, check2, check3, "outside doc")
 print(
 	pick({payload = {kind = 2}, price = 7}),
 	pick({payload = 1, request = {kind = 5}, price = 8}),
 	pick({payload = {}, price = 9})
 )
-local v6 = print
-local v7 = flag
+local print3 = print
+local flag2 = flag
 if count > 1000 then
 end
-v6(v7, "no")
+print3(flag2, "no")

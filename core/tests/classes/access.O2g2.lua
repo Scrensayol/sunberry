@@ -33,11 +33,11 @@ local class Box
 				self:add(item)
 			end
 		end
-		local v1 = self._field2 + other._field2
+		local out = self._field2 + other._field2
 		if self:_full() then
-			return v1, "full"
+			return out, "full"
 		end
-		return v1, "room"
+		return out, "room"
 	end
 	function raw(self, t)
 		return t["_items"], t["_other"]

@@ -44,7 +44,7 @@ local function g(k, a, b)
 	end
 	return out
 end
-local v1 = print
+local print2 = print
 local out = 0 - 9
 out = 15 - out
 out += #{3}
@@ -54,4 +54,4 @@ out2 += #{3}
 local out3 = 0 + 4
 out3 = 8 + out3
 out3 += #tostring(2)
-v1(out, out2, out3)
+print2(out, out2, out3)

@@ -14,23 +14,23 @@ local function outer()
 	return made(3)
 end
 local function both()
-	local v4 = made(1)
-	local function made(p5)
-		return p5 + 5
+	local madeResult = made(1)
+	local function made(p4)
+		return p4 + 5
 	end
-	return v4, made(6)
+	return madeResult, made(6)
 end
-local function last(p6)
-	local function done(p7)
-		return p6 < p7
+local function last(p5)
+	local function done(p6)
+		return p5 < p6
 	end
-	local v8 = 0
+	local v7 = 0
 	repeat
-		v8 += 1
+		v7 += 1
 		local function step()
-			return v8 * 2
+			return v7 * 2
 		end
 	until done(step())
-	return v8, debug.info(done, "n")
+	return v7, debug.info(done, "n")
 end
 print(made(1), outer(), both(), last(5))

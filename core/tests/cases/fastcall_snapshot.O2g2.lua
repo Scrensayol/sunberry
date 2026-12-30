@@ -6,10 +6,10 @@ end
 local function id(v)
 	return v
 end
-local v1 = print
-local v2 = x
-v1(math.max(v2, bump()), x)
+local print2 = print
+local v1 = x
+print2(math.max(v1, bump()), x)
 x = 7
-local v3 = print
-local v4 = x
-v3(math.clamp(v4, bump(), 10), x)
+local print3 = print
+local v2 = x
+print3(math.clamp(v2, bump(), 10), x)
