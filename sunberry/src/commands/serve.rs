@@ -22,6 +22,7 @@ use tokio::{net::TcpListener, sync::Semaphore};
 use tower_http::compression::CompressionLayer;
 use tracing::info;
 
+use crate::game::{self, does, source};
 use crate::commands::{
     Core, Decompiled, Outcome, Renamer,
     accounts::{self, Account, Accounts, Limits, Mode, NamesFrom, Settings, hex},
@@ -620,6 +621,18 @@ impl Server {
         went.map(|()| json!({}))
     }
 
+    // (what a script fires and loads, with the deep stack that reading source can take)
+    async fn does(&self, text: &str) -> Result<Value, String> {
+        const MOST: usize = 4 << 20;
+        if text.len() > MOST {
+            return Ok(json!([]));
+        }
+        let _turn = self.looking.1.acquire().await.map_err(|e| e.to_string())?;
+        let text = text.to_string();
+        let look = move || game::each(1, |_| does::told(&does::does(&text, &source::read(&text), None))).remove(0);
+        tokio::task::spawn_blocking(look).await.map_err(|e| e.to_string())
+    }
+
     // (moving them to the disk or removing them takes a moment)
     async fn games_changed(&self) -> Result<(), String> {
         let games = self.games.clone();
@@ -752,7 +765,8 @@ impl Server {
             Ask::Source { id } => {
                 let (text, named) = history.source(id, only).ok_or("Its source isn't kept anymore.")?;
                 let can = self.asked_model(&book.settings, me).is_some() && history.sent(id, only).is_some_and(|(_, lines)| self.when_asked.is_some_and(|most| lines <= most));
-                Ok(json!({ "text": text, "named": named, "can_name": can, "naming": self.naming_of(id) }))
+                let does = self.does(&text).await?;
+                Ok(json!({ "text": text, "does": does, "named": named, "can_name": can, "naming": self.naming_of(id) }))
             }
             Ask::Name { id } => {
                 if book.settings.paused && !me.master {

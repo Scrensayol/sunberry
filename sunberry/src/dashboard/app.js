@@ -346,18 +346,35 @@ function scripts() {
   ];
 }
 
+const DOES = { to_server: "Fires to the server", from_server: "Listens to the server", to_players: "Fires to players", from_players: "Listens to players", through: "Fires through a module", fires: "Fires in here", listens: "Listens in here", loads: "Loads", web: "Asks the web", purchases: "Offers to buy", teleports: "Teleports" };
+let doesOpen = true; // as someone left it
+// the way there is dimmer than what it leads to
+const parted = (path) => { const at = path.lastIndexOf("/") + 1; return [at ? el("small", null, path.slice(0, at)) : null, path.slice(at)]; };
+// what a script fires, listens to and loads. `to`: a line's link or button, `which`: where a remote or module goes
+function doesBox(does, to, which) {
+  if (!does.length) return null;
+  const by = new Map();
+  for (const d of does) { if (!by.has(d[0])) by.set(d[0], []); by.get(d[0]).push(d); }
+  const remotes = does.filter((d) => /_(server|players)$|^through$/.test(d[0])).length, loads = (by.get("loads") || []).length, more = does.length - remotes - loads;
+  const said = [remotes ? plural(remotes, by.has("through") ? "remote or signal" : "remote", by.has("through") ? "remotes and signals" : null) : null, loads ? plural(loads, "module") : null, more ? plural(more, "other thing") : null].filter(Boolean).join(", ");
+  return el("details", { class: "used does", open: doesOpen, ontoggle: (e) => { doesOpen = e.target.open; } }, el("summary", null, "Uses " + said),
+    el("dl", null, [...by].flatMap(([what, list]) => [el("dt", null, DOES[what] || what), el("dd", null, list.map(([, name, node, lines, count]) =>
+      el("div", null, node !== null && which ? el("a", { href: which(what, node, name) }, ...parted(name)) : el("span", { title: name === "?" ? "The script works out which one while it runs" : null }, name === "?" ? "one it picks while it runs" : what === "web" ? name : parted(name)), " ", lines.slice(0, 12).flatMap((l) => [to(l), " "]), count > 12 ? "and " + (count - 12) + " more" : null)))])));
+}
+
 async function scriptPage(id) {
   const e = all.find((x) => x.id === id);
   const back = el("a", { href: "/dashboard/scripts", class: "button quiet small" }, icon(ICON.back), "Scripts");
   const title = el("div", { class: "head" }, el("h1", null, e ? e.name : "Script"), back);
-  let text, naming, can;
-  try { ({ text, naming, can_name: can } = await ask("source", { id })); }
+  let text, naming, can, does;
+  try { ({ text, does, naming, can_name: can } = await ask("source", { id })); }
   catch (x) {
     if (x instanceof SignedOut) throw x;
     return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
   }
   if (!e || (sourceFrom !== null && id < sourceFrom)) return [title, el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Its source isn't kept anymore. Decompile it again to see it."))];
   const file = e.name.replace(/[^\w.-]+/g, "_").slice(0, 80) + ".lua";
+  const uses = () => doesBox(does, (l) => el("button", { class: "link", onclick: () => view.go(l) }, ":" + (l + 1))) || el("div", { hidden: true });
   let view = Luau.viewer(text);
   title.append(el("button", { class: "button quiet small", onclick: () => copy(text) }, "Copy", icon(ICON.copy)), el("button", { class: "button small", onclick: () => save(file, text) }, "Save", icon(ICON.save)));
   const found = el("span", { role: "status" });
@@ -390,19 +407,20 @@ async function scriptPage(id) {
     if (at) throw new Error(at.failed);
     const before = text, top = view.box.scrollTop, next = await ask("source", { id });
     if (!name.isConnected) return;
-    text = next.text; e.named = next.named; e.lines = text.split("\n").length - text.endsWith("\n");
+    text = next.text; does = next.does; e.named = next.named; e.lines = text.split("\n").length - text.endsWith("\n");
     const box = view.box;
-    view = Luau.viewer(text); box.replaceWith(view.box); view.box.scrollTop = top; view.flash(before);
+    view = Luau.viewer(text); box.replaceWith(view.box); const now = uses(); used.replaceWith(now); used = now; view.box.scrollTop = top; view.flash(before);
     found.textContent = ""; counts(); name.remove();
     toast(plural(e.named, "variable") + " named");
   }
+  let used = uses();
   counts(); say(going(naming));
   if (can) title.insertBefore(name, back.nextSibling);
   if (going(naming)) follow().catch((x) => { if (x instanceof SignedOut) return signIn("You've been signed out."); say(null); toast(x.message, true); });
   return [title, el("div", { class: "code" }, el("div", { class: "bar" },
     el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name),
     lines, el("span", null, size(e.bytesIn) + " of bytecode"), el("span", null, "took " + took(e.ms)), el("span", null, when(e.time)), several() ? person(e.account, whose(e)) : null, named,
-    el("div", { class: "find" }, found, input)), view.box)];
+    el("div", { class: "find" }, found, input)), used, view.box)];
 }
 
 // ---- server ----
@@ -975,6 +993,16 @@ function begin() {
   if (old && location.pathname === "/dashboard") history.replaceState(null, "", "/dashboard/" + old[1]);
   const kept = store.get();
   if (!kept || location.pathname === "/join") return signIn("");
-  try { key = Sealed.unbase64(kept); await refresh(); begin(); }
-  catch (e) { signIn(e instanceof SignedOut ? "You've been signed out." : e.message); }
+  try { key = Sealed.unbase64(kept); } catch (e) { return signIn(e.message); }
+  // (only the server can say that someone is signed out: a page that's left early or a bad connection can't)
+  for (;;) {
+    try { await refresh(); return begin(); }
+    catch (e) {
+      if (e instanceof SignedOut) return signIn("You've been signed out.");
+      if (!key) return;
+      main.replaceChildren(el("div", { class: "card", style: "min-height:260px" }, el("p", { class: "empty" }, "Can't reach the server. Trying again. ", el("button", { class: "link", onclick: () => signIn("") }, "Log in again"))));
+      await new Promise((done) => setTimeout(done, 2000));
+      if (!key) return;
+    }
+  }
 })();

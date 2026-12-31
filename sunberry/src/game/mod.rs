@@ -1,6 +1,7 @@
 // A whole game: every script with its place in it, as scripts/dump.luau saves them.
 
 pub mod changes;
+pub mod does;
 pub mod find;
 pub mod links;
 pub mod project;

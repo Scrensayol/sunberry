@@ -21,7 +21,7 @@ use super::{
     sealed::{now, random},
     visible,
 };
-use crate::game::{self, Game, Id, Script, changes, find, links, links::How, links::Thing, project, source, source::Source};
+use crate::game::{self, Game, Id, Script, changes, does, find, links, links::How, links::Thing, project, source, source::Source};
 
 /// What the games of one account, and everyone's together, can take in memory. The oldest go first
 const EACH: usize = 96 << 20;
@@ -58,6 +58,8 @@ pub struct Kept {
     links: links::Links,
     // where each function of a module starts
     functions: HashMap<(Id, String), usize>,
+    // what each script fires, loads and so on, ready to be sent
+    does: HashMap<Id, Value>,
     job: Job,
     size: usize,
 }
@@ -275,6 +277,11 @@ impl Kept {
                 }
             }
         }
+        let does = |i: usize| {
+            let (id, script) = (shown[i], &scripts[game.nodes[shown[i]].code.unwrap()]);
+            does::told(&does::does(&script.text, &script.source, Some((&game, &links, id))))
+        };
+        let does = shown.iter().copied().zip(game::each(shown.len(), does)).filter(|d| d.1 != json!([])).collect();
         // (only as much of it as is needed to show a link)
         scripts.iter_mut().for_each(|s| s.source = Source { tokens: std::mem::take(&mut s.source.tokens), ..Source::default() });
         let size = scripts.iter().map(|s| s.text.len() + s.source.tokens.len() * size_of::<source::Token>()).sum::<usize>()
@@ -284,7 +291,7 @@ impl Kept {
         if size > EACH {
             return Err("That game is too big to keep here.".into());
         }
-        Ok(Kept { id, account: account.into(), added: now(), game, scripts, shown, copies, links, functions, job, size })
+        Ok(Kept { id, account: account.into(), added: now(), game, scripts, shown, copies, links, functions, does, job, size })
     }
 
     fn text(&self, id: Id) -> &str {
@@ -367,7 +374,7 @@ impl Kept {
         let uses = self.links.uses.iter().filter(|u| u.how == How::Requires && matches!(u.thing, Thing::Node(n) if self.original(n) == id));
         let copies = self.copies.iter().filter(|c| *c.1 == id).map(|c| self.game.path(*c.0));
         Ok(json!({
-            "node": id, "path": self.game.path(id), "class": self.game.nodes[id].class, "context": self.game.nodes[id].context, "text": script.text, "outcome": script.outcome, "links": lines,
+            "node": id, "path": self.game.path(id), "class": self.game.nodes[id].class, "context": self.game.nodes[id].context, "does": self.does.get(&id).unwrap_or(&json!([])), "text": script.text, "outcome": script.outcome, "links": lines,
             "used": uses.take(HITS).map(|u| json!([u.script, u.line, self.game.path(u.script)])).collect::<Vec<_>>(), "copies": copies.take(50).collect::<Vec<_>>(),
         }))
     }

@@ -255,7 +255,7 @@ const Games = (() => {
     const used = s.used.length ? el("details", { class: "used" }, el("summary", null, "Loaded by " + plural(s.used.length, "script")), el("ul", null, s.used.map(([n, l, p]) => el("li", null, el("a", { href: path(game.id, n, l + 1) }, p))))) : null;
     const copies = s.copies.length ? el("details", { class: "used" }, el("summary", null, "Also in " + plural(s.copies.length, "other place")), el("ul", null, s.copies.map((p) => el("li", null, p)))) : null;
     return [el("div", { class: "code" }, el("div", { class: "bar" }, el("span", { class: "where" }, s.path), el("span", { class: "state", title: OUTCOMES[s.outcome].about }, el("i", { style: "background:" + OUTCOMES[s.outcome].color }), OUTCOMES[s.outcome].name), el("span", null, plural(view.lines, "line")), el("span", null, s.context ? s.class + ", RunContext " + s.context : s.class),
-      el("div", { class: "find" }, text, input, el("button", { class: "tool", "aria-label": "Copy", title: "Copy", onclick: () => copy(s.text) }, icon(ICON.copy)), el("button", { class: "tool", "aria-label": "Save", title: "Save", onclick: () => save(file, s.text) }, icon(ICON.save)))), used, copies, view.box)];
+      el("div", { class: "find" }, text, input, el("button", { class: "tool", "aria-label": "Copy", title: "Copy", onclick: () => copy(s.text) }, icon(ICON.copy)), el("button", { class: "tool", "aria-label": "Save", title: "Save", onclick: () => save(file, s.text) }, icon(ICON.save)))), doesBox(s.does, (l) => el("a", { href: path(game.id, node, l + 1) }, ":" + (l + 1)), (what, n, name) => (what === "loads" ? path(game.id, n) : path(game.id, "find", encodeURIComponent(name)))), used, copies, view.box)];
   }
 
   // a line of code, coloured

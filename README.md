@@ -193,6 +193,8 @@ sunberry users reset mila      # a new password or key, also for a master
 sunberry users promote mila    # make them a master too, demote undoes it
 ```
 
+A script's page lists what it has to do with the rest of the game: remotes it fires and listens to, modules it loads, web requests, purchases and teleports, each with its lines.
+
 Everyone sees their own scripts, and masters see all of them. There can be as many masters as you like, and there's always at least one. For the executor, make an API key on the Account page and copy the script that comes with it.
 
 Everyone has their own options for how their scripts come out: how variables are named, `x += 1` or `x = x + 1`, tabs or spaces, the longest line, short tables on one line, big numbers as hex, the original line numbers as comments and so on. Parameters can get types from how they're used, like `amount: number` when it's compared with 5. None of them change what a script does. `sunberry decompile --options options.json` takes the file the Options page saves. People can also add their own AI provider key there, to name variables with.
