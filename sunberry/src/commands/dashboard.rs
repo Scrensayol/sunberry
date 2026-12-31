@@ -64,7 +64,7 @@ struct Entry {
 #[derive(Clone)]
 pub struct Sent {
     pub body: Bytes,
-    pub encode_key: u8,
+    pub encode_key: Option<u8>,
     pub name: Option<String>,
     pub options: Options,
 }
@@ -469,6 +469,17 @@ mod tests {
     }
 
     #[test]
+    fn both_scripts_encrypt_the_same() {
+        let part = |text: &'static str| text.split_once("the same as in").and_then(|t| t.1.split_once('\n')).and_then(|t| t.1.split_once("-- (to here)")).unwrap().0;
+        let (client, dump) = (include_str!("../../../scripts/client.luau"), include_str!("../../../scripts/dump.luau"));
+        assert!(part(client).len() > 5000 && part(client) == part(dump));
+        // (what the dashboard fills in)
+        for text in [client, dump] {
+            assert!(text.matches("http://localhost:3000").count() == 1 && text.matches("\"sb1_...\"").count() == 1);
+        }
+    }
+
+    #[test]
     fn keeps_the_newest_source() {
         let history = History::new(None).unwrap();
         let big = "x".repeat(MAX_SOURCE / 2);
@@ -556,7 +567,7 @@ mod tests {
     #[test]
     fn names_come_later() {
         let history = History::new(None).unwrap();
-        let sent = || Some(Sent { body: Bytes::from_static(b"12345"), encode_key: 1, name: None, options: Options::default() });
+        let sent = || Some(Sent { body: Bytes::from_static(b"12345"), encode_key: Some(1), name: None, options: Options::default() });
         for text in ["local v1 = 1\nprint(v1)", "local health = 1"] {
             history.record(None, 5, Duration::ZERO, &done(text), "a", false, &Settings::default(), sent());
         }

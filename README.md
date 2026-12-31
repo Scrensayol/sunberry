@@ -49,12 +49,15 @@ The same bytecode always gives the same text. It's fast too: a 1.8 MB script tak
 Download a build from [Releases](https://github.com/Scrensayol/sunberry/releases). There's one file and nothing to install. On an ARM machine, use `linux-arm64-rpi5` for a Raspberry Pi 5 and `linux-arm64-universal` for anything else.
 
 ```bash
-sunberry decompile -i Script.luauc -o Script.lua     # Roblox bytecode
-sunberry decompile -e 1 -i vanilla.luauc -o out.lua  # bytecode from luau-compile
-sunberry disasm -i Script.luauc                      # show the instructions
-sunberry serve --port 3000                           # decompile over HTTP
-sunberry game MyGame.sbgame -o MyGame                # a whole game, see below
+sunberry decompile Script.luauc                # writes Script.lua next to it
+sunberry decompile Script.luauc -o out.lua     # or wherever you like, `-o -` prints it
+sunberry decompile Scripts                     # a folder, with the ones inside, to Scripts-decompiled
+sunberry disasm Script.luauc                   # show the instructions
+sunberry serve --port 3000                     # decompile over HTTP
+sunberry game MyGame.sbgame -o MyGame          # a whole game, see below
 ```
+
+It takes bytecode from Roblox and from `luau-compile`, raw or as base64, and finds the encode key by itself. Without `-o`, a file that's there already isn't replaced.
 
 Useful options for `decompile`:
 
@@ -68,7 +71,7 @@ Useful options for `decompile`:
 
 ### Whole games
 
-Run [`scripts/dump.luau`](scripts/dump.luau) in your executor while you're in a game. It saves every script with its place in the game to one file, in the folder `sunberry` of the executor's workspace. Your name and other players' characters are left out. Then:
+Run [`scripts/dump.luau`](scripts/dump.luau) in your executor while you're in a game. It saves every script with its place in the game to one file, in the folder `sunberry` of the executor's workspace. With a [dashboard](#a-dashboard), copy the script from its Games page instead: that one sends the game straight to the server, and only makes a file when the server can't take it. Your name and other players' characters are left out. Then:
 
 ```bash
 sunberry game 12345-v67.sbgame -o MyGame                      # a folder with all of it
@@ -149,7 +152,7 @@ The model only suggests names. Sunberry puts them in itself, so what the script 
 3. Point sunberry at them. `serve` takes the same options, and `?rename=false` skips it for one request.
 
 ```bash
-sunberry decompile --rename fae-2.snm --fae ./fae -i Script.luauc -o Script.lua
+sunberry decompile --rename fae-2.snm --fae ./fae Script.luauc
 ```
 
 `--min-confidence` (0.2 by default) sets how sure Fae has to be.
@@ -160,7 +163,7 @@ Fae is slow without a fast CPU: on a Raspberry Pi 5, 300 lines take 7 seconds an
 
 ```bash
 export OPENROUTER_API_KEY=...
-sunberry decompile --ai openrouter --ai-model <model> -i Script.luauc -o Script.lua
+sunberry decompile --ai openrouter --ai-model <model> Script.luauc
 ```
 
 | `--ai` | Key is read from |
@@ -203,6 +206,8 @@ With "Public stats" on in the settings, `GET /api/stats` gives anyone the totals
 The Appearance page has themes, one you can make yourself, and can switch them by the time of day or with your system. Each device remembers its own.
 
 If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. The log has the newest 20,000 scripts. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
+
+Whole games are in memory too, until a master turns on "Keep games on the disk" in the settings. Then they stay after a restart, in the folder `games` next to the accounts. There are limits for how many games a day each person can send, how many of theirs are kept and how much space those take, for everyone or for one person, and one for all games together (2 GB unless you change it). When something is full, the oldest games go first.
 
 #### On the internet, through Cloudflare
 

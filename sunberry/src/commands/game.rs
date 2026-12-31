@@ -12,7 +12,7 @@ struct Open {
     workers: Workers,
 }
 
-fn open(path: &Path, encode_key: u8, options: Option<&Path>) -> Result<Open, Error> {
+fn open(path: &Path, encode_key: Option<u8>, options: Option<&Path>) -> Result<Open, Error> {
     let options = options.map(Options::read).transpose()?.unwrap_or_default();
     let job = Job { encode_key, lua51: false, name: None, core: options.core().unwrap_or(Core::Next), options, names: None };
     let game = Game::open(path)?;
@@ -25,7 +25,7 @@ fn many(count: usize, what: &str) -> String {
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
-pub fn game(input: &Path, output: &Path, encode_key: u8, options: Option<&Path>) -> Result<(), Error> {
+pub fn game(input: &Path, output: &Path, encode_key: Option<u8>, options: Option<&Path>) -> Result<(), Error> {
     let Open { game, scripts, .. } = open(input, encode_key, options)?;
     project::write(&game, &scripts, output)?;
     let (shown, copies) = game.scripts();
@@ -51,7 +51,7 @@ fn listed(out: &mut String, title: &str, game: &Game, ids: &[Id]) {
     }
 }
 
-pub fn changes(old: &Path, new: &Path, output: Option<&Path>, encode_key: u8, options: Option<&Path>) -> Result<(), Error> {
+pub fn changes(old: &Path, new: &Path, output: Option<&Path>, encode_key: Option<u8>, options: Option<&Path>) -> Result<(), Error> {
     let before = open(old, encode_key, options)?;
     let after = open(new, encode_key, options)?;
     if before.game.place != after.game.place {
@@ -113,7 +113,7 @@ pub fn changes(old: &Path, new: &Path, output: Option<&Path>, encode_key: u8, op
     Ok(())
 }
 
-pub fn find(input: &Path, what: &str, encode_key: u8, options: Option<&Path>) -> Result<(), Error> {
+pub fn find(input: &Path, what: &str, encode_key: Option<u8>, options: Option<&Path>) -> Result<(), Error> {
     let Open { game, scripts, .. } = open(input, encode_key, options)?;
     let shown = game.scripts().0;
     let links = links::links(&game, &scripts, &shown);

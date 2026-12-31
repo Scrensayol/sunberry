@@ -1,10 +1,11 @@
-// The whole games people have on the dashboard. Only in memory, like every script's source, and gone
-// when the server stops.
+// The whole games people have on the dashboard. In memory, like every script's source, and gone when
+// the server stops, unless a master wants them on the disk (see saved.rs). Then the ones in memory are
+// those that were looked at last.
 
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     path::{Path, PathBuf},
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 
 use super::{
     Job, Outcome, Workers,
+    accounts::Book,
+    saved::{Head, Saved},
     sealed::{now, random},
     visible,
 };
@@ -40,6 +43,8 @@ const ALL_HITS: usize = 2000;
 /// How many games are decompiled at the same moment, whoever's they are. The others wait
 const AT_ONCE: usize = 2;
 const DAY: u64 = 86400;
+/// How long the next piece of a game that's being sent can take
+const NEXT_PIECE: Duration = Duration::from_secs(120);
 
 pub struct Kept {
     pub id: u64,
@@ -55,6 +60,49 @@ pub struct Kept {
     functions: HashMap<(Id, String), usize>,
     job: Job,
     size: usize,
+}
+
+/// What a master decided about games. 0 is no limit
+#[derive(Clone, Default)]
+pub struct Rules {
+    disk: bool,
+    /// what everyone's can take on the disk, in bytes
+    all: u64,
+    /// each account that exists, and what it can have
+    accounts: HashMap<String, Room>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Room {
+    games: usize,
+    bytes: u64,
+}
+
+impl Rules {
+    pub fn of(book: &Book) -> Rules {
+        let all = &book.settings;
+        let mb = |mb: u32| u64::from(mb) * 1_000_000;
+        let room = |a: &super::accounts::Account| match a.master {
+            true => Room::default(),
+            false => Room { games: a.limits.games_kept.unwrap_or(all.games_kept) as usize, bytes: mb(a.limits.games_mb.unwrap_or(all.games_mb)) },
+        };
+        Rules { disk: all.games_on_disk, all: mb(all.all_games_mb), accounts: book.accounts.iter().map(|a| (a.id.clone(), room(a))).collect() }
+    }
+}
+
+// a game that arrives in pieces, straight from an executor
+struct Coming {
+    id: String,
+    next: u32,
+    data: Vec<u8>,
+    at: Instant,
+}
+
+// the ones in memory, the one looked at last at the end, and the ones on the disk, the newest at the end
+#[derive(Default)]
+struct Shelf {
+    open: VecDeque<Arc<Kept>>,
+    saved: Vec<Saved>,
 }
 
 struct Work {
@@ -75,7 +123,17 @@ struct Compared {
 
 #[derive(Default)]
 pub struct Games {
-    list: Mutex<VecDeque<Arc<Kept>>>,
+    shelf: Mutex<Shelf>,
+    // where they go on the disk, and what's allowed
+    folder: Option<PathBuf>,
+    rules: OnceLock<Box<dyn Fn() -> Option<Rules> + Send + Sync>>,
+    // held by whoever moves them there or back
+    moving: Mutex<()>,
+    // and by whoever reads one from there: two people could want the same
+    reading: Mutex<()>,
+    coming: Mutex<HashMap<String, Coming>>,
+    // the last one each account sent that way, and how that went: the answer can get lost
+    came: Mutex<HashMap<String, (String, Result<(), String>)>>,
     // one at a time for each account
     working: Mutex<HashMap<String, Arc<Work>>>,
     running: Mutex<usize>,
@@ -107,6 +165,94 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 // browsers count text in pieces of 16 bits
 fn width(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
+}
+
+fn amount(bytes: u64) -> String {
+    if bytes < 1_000_000 { format!("{} KB", bytes.div_ceil(1000)) } else { format!("{:.1} MB", bytes as f64 / 1e6) }
+}
+
+impl Shelf {
+    fn has(&self, id: u64) -> bool {
+        self.open.iter().any(|k| k.id == id) || self.is_saved(id)
+    }
+
+    fn is_saved(&self, id: u64) -> bool {
+        self.saved.iter().any(|s| s.head.id == id)
+    }
+
+    // (on the disk, or when it's only in memory, there)
+    fn unsaved(&self) -> impl Iterator<Item = &Arc<Kept>> {
+        self.open.iter().filter(|k| !self.is_saved(k.id))
+    }
+
+    fn remove(&mut self, which: impl Fn(&str, u64) -> bool) {
+        self.open.retain(|k| !which(&k.account, k.id));
+        self.saved.retain(|s| {
+            let goes = which(&s.head.account, s.head.id);
+            if goes {
+                s.remove();
+            }
+            !goes
+        });
+    }
+
+    // the oldest go until everything fits
+    fn tidy(&mut self, rules: Option<&Rules>) {
+        if let Some(rules) = rules {
+            self.remove(|account, _| !rules.accounts.contains_key(account));
+            for (account, room) in &rules.accounts {
+                loop {
+                    let theirs = || self.saved.iter().filter(|s| s.head.account == *account);
+                    if (room.games == 0 || theirs().count() <= room.games) && (room.bytes == 0 || theirs().map(|s| s.bytes).sum::<u64>() <= room.bytes) {
+                        break;
+                    }
+                    let Some(oldest) = theirs().next().map(|s| s.head.id) else { break };
+                    self.remove(|_, id| id == oldest);
+                }
+                loop {
+                    let theirs = || self.unsaved().filter(|k| k.account == *account);
+                    if (room.games == 0 || theirs().count() <= room.games) && (room.bytes == 0 || theirs().map(|k| k.size as u64).sum::<u64>() <= room.bytes) {
+                        break;
+                    }
+                    let Some(oldest) = theirs().min_by_key(|k| k.added).map(|k| k.id) else { break };
+                    self.remove(|_, id| id == oldest);
+                }
+            }
+            // (whoever has the most loses the oldest: nobody can push out what others have)
+            while rules.all > 0 && self.saved.iter().map(|s| s.bytes).sum::<u64>() > rules.all {
+                let mut each = HashMap::<&str, u64>::new();
+                self.saved.iter().for_each(|s| *each.entry(&s.head.account).or_default() += s.bytes);
+                let most = each.into_iter().max_by_key(|e| (e.1, e.0)).unwrap().0;
+                let oldest = self.saved.iter().find(|s| s.head.account == most).unwrap().head.id;
+                self.remove(|_, id| id == oldest);
+            }
+        }
+        // what's in memory, where the last one always stays
+        let last = self.open.back().cloned();
+        let goes = |shelf: &Shelf, account: &str| {
+            let theirs = || shelf.open.iter().enumerate().filter(|(_, k)| k.account == account && !last.as_ref().is_some_and(|l| Arc::ptr_eq(l, k)));
+            // (one that's on the disk too isn't lost)
+            theirs().find(|(_, k)| shelf.is_saved(k.id)).or_else(|| theirs().next()).map(|(at, _)| at)
+        };
+        if let Some(account) = last.as_ref().map(|l| l.account.clone()) {
+            while self.open.iter().filter(|k| k.account == account).map(|k| k.size).sum::<usize>() > EACH {
+                let Some(at) = goes(self, &account) else { break };
+                self.open.remove(at);
+            }
+        }
+        while self.open.iter().map(|k| k.size).sum::<usize>() > TOGETHER && self.open.len() > 1 {
+            if let Some(at) = self.open.iter().take(self.open.len() - 1).position(|k| self.is_saved(k.id)) {
+                self.open.remove(at);
+                continue;
+            }
+            let mut each = HashMap::<&str, usize>::new();
+            self.open.iter().for_each(|k| *each.entry(&k.account).or_default() += k.size);
+            let mut most = each.into_iter().collect::<Vec<_>>();
+            most.sort_by_key(|e| std::cmp::Reverse((e.1, e.0)));
+            let Some(at) = most.iter().find_map(|e| goes(self, e.0)) else { break };
+            self.open.remove(at);
+        }
+    }
 }
 
 fn shown(name: &str) -> String {
@@ -162,6 +308,10 @@ impl Kept {
             "scripts": self.shown.len(), "old": count(Outcome::Old), "refused": count(Outcome::Refused), "remotes": self.game.nodes.iter().filter(|n| n.is_remote()).count(),
             "lines": self.shown.iter().map(|&id| self.text(id).lines().count()).sum::<usize>(), "requires": self.links.requires, "found": self.links.found, "account": self.account,
         })
+    }
+
+    fn head(&self) -> Head {
+        Head { id: self.id, account: self.account.clone(), added: self.added, place: self.game.place, version: self.game.version, time: self.game.time, about: self.about() }
     }
 
     // everything that's a script or a remote, and what those are in
@@ -259,10 +409,141 @@ impl Kept {
 }
 
 impl Games {
-    /// `file`: where the last day's games are counted
-    pub fn open(file: PathBuf) -> Games {
+    /// `dir`: where the last day's games are counted, and where they're kept when that's wanted
+    pub fn open(dir: &Path) -> Games {
+        let (file, folder) = (dir.join("games-today.json"), dir.join("games"));
         let sent = std::fs::read(&file).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
-        Games { sent: Mutex::new(sent), file: Some(file), ..Games::default() }
+        let shelf = Shelf { saved: Saved::all(&folder), ..Shelf::default() };
+        Games { sent: Mutex::new(sent), file: Some(file), folder: Some(folder), shelf: Mutex::new(shelf), ..Games::default() }
+    }
+
+    /// `rules`: what a master wants right now, none when nobody can say
+    pub fn follow(&self, rules: impl Fn() -> Option<Rules> + Send + Sync + 'static) {
+        let _ = self.rules.set(Box::new(rules));
+        self.apply();
+    }
+
+    fn rules(&self) -> Option<Rules> {
+        self.rules.get().and_then(|r| r())
+    }
+
+    /// After something about them changed: moves games to the disk or removes them there, and
+    /// whatever doesn't fit anymore. Can take a while
+    pub fn apply(&self) {
+        let _moving = lock(&self.moving);
+        let Some(rules) = self.rules() else { return };
+        if rules.disk {
+            let waiting = lock(&self.shelf).unsaved().cloned().collect::<Vec<_>>();
+            for kept in waiting {
+                let Some(mut saved) = self.save(&kept) else { continue };
+                let mut shelf = lock(&self.shelf);
+                // (someone may have removed it meanwhile)
+                if shelf.open.iter().any(|k| Arc::ptr_eq(k, &kept)) && !shelf.is_saved(kept.id) && saved.keep().is_ok() {
+                    shelf.saved.push(saved);
+                    shelf.saved.sort_by_key(|s| s.head.added);
+                } else {
+                    saved.remove();
+                }
+            }
+        } else {
+            let gone = std::mem::take(&mut lock(&self.shelf).saved);
+            gone.iter().for_each(Saved::remove);
+        }
+        lock(&self.shelf).tidy(Some(&rules));
+        self.forget_compared();
+    }
+
+    // (when it can't, the game stays in memory)
+    fn save(&self, kept: &Kept) -> Option<Saved> {
+        let folder = self.folder.as_ref()?;
+        let write = || {
+            std::fs::create_dir_all(folder)?;
+            #[cfg(unix)]
+            std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+            Saved::write(folder, kept.head(), &kept.job, &kept.game, &kept.scripts)
+        };
+        write().inspect_err(|e| tracing::warn!("a game can't be kept on the disk: {e}")).ok()
+    }
+
+    /// How many there are, and what they take on the disk or else in memory
+    pub fn used(&self, only: Option<&str>) -> Value {
+        let shelf = lock(&self.shelf);
+        let mine = |account: &str| only.is_none_or(|o| o == account);
+        let saved = shelf.saved.iter().filter(|s| mine(&s.head.account)).map(|s| s.bytes);
+        let sizes = saved.chain(shelf.unsaved().filter(|k| mine(&k.account)).map(|k| k.size as u64)).collect::<Vec<_>>();
+        json!({ "games": sizes.len(), "bytes": sizes.iter().sum::<u64>() })
+    }
+
+    /// How many games someone sent in the last day
+    pub fn sent_today(&self, account: &str) -> usize {
+        let since = now().saturating_sub(DAY);
+        lock(&self.sent).iter().filter(|s| s.0 >= since && s.1 == account).count()
+    }
+
+    /// The next piece of a game that's sent bit by bit: the bytecode of its scripts, one after
+    /// another. `id`: which game, made up by whoever sends it. `most`: how big it can get
+    pub fn piece(self: &Arc<Self>, account: &str, id: &str, part: u32, data: &[u8], most: usize) -> Result<(), String> {
+        let mut coming = lock(&self.coming);
+        coming.retain(|_, c| c.at.elapsed() < NEXT_PIECE);
+        if part == 0 && coming.get(account).is_none_or(|c| c.id != id) {
+            if self.busy(account) {
+                return Err("Another game of yours is still being decompiled.".into());
+            }
+            coming.insert(account.into(), Coming { id: id.into(), next: 0, data: Vec::new(), at: Instant::now() });
+            // (what someone never finishes doesn't stay around)
+            let (games, account, id) = (Arc::downgrade(self), account.to_string(), id.to_string());
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(NEXT_PIECE);
+                    let Some(games) = games.upgrade() else { return };
+                    let mut coming = lock(&games.coming);
+                    coming.retain(|_, c| c.at.elapsed() < NEXT_PIECE);
+                    if coming.get(&account).is_none_or(|c| c.id != id) {
+                        return;
+                    }
+                }
+            });
+        }
+        let all = coming.values().map(|c| c.data.len()).sum::<usize>();
+        let c = coming.get_mut(account).filter(|c| c.id == id).ok_or("That took too long, or another game was sent meanwhile.")?;
+        c.at = Instant::now();
+        // (sent again, because the answer got lost)
+        if part + 1 == c.next {
+            return Ok(());
+        }
+        if part != c.next {
+            return Err("A piece of that game is missing.".into());
+        }
+        if c.data.len() + data.len() > most.min(EACH) || all + data.len() > TOGETHER {
+            coming.remove(account);
+            return Err("That game is too big to keep here.".into());
+        }
+        c.data.extend_from_slice(data);
+        c.next += 1;
+        Ok(())
+    }
+
+    /// The game those pieces make, with what comes last: everything about it but the bytecode
+    pub fn pieces(&self, account: &str, id: &str, part: u32, index: &[u8]) -> Result<Vec<u8>, String> {
+        let mut coming = lock(&self.coming);
+        if !coming.get(account).is_some_and(|c| c.id == id && c.next == part) {
+            return Err("A piece of that game is missing.".into());
+        }
+        let codes = coming.remove(account).unwrap().data;
+        drop(coming);
+        Ok([game::whole(index), codes].concat())
+    }
+
+    pub fn came(&self, account: &str, id: &str) -> Option<Result<(), String>> {
+        lock(&self.came).get(account).filter(|c| c.0 == id).map(|c| c.1.clone())
+    }
+
+    pub fn went(&self, account: &str, id: &str, how: Result<(), String>) {
+        lock(&self.came).insert(account.into(), (id.into(), how));
+    }
+
+    fn busy(&self, account: &str) -> bool {
+        lock(&self.working).get(account).is_some_and(|w| lock(&w.failed).is_none())
     }
 
     /// When each script of an account's games of the last day came
@@ -343,10 +624,10 @@ impl Games {
             drop(running);
             match made {
                 Ok(Err(why)) => *lock(&work.failed) = Some(why),
-                Ok(Ok(kept)) => {
-                    games.keep(kept, &work);
-                    games.done(&account, &work);
-                }
+                Ok(Ok(kept)) => match games.keep(kept, &work) {
+                    Ok(()) => games.done(&account, &work),
+                    Err(why) => *lock(&work.failed) = Some(why),
+                },
                 Err(_) => *lock(&work.failed) = Some("That game broke the decompiler.".into()),
             }
         });
@@ -366,41 +647,94 @@ impl Games {
         }
     }
 
-    fn keep(&self, kept: Kept, work: &Work) {
-        let mut list = lock(&self.list);
-        // (looked at with the list held, which is what `clear` empties after saying so)
-        if work.dropped.load(Ordering::Relaxed) {
-            return;
+    fn keep(&self, kept: Kept, work: &Work) -> Result<(), String> {
+        let rules = self.rules();
+        let mut saved = if rules.as_ref().is_some_and(|r| r.disk) { self.save(&kept) } else { None };
+        let mut shelf = lock(&self.shelf);
+        // (they may have changed while it was written)
+        let rules = self.rules();
+        // (looked at with the shelf held, which is what `clear` empties after saying so)
+        let gone = work.dropped.load(Ordering::Relaxed) || rules.as_ref().is_some_and(|r| !r.accounts.contains_key(&kept.account));
+        let room = rules.as_ref().map_or(0, |r| {
+            let own = r.accounts.get(&kept.account).map_or(0, |a| a.bytes);
+            let all = if saved.is_some() { r.all } else { 0 };
+            if own == 0 || all == 0 { own.max(all) } else { own.min(all) }
+        });
+        let size = saved.as_ref().map_or(kept.size as u64, |s| s.bytes);
+        if gone || room > 0 && size > room {
+            saved.iter().for_each(Saved::remove);
+            return if gone { Ok(()) } else { Err(format!("That game takes {} here, and there's only room for {}.", amount(size), amount(room))) };
         }
-        let account = kept.account.clone();
-        list.push_back(Arc::new(kept));
-        let own = |list: &VecDeque<Arc<Kept>>| list.iter().filter(|k| k.account == account).map(|k| k.size).sum::<usize>();
-        // (the one that just came always stays)
-        while own(&list) > EACH && list.iter().filter(|k| k.account == account).count() > 1 {
-            let at = list.iter().position(|k| k.account == account).unwrap();
-            list.remove(at);
+        if !rules.as_ref().is_some_and(|r| r.disk) || saved.as_mut().is_some_and(|s| s.keep().is_err()) {
+            saved.take().iter().for_each(Saved::remove);
         }
-        // (whoever has the most loses the oldest: nobody can push out what others have)
-        while list.iter().map(|k| k.size).sum::<usize>() > TOGETHER && list.len() > 1 {
-            let mut each = HashMap::<&str, usize>::new();
-            list.iter().for_each(|k| *each.entry(&k.account).or_default() += k.size);
-            let most = each.into_iter().max_by_key(|e| (e.1, e.0)).unwrap().0.to_string();
-            let at = list.iter().position(|k| k.account == most).unwrap();
-            list.remove(at);
-        }
+        shelf.saved.extend(saved);
+        shelf.open.push_back(Arc::new(kept));
+        shelf.tidy(rules.as_ref());
+        drop(shelf);
+        self.forget_compared();
+        Ok(())
+    }
+
+    // the last comparison goes with its games
+    fn forget_compared(&self) {
+        let shelf = lock(&self.shelf);
         let mut compared = lock(&self.compared);
-        if compared.as_ref().is_some_and(|c| [&c.old, &c.new].iter().any(|g| !list.iter().any(|k| Arc::ptr_eq(k, g)))) {
+        if compared.as_ref().is_some_and(|c| !shelf.has(c.old.id) || !shelf.has(c.new.id)) {
             *compared = None;
         }
     }
 
     fn get(&self, id: u64, only: Option<&str>) -> Result<Arc<Kept>, String> {
-        lock(&self.list).iter().find(|k| k.id == id && only.is_none_or(|o| o == k.account)).cloned().ok_or_else(|| "That game isn't kept anymore. Drop its file here again to see it.".into())
+        const GONE: &str = "That game isn't kept anymore. Send it again to see it.";
+        let here = || {
+            let mut shelf = lock(&self.shelf);
+            let at = shelf.open.iter().position(|k| k.id == id && only.is_none_or(|o| o == k.account))?;
+            let kept = shelf.open.remove(at)?;
+            shelf.open.push_back(kept.clone());
+            Some(kept)
+        };
+        let there = || lock(&self.shelf).saved.iter().find(|s| s.head.id == id && only.is_none_or(|o| o == s.head.account)).map(Saved::path);
+        if let Some(kept) = here() {
+            return Ok(kept);
+        }
+        there().ok_or(GONE)?;
+        let _reading = lock(&self.reading);
+        if let Some(kept) = here() {
+            return Ok(kept);
+        }
+        let read = Saved::read(&there().ok_or(GONE)?).map_err(|e| e.to_string()).and_then(|(head, job, game, scripts)| Kept::new(head.id, &head.account, game, scripts, job).map(|k| Kept { added: head.added, ..k }));
+        let kept = Arc::new(read.map_err(|e| {
+            tracing::warn!("a game on the disk can't be read: {e}");
+            format!("That game can't be read from the disk: {e}")
+        })?);
+        let mut shelf = lock(&self.shelf);
+        // (removed while it was read)
+        if !shelf.is_saved(id) {
+            return Err(GONE.into());
+        }
+        shelf.open.push_back(kept.clone());
+        shelf.tidy(None);
+        Ok(kept)
     }
 
     /// `me`: whose work to tell about
     pub fn list(&self, only: Option<&str>, me: &str) -> Value {
-        let list = lock(&self.list).iter().rev().filter(|k| only.is_none_or(|o| o == k.account)).cloned().collect::<Vec<_>>();
+        let mut list = {
+            let shelf = lock(&self.shelf);
+            let mine = |account: &str| only.is_none_or(|o| o == account);
+            let saved = shelf.saved.iter().filter(|s| mine(&s.head.account)).map(|s| (s.head.added, s.head.about.clone(), s.bytes, true));
+            saved.chain(shelf.unsaved().filter(|k| mine(&k.account)).map(|k| (k.added, k.about(), k.size as u64, false))).collect::<Vec<_>>()
+        };
+        // (the newest first, also of two from the same second)
+        list.reverse();
+        list.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let games = list.into_iter().map(|(_, mut about, bytes, saved)| {
+            about["bytes"] = bytes.into();
+            about["saved_here"] = saved.into();
+            about
+        });
+        let sending = lock(&self.coming).get(me).filter(|c| c.at.elapsed() < NEXT_PIECE).map(|c| c.data.len());
         let mut working = lock(&self.working);
         let failed = working.get(me).and_then(|w| lock(&w.failed).clone());
         // (told once)
@@ -408,12 +742,17 @@ impl Games {
             working.remove(me);
         }
         let going = working.get(me).map(|w| json!({ "done": w.done.load(Ordering::Relaxed), "total": w.total.load(Ordering::Relaxed) }));
-        json!({ "games": list.iter().map(|k| k.about()).collect::<Vec<_>>(), "working": going, "failed": failed })
+        json!({ "games": games.collect::<Vec<_>>(), "working": going, "failed": failed, "sending": sending })
     }
 
     pub fn tree(&self, id: u64, only: Option<&str>) -> Result<Value, String> {
         let kept = self.get(id, only)?;
-        let others = lock(&self.list).iter().filter(|k| k.id != id && k.game.place == kept.game.place && only.is_none_or(|o| o == k.account)).map(|k| json!([k.id, k.game.version, k.game.time])).collect::<Vec<_>>();
+        let others = {
+            let shelf = lock(&self.shelf);
+            let all = shelf.saved.iter().map(|s| (s.head.id, s.head.place, s.head.version, s.head.time, &s.head.account));
+            let all = all.chain(shelf.unsaved().map(|k| (k.id, k.game.place, k.game.version, k.game.time, &k.account)));
+            all.filter(|o| o.0 != id && o.1 == kept.game.place && only.is_none_or(|only| only == o.4)).map(|o| json!([o.0, o.2, o.3])).collect::<Vec<_>>()
+        };
         Ok(json!({ "about": kept.about(), "tree": kept.tree(), "others": others }))
     }
 
@@ -430,7 +769,7 @@ impl Games {
     }
 
     pub fn remove(&self, id: u64, only: Option<&str>) {
-        self.drop_all(|k| k.id == id && only.is_none_or(|o| o == k.account));
+        self.drop_all(|account, k| k == id && only.is_none_or(|o| o == account));
     }
 
     /// Every game of an account, everyone's when left out
@@ -443,21 +782,19 @@ impl Games {
             }
             stays
         });
-        self.drop_all(|k| account.is_none_or(|a| a == k.account));
+        lock(&self.coming).retain(|of, _| account.is_some_and(|a| a != of));
+        self.drop_all(|of, _| account.is_none_or(|a| a == of));
     }
 
-    fn drop_all(&self, which: impl Fn(&Kept) -> bool) {
-        lock(&self.list).retain(|k| !which(k));
-        let mut compared = lock(&self.compared);
-        if compared.as_ref().is_some_and(|c| which(&c.old) || which(&c.new)) {
-            *compared = None;
-        }
+    fn drop_all(&self, which: impl Fn(&str, u64) -> bool) {
+        lock(&self.shelf).remove(which);
+        self.forget_compared();
     }
 
     // takes a while the first time
     fn compare(&self, old: u64, new: u64, only: Option<&str>, workers: &Workers) -> Result<Arc<Compared>, String> {
         let (old, new) = (self.get(old, only)?, self.get(new, only)?);
-        let last = || lock(&self.compared).as_ref().filter(|c| Arc::ptr_eq(&c.old, &old) && Arc::ptr_eq(&c.new, &new)).cloned();
+        let last = || lock(&self.compared).as_ref().filter(|c| c.old.id == old.id && c.new.id == new.id).cloned();
         if let Some(done) = last() {
             return Ok(done);
         }
@@ -477,8 +814,8 @@ impl Games {
         }
         let done = Arc::new(Compared { old: old.clone(), new: new.clone(), before: before.into_iter().map(|s| s.text).collect(), changes });
         // (unless one of them was removed meanwhile)
-        let list = lock(&self.list);
-        if [&old, &new].iter().all(|g| list.iter().any(|k| Arc::ptr_eq(k, g))) {
+        let shelf = lock(&self.shelf);
+        if shelf.has(old.id) && shelf.has(new.id) {
             *lock(&self.compared) = Some(done.clone());
         }
         Ok(done)
@@ -524,6 +861,165 @@ impl Games {
 mod tests {
     use super::*;
     use crate::{commands::dashboard::SAMPLE, game::tests::made};
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sunberry-games-{:x}", u64::from_le_bytes(random().unwrap())));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn sent(games: &Arc<Games>, who: &str, data: &[u8]) -> Result<u64, String> {
+        games.add(who, data.to_vec(), Job::sample(), Arc::new(Workers::none()), |_| Ok(())).unwrap();
+        loop {
+            let list = games.list(Some(who), who);
+            if let Some(why) = list["failed"].as_str() {
+                return Err(why.into());
+            }
+            if list["working"].is_null() {
+                return Ok(list["games"][0]["id"].as_u64().unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn rules(disk: bool, all: u64, accounts: &[(&str, usize, u64)]) -> Rules {
+        Rules { disk, all, accounts: accounts.iter().map(|a| (a.0.to_string(), Room { games: a.1, bytes: a.2 })).collect() }
+    }
+
+    // games whose rules a test can change
+    fn ruled(dir: &Path, first: Rules) -> (Arc<Games>, impl Fn(Rules) + use<>) {
+        let (games, now) = (Arc::new(Games::open(dir)), Arc::new(Mutex::new(first)));
+        let read = now.clone();
+        games.follow(move || Some(lock(&read).clone()));
+        let to = games.clone();
+        (games, move |rules| { *lock(&now) = rules; to.apply() })
+    }
+
+    fn ids(games: &Games, who: &str) -> Vec<u64> {
+        games.list(Some(who), who)["games"].as_array().unwrap().iter().map(|g| g["id"].as_u64().unwrap()).collect()
+    }
+
+    fn files(dir: &Path) -> usize {
+        std::fs::read_dir(dir.join("games")).map_or(0, Iterator::count)
+    }
+
+    fn small() -> Vec<u8> {
+        made(&[(0, "ReplicatedStorage", "ReplicatedStorage", 0), (1, "ModuleScript", "Greeter", 1)], &[SAMPLE])
+    }
+
+    #[test]
+    fn on_the_disk() {
+        let dir = folder();
+        let on = rules(true, 0, &[("a", 0, 0), ("b", 0, 0)]);
+        let (games, _) = ruled(&dir, on.clone());
+        let (one, two) = (sent(&games, "a", &small()).unwrap(), sent(&games, "b", &small()).unwrap());
+        assert_eq!(files(&dir), 2);
+        let before = (games.tree(one, Some("a")).unwrap(), games.script(one, 1, None).unwrap());
+        // the next start has them
+        let (games, set) = ruled(&dir, on);
+        assert!(lock(&games.shelf).open.is_empty());
+        assert!(games.tree(one, Some("b")).is_err());
+        assert_eq!((games.tree(one, Some("a")).unwrap(), games.script(one, 1, Some("a")).unwrap()), before);
+        assert_eq!(games.changes(one, two, None, &Workers::none()).unwrap()["changed"], json!([]));
+        #[cfg(unix)]
+        for file in std::fs::read_dir(dir.join("games")).unwrap() {
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&file.unwrap().metadata().unwrap().permissions()) & 0o777, 0o600);
+        }
+        games.remove(one, Some("b"));
+        assert_eq!(files(&dir), 2);
+        games.remove(one, Some("a"));
+        assert!(files(&dir) == 1 && games.tree(one, None).is_err());
+        // an account that's gone takes its games along
+        set(rules(true, 0, &[("a", 0, 0)]));
+        assert!(files(&dir) == 0 && ids(&games, "b").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn to_the_disk_and_back() {
+        let dir = folder();
+        let who = [("a", 0, 0)];
+        let (games, set) = ruled(&dir, rules(false, 0, &who));
+        let one = sent(&games, "a", &small()).unwrap();
+        assert_eq!(files(&dir), 0);
+        set(rules(true, 0, &who));
+        assert!(files(&dir) == 1 && ids(&games, "a") == [one]);
+        // (still in memory)
+        set(rules(false, 0, &who));
+        assert!(files(&dir) == 0 && ids(&games, "a") == [one]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_go_first() {
+        for disk in [true, false] {
+            let dir = folder();
+            let (games, set) = ruled(&dir, rules(disk, 0, &[("a", 2, 0), ("b", 0, 0)]));
+            let all = (0..3).map(|_| sent(&games, "a", &small()).unwrap()).collect::<Vec<_>>();
+            let other = sent(&games, "b", &small()).unwrap();
+            assert_eq!(ids(&games, "a").len(), 2);
+            assert!(!ids(&games, "a").contains(&all[0]) && ids(&games, "b") == [other]);
+            let each = games.used(Some("b"))["bytes"].as_u64().unwrap();
+            set(rules(disk, 0, &[("a", 0, each + each / 2), ("b", 0, 0)]));
+            assert!(ids(&games, "a") == [all[2]] && ids(&games, "b") == [other], "{disk}");
+            // one that never fits says so and pushes nothing out
+            set(rules(disk, 0, &[("a", 0, 0), ("b", 0, 0)]));
+            let small_room = rules(disk, 0, &[("a", 0, each + each / 2), ("b", 0, 0)]);
+            set(small_room);
+            let big = made(&(0..40).map(|i| (0, "ModuleScript", ["A", "B"][i % 2], i + 1)).collect::<Vec<_>>(), &(0..40).map(|_| SAMPLE).collect::<Vec<_>>());
+            assert!(sent(&games, "a", &big).is_err_and(|e| e.contains("only room for")));
+            assert_eq!(ids(&games, "a"), [all[2]]);
+            if disk {
+                // everyone's: whoever has the most loses the oldest
+                set(rules(disk, 0, &[("a", 0, 0), ("b", 0, 0)]));
+                let newer = sent(&games, "a", &small()).unwrap();
+                set(rules(disk, each * 5 / 2, &[("a", 0, 0), ("b", 0, 0)]));
+                assert!(ids(&games, "a") == [newer] && ids(&games, "b") == [other]);
+                assert_eq!(files(&dir), 2);
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn damaged_files() {
+        let dir = folder();
+        let on = rules(true, 0, &[("a", 0, 0)]);
+        let (games, _) = ruled(&dir, on.clone());
+        let id = sent(&games, "a", &small()).unwrap();
+        let file = dir.join("games").join(format!("{id}.game"));
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(dir.join("games/1.new"), b"half").unwrap();
+        for bad in [&good[..good.len() - 9], &good[..20], b""] {
+            std::fs::write(&file, bad).unwrap();
+            let (games, _) = ruled(&dir, on.clone());
+            assert!(games.tree(id, None).is_err());
+        }
+        assert_eq!(files(&dir), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn in_pieces() {
+        let games = Arc::new(Games::default());
+        let data = made(&[(0, "ModuleScript", "A", 1), (0, "ModuleScript", "B", 2)], &[SAMPLE, b"other"]);
+        let size = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+        let (index, codes) = (&data[12..12 + size], &data[12 + size..]);
+        let most = 1 << 20;
+        for (i, piece) in codes.chunks(100).enumerate() {
+            games.piece("a", "x", i as u32, piece, most).unwrap();
+            // (sent once more)
+            games.piece("a", "x", i as u32, piece, most).unwrap();
+        }
+        let parts = codes.chunks(100).count() as u32;
+        assert_eq!(games.list(None, "a")["sending"], json!(codes.len()));
+        assert!(games.piece("a", "x", parts + 1, b"", most).is_err() && games.piece("b", "x", 1, b"", most).is_err());
+        assert!(games.pieces("b", "x", parts, index).is_err() && games.pieces("a", "y", parts, index).is_err() && games.pieces("a", "x", parts + 1, index).is_err());
+        assert!(games.pieces("a", "x", parts, index).unwrap() == data);
+        assert!(games.pieces("a", "x", parts, index).is_err());
+        games.piece("a", "z", 0, b"12345", 4).unwrap_err();
+        assert!(games.list(None, "a")["sending"].is_null());
+    }
 
     #[test]
     fn whose_games_they_are() {
@@ -572,15 +1068,15 @@ mod tests {
 
     #[test]
     fn counted_after_a_restart() {
-        let file = std::env::temp_dir().join(format!("sunberry-games-{}.json", now()));
-        let games = Games::open(file.clone());
+        let dir = folder();
+        let games = Games::open(&dir);
         games.remember("a", 3);
         games.remember("b", 1);
         games.remember("a", 2);
         assert_eq!(games.today("a").len(), 5);
-        assert_eq!(Games::open(file.clone()).today("a").len(), 5);
-        assert!(Games::open(file.clone()).today("c").is_empty());
-        std::fs::remove_file(file).unwrap();
+        assert_eq!(Games::open(&dir).today("a").len(), 5);
+        assert!(Games::open(&dir).today("c").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -590,13 +1086,13 @@ mod tests {
         let keep = |id: u64, who: &str, mb: usize| {
             let game = Game::read(&made(&[(0, "ModuleScript", "A", 1)], &[SAMPLE])).unwrap();
             let kept = Kept::new(id, who, game, vec![Script::new(String::new(), Outcome::Exact)], Job::sample()).unwrap();
-            games.keep(Kept { size: mb << 20, ..kept }, &work);
+            games.keep(Kept { size: mb << 20, ..kept }, &work).unwrap();
         };
         keep(1, "small", 5);
         for (i, who) in ["a", "b", "c", "a", "b", "c"].into_iter().enumerate() {
             keep(i as u64 + 2, who, 90);
         }
-        let left = lock(&games.list).iter().map(|k| (k.id, k.account.clone())).collect::<Vec<_>>();
+        let left = lock(&games.shelf).open.iter().map(|k| (k.id, k.account.clone())).collect::<Vec<_>>();
         assert!(left.contains(&(1, "small".into())) && left.len() == 3, "{left:?}");
     }
 }

@@ -66,6 +66,9 @@ pub struct Limits {
     pub daily: Option<u32>,
     pub per_minute: Option<u32>,
     pub at_once: Option<u32>,
+    pub games_daily: Option<u32>,
+    pub games_kept: Option<u32>,
+    pub games_mb: Option<u32>,
 }
 
 /// Who names the variables that are left
@@ -100,6 +103,15 @@ pub struct Settings {
     pub per_minute: u32,
     /// how many of theirs are decompiled at the same time. The rest wait
     pub at_once: u32,
+    /// keep whole games on the disk instead of in memory
+    pub games_on_disk: bool,
+    /// how many games a day each person can send, how many of theirs are kept, and what those can
+    /// take in MB. The oldest go first. 0 for no limit
+    pub games_daily: u32,
+    pub games_kept: u32,
+    pub games_mb: u32,
+    /// what everyone's games can take on the disk, in MB, 0 for no limit
+    pub all_games_mb: u32,
     /// anyone can ask /api/stats for the totals
     pub public_stats: bool,
     /// only masters can decompile for now
@@ -112,7 +124,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { log_names: true, keep_source: true, history: true, keep_days: 0, max_mb: 64, daily: 0, per_minute: 0, at_once: 2, public_stats: false, paused: false, share_model: true, own_ai: true }
+        Settings { log_names: true, keep_source: true, history: true, keep_days: 0, max_mb: 64, daily: 0, per_minute: 0, at_once: 2, games_on_disk: false, games_daily: 0, games_kept: 0, games_mb: 0, all_games_mb: 2000, public_stats: false, paused: false, share_model: true, own_ai: true }
     }
 }
 

@@ -5,6 +5,7 @@
 local SERVER = "http://localhost:3000"
 local KEY = "sb1_..."
 
+-- (from here to the next line like this, the same as in scripts/dump.luau)
 local EncodingService = game:GetService("EncodingService")
 local HttpService = game:GetService("HttpService")
 
@@ -101,7 +102,6 @@ end
 
 local key = string.gsub(string.gsub(string.match(KEY, "^%s*sb1_([%w%-_]+)%s*$") or "", "%-", "+"), "_", "/")
 key = if #key == 43 then decode64(key .. "=") else ""
-assert(#key == 32, "sunberry: KEY has to be a key made with `sunberry key` or from the dashboard")
 -- (says which key it is, and nothing about the key)
 local keyId = string.sub(sha256("sunberry 1 key" .. key), 1, 8)
 
@@ -117,8 +117,8 @@ local function sameText(a: string, b: string): boolean
 	return different == 0
 end
 
--- options: name, core, encode_key, rename
-local function send(options: { [string]: any }, bytecode: string): string
+-- What the server says to something, or false and why there's no answer that can be trusted
+local function ask(path: string, options: { [string]: any }, body: string): (boolean, string)
 	local query = {}
 	for name, value in options do
 		table.insert(query, `{name}={HttpService:UrlEncode(tostring(value))}`)
@@ -126,9 +126,9 @@ local function send(options: { [string]: any }, bytecode: string): string
 	-- (only has to be different every time, and isn't secret)
 	local salt = string.sub(sha256(HttpService:GenerateGUID() .. HttpService:GenerateGUID() .. os.clock()), 1, 16)
 	local message = "\1" .. keyId .. string.pack("<I8", os.time()) .. salt
-		.. chacha20(derive("request", "encrypt", salt), table.concat(query, "&") .. "\n" .. bytecode)
+		.. chacha20(derive("request", "encrypt", salt), table.concat(query, "&") .. "\n" .. body)
 	local answer = request({
-		Url = SERVER .. "/api/decompile",
+		Url = SERVER .. path,
 		Method = "POST",
 		Body = encode64(message .. hmac(derive("request", "sign", salt), message)),
 	}).Body
@@ -136,19 +136,23 @@ local function send(options: { [string]: any }, bytecode: string): string
 	-- have written one, so it's only let through as a single line, which can't hold any code
 	local refusal = string.match(answer, "^%-%- sunberry: [^%c]+\n?$")
 	if refusal and #refusal < 300 then
-		return refusal
+		return false, refusal
 	end
 	-- (what isn't base64 at all makes this throw)
 	local read, sealed = pcall(decode64, answer)
 	sealed = if read then sealed else ""
 	local answerSalt = string.sub(sealed, 2, 17)
-	local body, sign = string.sub(sealed, 1, -33), string.sub(sealed, -32)
-	if #sealed < 49 or not sameText(hmac(derive("answer", "sign", salt .. answerSalt), body), sign) then
-		return "-- sunberry: an answer that isn't from the server, or was changed on the way\n"
+	local signed, sign = string.sub(sealed, 1, -33), string.sub(sealed, -32)
+	if #sealed < 49 or not sameText(hmac(derive("answer", "sign", salt .. answerSalt), signed), sign) then
+		return false, "-- sunberry: an answer that isn't from the server, or was changed on the way\n"
 	end
-	return chacha20(derive("answer", "encrypt", salt .. answerSalt), string.sub(body, 18))
+	return true, chacha20(derive("answer", "encrypt", salt .. answerSalt), string.sub(signed, 18))
 end
+-- (to here)
+assert(#key == 32, "sunberry: KEY has to be a key made with `sunberry key` or from the dashboard")
 
 getgenv().decompile = function(script_instance)
-	return send({ name = script_instance.Name }, getscriptbytecode(script_instance))
+	-- (options: name, core, encode_key, rename)
+	local _, source = ask("/api/decompile", { name = script_instance.Name }, getscriptbytecode(script_instance))
+	return source
 end

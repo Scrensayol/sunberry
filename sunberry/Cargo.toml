@@ -12,6 +12,7 @@ aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sy
 axum = "0.8"
 base64 = "0.22"
 chacha20 = "0.9"
+flate2 = "1.1"
 getrandom = "0.3"
 hmac = "0.12"
 http-body-util = "0.1"

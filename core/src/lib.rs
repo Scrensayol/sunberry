@@ -93,6 +93,11 @@ pub fn disassemble(data: &[u8], key: u8) -> Result<String, Error> {
     Ok(disasm::disassemble(&chunk))
 }
 
+// the key its instructions are encoded with, from the bytecode itself
+pub fn key_of(data: &[u8]) -> Option<u8> {
+    bytecode::key_of(data)
+}
+
 // whether it's bytecode Luau could run
 pub fn check(data: &[u8], key: u8) -> Result<(), Error> {
     validate::validate(&bytecode::read(data, key)?)

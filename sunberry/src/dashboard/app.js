@@ -101,7 +101,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && in
 // ---- words ----
 
 const plural = (n, one, many) => amount(n) + " " + (n === 1 ? one : many || one + "s");
-const size = (n) => (n < 1000 ? n + " B" : n < 1e6 ? (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + " KB" : (n / 1e6).toFixed(1) + " MB");
+const size = (n) => (n < 1000 ? n + " B" : n < 1e6 ? (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + " KB" : n < 1e9 ? (n / 1e6).toFixed(n < 1e8 ? 1 : 0) + " MB" : (n / 1e9).toFixed(1) + " GB");
 const took = (ms) => (ms < 10 ? ms.toFixed(1) + " ms" : ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + " s");
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const dated = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -265,7 +265,7 @@ for (const kind of ["dragover", "dragleave", "drop"]) addEventListener(kind, (e)
   if (kind === "drop" && info) take(e.dataTransfer.files);
 });
 
-const work = { key: 203, rename: true, busy: false };
+const work = { rename: true, busy: false };
 async function take(files) {
   files = [...files];
   const games = files.filter((f) => /\.sbgame$/i.test(f.name));
@@ -278,7 +278,7 @@ async function take(files) {
   const before = all.length ? all[all.length - 1].id : 0;
   for (const f of files) {
     try {
-      const name = f.name.replace(/\.(luauc?|lua|txt|bin|b64)$/i, ""), query = { encode_key: work.key, name };
+      const name = f.name.replace(/\.(luauc?|lua|txt|bin|b64)$/i, ""), query = { name };
       if (info.model) query.rename = work.rename;
       last = await decompile(query, new Uint8Array(await f.arrayBuffer()));
     } catch (e) {
@@ -296,7 +296,6 @@ async function take(files) {
 }
 
 function decompilePage() {
-  const number = el("input", { type: "number", id: "key", min: 0, max: 255, value: work.key, onchange: () => { work.key = Math.max(0, Math.min(255, Number(number.value) || 0)); number.value = work.key; } });
   const named = info.model ? el("label", { class: "check" }, el("input", { type: "checkbox", checked: work.rename, onchange: (e) => (work.rename = e.target.checked) }), "Let " + info.model + " name the leftover variables") : null;
   const pasted = el("textarea", { id: "paste", style: "height:120px;padding:12px 16px;resize:vertical", class: "mono", spellcheck: "false" });
   const go = el("button", { class: "button", type: "submit" }, "Decompile");
@@ -304,7 +303,6 @@ function decompilePage() {
     el("div", { class: "head" }, el("h1", null, "Decompile")),
     el("div", { class: "grid" }, dropTile("Drop scripts here", "One or many .luauc files, raw or base64. Or click to pick them."),
       el("form", { class: "card w4 form", style: "align-content:start", onsubmit: (e) => { e.preventDefault(); if (pasted.value.trim()) take([new File([pasted.value.trim()], "Pasted")]); else pasted.focus(); } },
-        el("div", { class: "field" }, el("label", { for: "key" }, "Encode key"), number, el("p", { class: "hint" }, "203 for Roblox, 1 for bytecode from luau-compile")),
         named, el("div", { class: "field" }, el("label", { for: "paste" }, "Or paste base64"), pasted), go)),
   ];
 }
@@ -491,6 +489,9 @@ const LIMITS = {
   daily: ["Scripts a day", [[0, "No limit"], [50, "50"], [250, "250"], [1000, "1,000"], [5000, "5,000"], [20000, "20,000"]]],
   per_minute: ["Scripts a minute", [[0, "No limit"], [10, "10"], [30, "30"], [60, "60"], [120, "120"], [300, "300"], [600, "600"]]],
   at_once: ["At the same time", [[1, "1"], [2, "2"], [4, "4"], [8, "8"], [0, "No limit"]]],
+  games_daily: ["Games a day", [[0, "No limit"], [1, "1"], [3, "3"], [10, "10"], [30, "30"]]],
+  games_kept: ["Games kept", [[0, "No limit"], [1, "1"], [3, "3"], [10, "10"], [30, "30"], [100, "100"]]],
+  games_mb: ["Space for games", [[0, "No limit"], [25, "25 MB"], [100, "100 MB"], [250, "250 MB"], [1000, "1 GB"], [5000, "5 GB"]]],
 };
 const own = (limits) => Object.values(limits).some((v) => v !== null);
 const worded = (list, value) => (list.find(([v]) => v === value) || [0, whole.format(value)])[1];
@@ -653,10 +654,18 @@ function appearance() {
 
 // ---- settings, for everyone ----
 
+// asks in the middle of the page, for what can't be undone
+const really = (title, text, yes) => new Promise((done) => {
+  const window_ = el("dialog", { class: "crop wide-crop", "aria-label": title }, el("h2", null, title), el("p", { class: "more" }, text),
+    el("div", { class: "both", style: "margin-top:24px" }, el("button", { class: "button quiet", onclick: () => window_.close() }, "Cancel"), el("button", { class: "button", onclick: () => { done(true); window_.close(); } }, yes)));
+  window_.addEventListener("close", () => { window_.remove(); done(false); });
+  document.body.append(window_); window_.showModal();
+});
+
 async function settings() {
   if (!info.me.master) return [el("div", { class: "head" }, el("h1", null, "Settings")), el("p", null, "Only masters see this.")];
   let now = await ask("settings");
-  const set = (name, value) => change(() => ask("setsettings", { settings: { ...now.settings, [name]: value } }), (next) => { now = next; tick(); });
+  const set = (name, value) => change(() => ask("setsettings", { settings: { ...now.settings, [name]: value } }), (next) => { now = next; tick(); if (/games/.test(name) && route().page === "settings") render(true); });
   const flip = (name, title, about) => row(title, about, toggle(now.settings[name], title, (on) => set(name, on)));
   const pick = (name, title, about, list) => {
     const value = now.settings[name];
@@ -667,10 +676,19 @@ async function settings() {
   return [el("div", { class: "head" }, el("h1", null, "Settings"), el("p", { class: "note" }, "These apply to everyone.")), el("div", { class: "grid" },
     el("div", { class: "stack w6" }, group("Logging",
       flip("log_names", "Log script names", "Off, new scripts are logged without one"),
-      flip("keep_source", "Keep source", "The newest 32 MB, in memory. Off, scripts can't be read here"),
+      flip("keep_source", "Keep source", "The newest 32 MB, in memory. Off, scripts can't be read here and the games go too"),
       flip("history", "Keep the log across restarts", "Turning this off deletes the file"),
       pick("keep_days", "Remove from the log", null, [[0, "Never"], [1, "After a day"], [7, "After 7 days"], [30, "After 30 days"], [90, "After 90 days"]]),
-      row("Clear the log", "Everyone's, with the source", sure("Clear", async () => { await ask("clear"); toast("Cleared"); })))),
+      row("Clear the log", "Everyone's, with the source and the games", sure("Clear", async () => { await ask("clear"); toast("Cleared"); }))),
+    group("Games",
+      row("Keep games on the disk", now.settings.games_on_disk ? "They stay after a restart. Turning this off deletes the files" : "Off, they're in memory and gone after a restart", toggle(now.settings.games_on_disk, "Keep games on the disk", async (on) => {
+        if (!on && now.games.games && !(await really("Delete the saved games?", "Games stop being kept on the disk, and " + plural(now.games.games, "saved game") + (now.games.games === 1 ? " is" : " are") + " deleted.", "Delete"))) return render(true);
+        set("games_on_disk", on);
+      })),
+      pick("games_daily", "Games a day, for each person", null, LIMITS.games_daily[1]),
+      pick("games_kept", "Games kept, for each person", "The oldest go first", LIMITS.games_kept[1]),
+      pick("games_mb", "Space for each person's games", null, LIMITS.games_mb[1]),
+      now.settings.games_on_disk ? pick("all_games_mb", "Space for everyone's games", plural(now.games.games, "game") + " now, " + size(now.games.bytes) + ". When it's full, whoever has the most loses their oldest", [[0, "No limit"], [500, "500 MB"], [2000, "2 GB"], [10000, "10 GB"], [50000, "50 GB"]]) : null)),
     el("div", { class: "stack w6" }, group("Limits",
       flip("paused", "Pause for everyone else", "Only masters can decompile"),
       pick("daily", "Scripts a day, for each person", ["Masters have no limits. ", el("a", { href: "/dashboard/people" }, "Set someone their own")], LIMITS.daily[1]),
@@ -801,15 +819,17 @@ function captchaScript() {
   });
   return turnstile;
 }
+// (their codes: https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/)
+const captchaError = (code) => (/^[36]/.test(code) ? "Cloudflare doesn't trust this browser or connection. A VPN or an ad blocker can cause that." : code === "110200" ? "This address isn't on the captcha's list at Cloudflare." : "The captcha failed.") + " (Cloudflare error " + code + ")";
 // a box for the form, and what was answered in it
 function captchaBox(site, answered) {
-  const box = el("div", { class: "captcha" }), state = { box, answer: "", again() {} };
+  const inner = el("div"), failed = el("p", { class: "hint", role: "status" }), box = el("div", { class: "captcha" }, inner, failed), state = { box, answer: "", again() {}, failed: () => !!failed.textContent };
   captchaScript().then((t) => {
     if (!box.isConnected) return;
-    const id = t.render(box, { sitekey: site, theme: Theme.dark ? "dark" : "light", size: "flexible", action: "sign-in", callback: (a) => { state.answer = a; answered(); }, "expired-callback": () => { state.answer = ""; }, "error-callback": () => { state.answer = ""; } });
+    const id = t.render(inner, { sitekey: site, theme: Theme.dark ? "dark" : "light", size: "flexible", action: "sign-in", callback: (a) => { state.answer = a; failed.textContent = ""; answered(); }, "expired-callback": () => { state.answer = ""; }, "error-callback": (code) => { state.answer = ""; failed.textContent = captchaError(String(code)); return true; } });
     // (an answer works once)
     state.again = () => { state.answer = ""; t.reset(id); };
-  }, () => { box.textContent = "The captcha couldn't load. Something may be blocking challenges.cloudflare.com."; });
+  }, () => { inner.textContent = "The captcha couldn't load. Something may be blocking challenges.cloudflare.com."; });
   return state;
 }
 
@@ -849,7 +869,7 @@ async function signIn(why, joining) {
       what = { with: "invite", invite: value("invite"), name: value("name").trim(), password: value("password"), stay: stay.checked };
     } else what = { with: "password", name: value("name"), password: value("password"), stay: stay.checked };
     if (captcha) {
-      if (!captcha.answer) { wrong.textContent = UNANSWERED; return; }
+      if (!captcha.answer) { if (!captcha.failed()) wrong.textContent = UNANSWERED; return; }
       what.captcha = captcha.answer;
     }
     go.disabled = true; wrong.textContent = "";

@@ -13,7 +13,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::commands::{Job, Outcome};
 use source::Source;
@@ -70,7 +70,7 @@ pub struct Game {
     unclear: HashSet<(usize, String)>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Index {
     title: String,
     place: u64,
@@ -80,6 +80,11 @@ struct Index {
     tree: Vec<(i64, String, String, usize)>,
     points: Vec<(usize, usize)>,
     sizes: Vec<usize>,
+}
+
+/// A game's file up to where the bytecode of its scripts goes
+pub fn whole(index: &[u8]) -> Vec<u8> {
+    [MAGIC, &(index.len() as u32).to_le_bytes(), index].concat()
 }
 
 impl Game {
@@ -145,6 +150,18 @@ impl Game {
         let count = nodes.len();
         let points = index.points.into_iter().filter(|p| p.0 > 0 && p.1 > 0 && p.0 <= count && p.1 <= count).map(|p| (p.0 - 1, p.1 - 1)).collect();
         Ok(Game { title: index.title, place: index.place, version: index.version, time: index.time, nodes, points, codes, tops, names, unclear })
+    }
+
+    /// The same as a file again
+    pub fn data(&self) -> Vec<u8> {
+        let tree = self.nodes.iter().map(|n| (n.parent.map_or(if n.outside { -1 } else { 0 }, |p| p as i64 + 1), n.class.clone(), n.name.clone(), n.code.map_or(0, |c| c + 1)));
+        let mut points = self.points.iter().map(|(&from, &to)| (from + 1, to + 1)).collect::<Vec<_>>();
+        points.sort_unstable();
+        let index = Index { title: self.title.clone(), place: self.place, version: self.version, time: self.time, tree: tree.collect(), points, sizes: self.codes.iter().map(Vec::len).collect() };
+        let index = serde_json::to_vec(&index).expect("it's all numbers and text");
+        let mut out = whole(&index);
+        self.codes.iter().for_each(|c| out.extend_from_slice(c));
+        out
     }
 
     pub fn open(path: &Path) -> Result<Game, Error> {
@@ -331,6 +348,17 @@ pub mod tests {
     }
 
     #[test]
+    fn the_same_file_again() {
+        let tree = [(0, "ReplicatedStorage", "ReplicatedStorage", 0), (1, "ModuleScript", "A", 2), (2, "ObjectValue", "V", 0), (-1, "LocalScript", "Gone \u{1F431}", 1)];
+        let data = made(&tree, &[b"abc", b"", b"de"]);
+        let first = Game::read(&data).unwrap();
+        let again = Game::read(&first.data()).unwrap();
+        assert_eq!(format!("{:?}", first.nodes), format!("{:?}", again.nodes));
+        assert!(first.codes == again.codes && first.title == again.title && (again.place, again.version, again.time) == (1, 2, 3));
+        assert_eq!(first.data(), again.data());
+    }
+
+    #[test]
     fn copies() {
         let tree = [
             (0, "StarterPlayer", "StarterPlayer", 0),
@@ -361,7 +389,7 @@ fn games() {
     let folder = std::env::var("SBGAMES").unwrap();
     for file in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sbgame")) {
         let game = Game::open(&file).unwrap();
-        let job = Job { encode_key: 203, name: None, ..Job::sample() };
+        let job = Job { encode_key: None, name: None, ..Job::sample() };
         let scripts = decompile(&game, |b, j| crate::commands::run(b, j, &mut |_| ()), &job);
         let shown = game.scripts().0;
         let links = links::links(&game, &scripts, &shown);

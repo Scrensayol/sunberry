@@ -379,7 +379,10 @@ fn check(secret: &str, answer: &str, ip: IpAddr) -> Result<bool, String> {
     let ours = |e: &Value| matches!(e.as_str(), Some("missing-input-secret" | "invalid-input-secret" | "internal-error"));
     match said["success"].as_bool() {
         Some(true) => Ok(true),
-        Some(false) if !said["error-codes"].as_array().is_some_and(|e| e.iter().any(ours)) => Ok(false),
+        Some(false) if !said["error-codes"].as_array().is_some_and(|e| e.iter().any(ours)) => {
+            tracing::info!("a captcha was refused: {}", said["error-codes"]);
+            Ok(false)
+        }
         _ => Err(format!("it said {}", said["error-codes"])),
     }
 }

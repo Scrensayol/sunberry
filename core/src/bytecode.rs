@@ -421,6 +421,19 @@ const CLASSES: u8 = 100;
 
 // `key` undoes Roblox's opcode encoding: op = byte * key % 256 (1 for plain Luau, 203 for Roblox)
 pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
+    read_with(data, Some(key))
+}
+
+/// The key this was encoded with. The main function always starts with the same instruction, and
+/// only one key makes its byte that one
+pub fn key_of(data: &[u8]) -> Option<u8> {
+    let chunk = read_with(data, None).ok()?;
+    let byte = *chunk.protos[chunk.main].code.first()? as u8;
+    (1..=255u8).step_by(2).find(|&key| byte.wrapping_mul(key) == Op::PREPVARARGS as u8)
+}
+
+// (without a key, the instructions stay as they are)
+fn read_with(data: &[u8], key: Option<u8>) -> Result<Chunk, ReadError> {
     let mut r = Reader { data, at: 0 };
     let version = r.u8()?;
     if version == 0 {
@@ -474,7 +487,10 @@ pub fn read(data: &[u8], key: u8) -> Result<Chunk, ReadError> {
         }
 
         let code = (0..r.count()?).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?;
-        let code = decode_ops(code, key)?;
+        let code = match key {
+            Some(key) => decode_ops(code, key)?,
+            None => code,
+        };
 
         let constant_count = r.count()?;
         let mut constants = Vec::with_capacity(constant_count);

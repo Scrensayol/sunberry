@@ -27,6 +27,7 @@ mod options;
 mod picture;
 mod rename;
 pub use rename::Renamer;
+mod saved;
 mod sealed;
 pub use sealed::new_key;
 mod serve;
@@ -58,46 +59,8 @@ fn names_show_what_they_are() {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Decompile a single bytecode file, either raw or base64 encoded
-    Decompile {
-        /// The path to the bytecode
-        #[arg(short, long)]
-        input: PathBuf,
-
-        /// The path to output the bytecode
-        #[arg(short, long)]
-        output: PathBuf,
-
-        /// If the supplied bytecode is Luau, what encode key to use (shuffles instructions)
-        #[arg(short, long, default_value_t = default_encode_key())]
-        encode_key: u8,
-
-        /// Indicate the bytecode is Lua 5.1, assumes Luau by default
-        #[arg(short, long, default_value_t = false)]
-        lua51: bool,
-
-        /// The name of the script, used to name the table a module returns. Defaults to
-        /// the input file's name
-        #[arg(short, long)]
-        name: Option<String>,
-
-        /// Which decompiler core to use for Luau
-        #[arg(long, value_enum, default_value_t = Core::Next)]
-        core: Core,
-
-        /// With the new core: when it refuses a script, print why and exit with status 3
-        /// instead of falling back to the old core's output (what test suites like Rosetta
-        /// want: a refusal isn't a wrong decompile)
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-
-        /// How to write the source, a JSON file (the dashboard's Options page can save one)
-        #[arg(long, value_name = "FILE")]
-        options: Option<PathBuf>,
-
-        #[command(flatten)]
-        renamer: Renamer,
-    },
+    /// Decompile bytecode, either raw or base64 encoded: a file, several, or whole folders
+    Decompile(Ask),
 
     /// Write a whole game as a folder: every script where it sits in the game, set up for VS Code
     /// (with the Luau Language Server extension) to follow each `require`. Save the game with
@@ -145,11 +108,15 @@ pub enum Commands {
 
     /// Disassemble Luau bytecode (raw or base64) with the new core's reader
     Disasm {
-        #[arg(short, long)]
-        input: PathBuf,
+        #[arg(value_name = "INPUT", required_unless_present = "input", conflicts_with = "input")]
+        file: Option<PathBuf>,
 
-        #[arg(short, long, default_value_t = default_encode_key())]
-        encode_key: u8,
+        #[arg(short, long)]
+        input: Option<PathBuf>,
+
+        /// Found out when left out
+        #[arg(short, long)]
+        encode_key: Option<u8>,
     },
 
     /// Start a simple web server to handle decompiling.
@@ -251,9 +218,9 @@ pub enum Commands {
 /// How to decompile the scripts of a game
 #[derive(Debug, clap::Args)]
 pub struct How {
-    /// What encode key the game's bytecode uses (shuffles instructions)
-    #[arg(short, long, default_value_t = default_encode_key())]
-    pub encode_key: u8,
+    /// What encode key the game's bytecode uses (shuffles instructions). Found out when left out
+    #[arg(short, long)]
+    pub encode_key: Option<u8>,
 
     /// How to write the source, a JSON file (the dashboard's Options page can save one)
     #[arg(long, value_name = "FILE")]

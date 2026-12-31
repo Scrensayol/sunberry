@@ -25,6 +25,7 @@ const Games = (() => {
   const post = async (options, bytes) => unwrap(await send("/api/game", Sealed.request(key, Sealed.join(utf8.encode(new URLSearchParams(options) + "\n"), bytes)), key));
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   let going = null; // how far the game that's being decompiled is
+  let theirs = null; // the same for one an executor sends
 
   async function take(files) {
     if (work.busy) return toast("The last file isn't done yet", true);
@@ -35,7 +36,7 @@ const Games = (() => {
         try {
           going = { name: f.name, done: 0, total: 0 };
           if (route().page !== "games") go("/dashboard/games"); else render(true);
-          await post({ encode_key: work.key }, new Uint8Array(await f.arrayBuffer()));
+          await post({}, new Uint8Array(await f.arrayBuffer()));
           for (;;) {
             const { games, working, failed } = await ask("games");
             if (failed) throw new Error(failed);
@@ -56,30 +57,66 @@ const Games = (() => {
     if (route().page !== "games") return;
     if (files.length === 1 && made) go(path(made.id)); else render(true);
   }
-  const doing = () => (going.total ? "Decompiling " + whole.format(going.done) + " of " + plural(going.total, "script") : "Sending " + going.name);
+  const doing = (at) => (at.total ? "Decompiling " + whole.format(at.done) + " of " + plural(at.total, "script") : at.name ? "Sending " + at.name : "Receiving a game" + (at.bytes ? ", " + size(at.bytes) + " so far" : ""));
   function progress() {
-    const bar = $("going");
-    if (!bar || !going) return;
-    bar.firstChild.textContent = doing();
-    bar.lastChild.firstChild.style.width = (going.total ? (going.done / going.total) * 100 : 0) + "%";
+    const bar = $("going"), at = going || theirs;
+    if (!bar || !at) return;
+    bar.firstChild.textContent = doing(at);
+    bar.lastChild.firstChild.style.width = (at.total ? (at.done / at.total) * 100 : 0) + "%";
   }
+  const coming = ({ working, sending }) => working || (sending === null ? null : { bytes: sending });
+  const drawn = (now) => now.games.map((g) => g.id).join() + !!coming(now);
+  // games also come in from an executor: the page shows them on its own
+  let following = 0;
+  async function follow(seen) {
+    const turn = ++following;
+    for (;;) {
+      await wait(theirs ? 400 : 2500);
+      if (turn !== following || route().page !== "games" || !info) return;
+      if (document.hidden || work.busy) continue;
+      let now;
+      try { now = await ask("games"); } catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); continue; }
+      if (turn !== following || route().page !== "games") return;
+      if (now.failed) toast(now.failed, true);
+      theirs = coming(now);
+      if (drawn(now) !== seen) return render(true);
+      progress();
+    }
+  }
+  // (one for as long as the page is open, not a new one with every click)
+  let ownKey = null;
+  async function copyDump() {
+    const text = await (await fetch("/dashboard/dump.luau")).text();
+    if (info.mode !== "keys") ownKey ??= await ask("newkey", { label: "Saving games" });
+    await copy(text.replace("http://localhost:3000", () => location.origin).replace('"sb1_..."', () => '"' + (ownKey || "sb1_...") + '"'));
+  }
+  // what someone with limits has left
+  const left = ({ room, games }) => {
+    if (!room) return null;
+    const { daily, kept, mb } = room.limits, own = games.filter((g) => g.account === info.me.id);
+    const parts = [kept ? own.length + " of " + plural(kept, "game") : null, mb ? size(own.reduce((sum, g) => sum + g.bytes, 0)) + " of " + size(mb * 1e6) : null, daily ? room.today + " of " + whole.format(daily) + " sent today" : null].filter(Boolean);
+    return parts.length ? el("p", { class: "note" }, parts.join(", ") + (kept || mb ? ". The oldest go first" : "")) : null;
+  };
 
   // ---- which there are ----
 
   async function list() {
-    const { games } = await ask("games"), many = several();
+    const now = await ask("games"), { games } = now, many = several();
+    if (now.failed && !work.busy) toast(now.failed, true);
+    theirs = work.busy ? null : coming(now);
+    follow(drawn(now));
     const versions = (g) => games.filter((o) => o.place === g.place && o.account === g.account && (o.version < g.version || (o.version === g.version && o.id < g.id))).sort((a, b) => b.version - a.version || b.id - a.id);
     const rows = games.map((g) => {
       const before = versions(g)[0];
-      return [el("a", { href: path(g.id) }, g.title), ...(many ? [person(g.account, whose({ account: g.account }))] : []), whole.format(g.version), g.saved ? when(g.saved) : "", whole.format(g.scripts), whole.format(g.lines),
+      return [el("a", { href: path(g.id) }, g.title), ...(many ? [person(g.account, whose({ account: g.account }))] : []), whole.format(g.version), g.saved ? when(g.saved) : "", whole.format(g.scripts), whole.format(g.lines), size(g.bytes),
         el("div", { class: "acts" }, before ? el("a", { href: path(g.id, "changes", before.id) }, "What changed since " + whole.format(before.version)) : null, sure("Remove", () => ask("dropgame", { id: g.id })))];
     });
-    const drop = dropTile("Drop a game here", "The .sbgame file from the script. Two versions of a game show what the update changed.", "w8");
-    const now = going ? el("section", { class: "card w12", id: "going" }, el("p", null, doing()), el("div", { class: "progress" }, el("i"))) : null;
-    return [el("div", { class: "head" }, el("h1", null, "Games")), el("div", { class: "grid" }, now,
-      games.length ? el("section", { class: "card w12" }, plainTable(["Game", ...(many ? ["Who"] : []), "Version", "Saved", "Scripts", "Lines", ""], rows)) : null, drop,
-      el("section", { class: "card w4" }, el("header", null, el("h2", null, "Save a game")), el("p", { class: "more" }, "Run this script in your executor, in the game. The file lands in its workspace, in the folder ", el("code", null, "sunberry"), "."),
-        el("div", { style: "margin-top:16px" }, el("button", { class: "button", onclick: async () => { try { await copy(await (await fetch("/dashboard/dump.luau")).text()); } catch (e) { toast(e.message, true); } } }, "Copy script", icon(ICON.copy)))))];
+    const drop = dropTile("Drop a game here", "A .sbgame file. Two versions of a game show what the update changed.", "w8");
+    const at = going || theirs, bar = at ? el("section", { class: "card w12", id: "going" }, el("p", null, doing(at)), el("div", { class: "progress" }, el("i"))) : null;
+    return [el("div", { class: "head" }, el("h1", null, "Games"), left(now)), el("div", { class: "grid" }, bar,
+      games.length ? el("section", { class: "card w12" }, plainTable(["Game", ...(many ? ["Who"] : []), "Version", "Saved", "Scripts", "Lines", "Size", ""], rows)) : null, drop,
+      el("section", { class: "card w4" }, el("header", null, el("h2", null, "Save a game")), el("p", { class: "more" }, "Run this script in your executor, in the game. It sends every script here.", info.mode === "keys" ? " Put your key in at the top." : " It has an API key of yours in it, so keep it to yourself."),
+        el("div", { style: "margin-top:16px" }, el("button", { class: "button", onclick: async () => { try { await copyDump(); } catch (e) { if (e instanceof SignedOut) return signIn("You've been signed out."); toast(e.message, true); } } }, "Copy script", icon(ICON.copy)))))];
   }
 
   // ---- one of them ----
@@ -299,5 +336,5 @@ const Games = (() => {
     button.disabled = false;
   }
 
-  return { list, page, take, arrived: arrived_, forget: () => { open = null; going = null; opening++; }, title: () => (open ? open.about.title : "Game") };
+  return { list, page, take, arrived: arrived_, forget: () => { open = null; going = null; theirs = null; ownKey = null; following++; opening++; }, title: () => (open ? open.about.title : "Game") };
 })();
