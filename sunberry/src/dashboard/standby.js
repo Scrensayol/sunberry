@@ -84,9 +84,31 @@ theme.value = look.by === "one" ? look.one : "clock";
 if (full) controls.append(el("button", { class: "button", onclick: () => { stay(); document.fullscreenElement ? document.exitFullscreen() : full.call(document.documentElement); } }, "Full screen"));
 controls.append(el("div", { class: "select" }, theme));
 if (!linked) controls.append(el("a", { class: "button quiet", href: "/dashboard" }, "Dashboard"));
-let hiding = 0;
-function wake() { controls.classList.add("show"); document.body.classList.remove("idle"); clearTimeout(hiding); hiding = setTimeout(() => { if (document.activeElement === theme) return wake(); controls.classList.remove("show"); document.body.classList.add("idle"); }, 4000); }
-for (const kind of ["pointermove", "pointerdown", "keydown"]) addEventListener(kind, wake);
+controls.append(el("button", { class: "button quiet", onclick: () => hide() }, "Hide"));
+let hiding = 0, hidden = 0, from = null;
+function hide() {
+  clearTimeout(hiding);
+  // (a menu that keeps the focus would open again with the next key)
+  document.activeElement?.blur();
+  controls.classList.remove("show"); document.body.classList.add("idle");
+  hidden = performance.now(); from = null;
+}
+function wake() {
+  controls.classList.add("show"); document.body.classList.remove("idle");
+  clearTimeout(hiding);
+  // (longer while the menu may be open)
+  hiding = setTimeout(hide, document.activeElement === theme ? 15000 : 4000);
+}
+addEventListener("pointermove", (e) => {
+  if (controls.classList.contains("show")) return wake();
+  // a mouse that's only let go of, or a shaky table, doesn't bring them back
+  if (performance.now() - hidden < 600) return;
+  from ??= [e.clientX, e.clientY];
+  if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 12) wake();
+});
+for (const kind of ["pointerdown", "keydown"]) addEventListener(kind, wake);
+theme.addEventListener("focus", wake);
+theme.addEventListener("change", () => { theme.blur(); wake(); });
 
 build(); tick(); stay(); wake();
 setInterval(tell, 1000); setInterval(wander, 60000);
