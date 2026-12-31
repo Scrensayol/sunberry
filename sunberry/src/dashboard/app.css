@@ -203,6 +203,7 @@ tbody tr.open:hover td { background: var(--hover); color: var(--text); }
 .view .text { display: inline-block; }
 .view .line.at { background: var(--at); }
 .view .line.at > span:first-child { background: var(--at); color: var(--text); }
+.view .line.was-at, .view .line.was-at > span:first-child { transition: background-color 1s var(--ease), color 1s var(--ease); }
 .t-k { color: var(--t-k); } .t-s { color: var(--t-s); } .t-n { color: var(--t-n); } .t-c { color: var(--t-c); } .t-b { color: var(--t-b); } .t-f { color: var(--t-f); }
 code, .mono { font-family: var(--mono); letter-spacing: 0; }
 code { white-space: nowrap; }

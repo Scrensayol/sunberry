@@ -68,7 +68,8 @@ const Luau = (() => {
     let longest = 0;
     for (const l of lines) if (l.length < 400) longest = Math.max(longest, l.length + 3 * (l.match(/^\t*/)[0].length));
     sheet.style.width = "max(100%, " + (longest + gutter + 6) + "ch)";
-    let shown = new Map(), marked = -1;
+    // (the line someone went to last, and whether it's still lit up)
+    let shown = new Map(), marked = -1, lit = false, fading = 0;
 
     function draw() {
       const from = Math.max(0, Math.floor(box.scrollTop / HEIGHT) - 12), to = Math.min(lines.length, Math.ceil((box.scrollTop + (box.clientHeight || 800)) / HEIGHT) + 12);
@@ -76,7 +77,7 @@ const Luau = (() => {
       for (let i = from; i < to; i++) {
         if (shown.has(i)) continue;
         const row = document.createElement("div"), number = document.createElement("span");
-        row.className = i === marked ? "line at" : "line";
+        row.className = lit && i === marked ? "line at" : "line";
         row.style.top = i * HEIGHT + 8 + "px";
         number.style.width = gutter + 2 + "ch";
         if (rows) {
@@ -110,7 +111,9 @@ const Luau = (() => {
       }
     }
     function go(line) {
-      marked = line;
+      marked = line; lit = true;
+      clearTimeout(fading);
+      fading = setTimeout(() => { lit = false; shown.get(marked)?.classList.replace("at", "was-at"); }, 2500);
       shown.forEach((row) => row.remove()); shown = new Map();
       box.scrollTop = Math.max(0, line * HEIGHT - box.clientHeight / 3);
       draw();
