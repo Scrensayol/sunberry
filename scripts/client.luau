@@ -4,6 +4,8 @@
 
 local SERVER = "http://localhost:3000"
 local KEY = "sb1_..."
+-- a card in the developer console (F9) that shows how it's going
+local CARD = true
 
 -- (from here to the next line like this, the same as in scripts/dump.luau)
 local EncodingService = game:GetService("EncodingService")
@@ -148,11 +150,164 @@ local function ask(path: string, options: { [string]: any }, body: string): (boo
 	end
 	return true, chacha20(derive("answer", "encrypt", salt .. answerSalt), string.sub(signed, 18))
 end
+
+-- A card in the developer console (F9) that shows how it's going. Drawing over a line of the console
+-- is an idea from RealConsole by malice.nz: https://github.com/malice-nz/RealConsole
+-- The line itself is ordinary text, which is all there is where an executor can't do this
+local function newCard(line: string)
+	local card = { shown = false }
+	local mark = `{line} ({string.sub(string.gsub(HttpService:GenerateGUID(false), "%W", ""), 1, 4)})`
+	local setIdentity = setthreadidentity or setidentity or setthreadcontext
+	local getIdentity = getthreadidentity or getidentity or getthreadcontext
+	-- the console belongs to Roblox, so only its own scripts and executors get to it
+	local function above(work: () -> ())
+		local before = if getIdentity then getIdentity() else 2
+		if setIdentity then
+			pcall(setIdentity, 8)
+		end
+		local fine = pcall(work)
+		if setIdentity then
+			pcall(setIdentity, before)
+		end
+		return fine
+	end
+
+	local TONES = {
+		busy = { Color3.fromRGB(255, 201, 77), Color3.fromRGB(255, 106, 138) },
+		done = { Color3.fromRGB(141, 224, 141), Color3.fromRGB(66, 190, 101) },
+		bad = { Color3.fromRGB(255, 131, 137), Color3.fromRGB(218, 30, 40) },
+	}
+	local status, share, tone = "", 0, "busy"
+	local drawn: { [Instance]: any } = {}
+
+	local function make(class: string, parent: Instance, with: { [string]: any })
+		local made = Instance.new(class)
+		for name, value in with do
+			(made :: any)[name] = value
+		end
+		made.Parent = parent
+		return made :: any
+	end
+	local function gradient(parent: Instance, turned: number)
+		return make("UIGradient", parent, { Color = ColorSequence.new(TONES.busy[1], TONES.busy[2]), Rotation = turned })
+	end
+	local function round(parent: Instance)
+		make("UICorner", parent, { CornerRadius = UDim.new(1, 0) })
+	end
+
+	local function refresh(parts: any)
+		parts.status.Text = status
+		parts.bar.Size = UDim2.fromScale(math.clamp(share, 0, 1), 1)
+		parts.colour.Color = ColorSequence.new(TONES[tone][1], TONES[tone][2])
+		if tone ~= "busy" and parts.turning then
+			parts.turning:Cancel()
+			parts.turning = nil
+		end
+	end
+
+	local function draw(message: any)
+		local row = message.Parent
+		message.TextTransparency = 1
+		local icon = row:FindFirstChild("image")
+		if icon then
+			icon.ImageTransparency = 1
+		end
+		local box = make("Frame", row, { Name = "sunberry", BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 4), Size = UDim2.new(1, -28, 0, 56) })
+		-- the sun, out of nothing but round frames
+		local rays = make("Frame", box, { BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(48, 48) })
+		for i = 0, 7 do
+			local angle = i * math.pi / 4
+			local ray = make("Frame", rays, {
+				AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = TONES.busy[1]:Lerp(TONES.busy[2], (1 - math.cos(angle - 2.4)) / 2),
+				Position = UDim2.fromScale(0.5 + 0.41 * math.sin(angle), 0.5 - 0.41 * math.cos(angle)), Size = UDim2.fromOffset(5, 9), Rotation = i * 45,
+			})
+			round(ray)
+		end
+		local core = make("Frame", box, { AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), Position = UDim2.fromOffset(28, 28), Size = UDim2.fromOffset(24, 24) })
+		round(core)
+		gradient(core, 45)
+		make("TextLabel", box, {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(64, 2), Size = UDim2.new(1, -64, 0, 22), Font = Enum.Font.GothamBold, Text = "sunberry",
+			TextColor3 = Color3.new(1, 1, 1), TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		local label = make("TextLabel", box, {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(64, 24), Size = UDim2.new(1, -64, 0, 18), Font = Enum.Font.Gotham,
+			TextColor3 = Color3.fromRGB(198, 198, 198), TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		local track = make("Frame", box, { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(60, 60, 60), Position = UDim2.fromOffset(64, 46), Size = UDim2.new(1, -64, 0, 4) })
+		round(track)
+		make("UISizeConstraint", track, { MaxSize = Vector2.new(320, 4) })
+		local bar = make("Frame", track, { BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(0, 1) })
+		round(bar)
+		local parts = { box = box, status = label, bar = bar, colour = gradient(bar, 0), turning = nil :: any }
+		if tone == "busy" then
+			parts.turning = game:GetService("TweenService"):Create(rays, TweenInfo.new(8, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 })
+			parts.turning:Play()
+		end
+		drawn[message] = parts
+		refresh(parts)
+		card.shown = true
+	end
+
+	-- (the console only has the rows that are in view, and makes them again)
+	local function watch(message: any)
+		if message.Name ~= "msg" or not message:IsA("TextLabel") or not string.find(message.Text, mark, 1, true) then
+			return
+		end
+		above(function()
+			draw(message)
+			message.Destroying:Connect(function()
+				drawn[message] = nil
+			end)
+		end)
+	end
+	above(function()
+		local console: any = game:GetService("CoreGui")
+		console = if cloneref then cloneref(console) else console
+		console.DescendantAdded:Connect(watch)
+		local master = console:FindFirstChild("DevConsoleMaster")
+		for _, message in if master then master:GetDescendants() else {} do
+			watch(message)
+		end
+	end)
+
+	-- (as high as the card)
+	print(mark .. string.rep("\n", 3))
+
+	function card.say(text: string, done: number?, how: string?)
+		status, share, tone = text, done or share, how or tone
+		above(function()
+			for _, parts in drawn do
+				refresh(parts)
+			end
+		end)
+	end
+	return card
+end
 -- (to here)
 assert(#key == 32, "sunberry: KEY has to be a key made with `sunberry key` or from the dashboard")
 
+local card: any = nil
+local asked, answered = 0, 0
+
 getgenv().decompile = function(script_instance)
+	-- (not before it's used: whatever is printed, the game's own scripts can read)
+	card = card or CARD and newCard("sunberry is decompiling")
+	asked += 1
+	local name = script_instance.Name
+	if card then
+		card.say(`Decompiling {name}`, answered / asked, "busy")
+	end
 	-- (options: name, core, encode_key, rename)
-	local _, source = ask("/api/decompile", { name = script_instance.Name }, getscriptbytecode(script_instance))
+	local reached, trusted, source = pcall(ask, "/api/decompile", { name = name }, getscriptbytecode(script_instance))
+	answered += 1
+	if card and not (reached and trusted) then
+		card.say(if reached then string.gsub(source, "^%-%- sunberry: ", "") else "The server can't be reached", answered / asked, "bad")
+	elseif card and answered == asked then
+		card.say(`{answered} script{if answered == 1 then "" else "s"} decompiled, the last one was {name}`, 1, "done")
+	end
+	if not reached then
+		error(trusted, 0)
+	end
 	return source
 end

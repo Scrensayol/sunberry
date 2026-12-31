@@ -71,7 +71,7 @@ Useful options for `decompile`:
 
 ### Whole games
 
-Run [`scripts/dump.luau`](scripts/dump.luau) in your executor while you're in a game. It saves every script with its place in the game to one file, in the folder `sunberry` of the executor's workspace. With a [dashboard](#a-dashboard), copy the script from its Games page instead: that one sends the game straight to the server, and only makes a file when the server can't take it. Your name and other players' characters are left out. Then:
+Run [`scripts/dump.luau`](scripts/dump.luau) in your executor while you're in a game. It saves every script with its place in the game to one file, in the folder `sunberry` of the executor's workspace. With a [dashboard](#a-dashboard), copy the script from its Games page instead: that one sends the game straight to the server, and only makes a file when the server can't take it. Your name and other players' characters are left out. The developer console (F9) shows how far it is, drawn over a line there like [RealConsole](https://github.com/malice-nz/RealConsole) by malice.nz does (`CARD = false` at the top turns that off). Then:
 
 ```bash
 sunberry game 12345-v67.sbgame -o MyGame                      # a folder with all of it
