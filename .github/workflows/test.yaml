@@ -68,3 +68,16 @@ jobs:
           name: round-trip-failures
           path: out
           retention-days: 7
+
+  # the scripts of a server run in processes of their own, and files have other rules here
+  windows:
+    name: Test on Windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release -p sunberry-core -p sunberry
