@@ -58,6 +58,19 @@ struct Entry {
     // whose it is
     #[serde(default)]
     account: String,
+    // one of a whole game's: its source is with the game
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    game: bool,
+}
+
+/// How one script of a whole game went
+pub struct Went {
+    pub name: Option<String>,
+    pub bytes_in: usize,
+    pub bytes_out: usize,
+    pub lines: usize,
+    pub took: Duration,
+    pub outcome: Outcome,
 }
 
 /// What a script was decompiled from, to do it again with names
@@ -90,6 +103,8 @@ struct State {
     sources: VecDeque<Source>,
     kept: usize,
     file: Option<(PathBuf, File)>,
+    // how many of the entries are from games
+    games: usize,
     // lines that were added to it since it was last written as a whole
     added: usize,
     // tells a page that has some of it already that it has to start over
@@ -178,16 +193,17 @@ impl History {
     pub fn clear(&self) -> Result<(), Error> {
         let mut state = self.lock();
         state.entries.clear();
+        state.games = 0;
         state.sources.clear();
         state.kept = 0;
         state.start_over()?;
         state.rewrite()
     }
 
-    /// When someone sent their scripts of the last day
+    /// When someone sent their scripts of the last day, without those of games (see `Games::today`)
     pub fn today(&self, account: &str) -> VecDeque<u64> {
         let since = now().saturating_sub(86400);
-        self.lock().entries.iter().skip_while(|e| e.time < since).filter(|e| e.account == account).map(|e| e.time).collect()
+        self.lock().entries.iter().skip_while(|e| e.time < since).filter(|e| e.account == account && !e.game).map(|e| e.time).collect()
     }
 
     pub fn running(&self) -> Running<'_> {
@@ -210,28 +226,10 @@ impl History {
             named: done.named,
             here,
             account: account.into(),
+            game: false,
         };
         let mut state = self.lock();
-        if let Err(e) = state.prune(settings.keep_days) {
-            warn!("old history can't be removed from its file: {e}");
-        }
-        if let Some((_, file)) = &mut state.file
-            && let Ok(mut line) = serde_json::to_string(&entry)
-        {
-            line.push('\n');
-            if let Err(e) = file.write_all(line.as_bytes()) {
-                warn!("the history file can't be written, not keeping it from here on: {e}");
-                state.file = None;
-            }
-            state.added += 1;
-        }
-        let id = state.add(entry);
-        // (what isn't remembered anymore doesn't stay in the file either)
-        if state.added > MAX_ENTRIES
-            && let Err(e) = state.rewrite()
-        {
-            warn!("the history file can't be written again: {e}");
-        }
+        let id = state.log(vec![entry], settings);
         if !settings.keep_source {
             return;
         }
@@ -240,6 +238,25 @@ impl History {
         state.kept += source.size();
         state.sources.push_back(source);
         state.drop_oldest();
+    }
+
+    /// All the scripts of a game, once they're done
+    pub fn record_game(&self, scripts: Vec<Went>, account: &str, here: bool, settings: &Settings) {
+        let entry = |s: Went| Entry {
+            id: 0,
+            time: now(),
+            name: s.name.as_deref().filter(|_| settings.log_names).map(super::visible).into_iter().flatten().take(MAX_NAME).collect(),
+            lines: s.lines,
+            bytes_in: s.bytes_in,
+            bytes_out: s.bytes_out,
+            ms: (s.took.as_secs_f64() * 1e5).round() / 100.0,
+            outcome: s.outcome,
+            named: 0,
+            here,
+            account: account.into(),
+            game: true,
+        };
+        self.lock().log(scripts.into_iter().map(entry).collect(), settings);
     }
 
     /// Someone's script and what it was made from, if it can still be named
@@ -268,7 +285,7 @@ impl History {
         let state = self.lock();
         let after = after.unwrap_or(0);
         let entries = state.entries.iter().skip_while(|e| e.id <= after).filter(|e| only.is_none_or(|o| o == e.account)).map(|e| {
-            json!([e.id, e.time, e.name, e.lines, e.bytes_in, e.bytes_out, e.ms, e.outcome, e.named, e.here, e.account])
+            json!([e.id, e.time, e.name, e.lines, e.bytes_in, e.bytes_out, e.ms, e.outcome, e.named, e.here, e.account, e.game])
         });
         json!({
             "boot": state.boot,
@@ -337,6 +354,31 @@ fn unnamed(text: &str) -> bool {
 }
 
 impl State {
+    // adds them to the file too. Gives the last one's id
+    fn log(&mut self, entries: Vec<Entry>, settings: &Settings) -> u64 {
+        if let Err(e) = self.prune(settings.keep_days) {
+            warn!("old history can't be removed from its file: {e}");
+        }
+        if let Some((_, file)) = &mut self.file {
+            let lines = entries.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect::<String>();
+            if let Err(e) = file.write_all(lines.as_bytes()) {
+                warn!("the history file can't be written, not keeping it from here on: {e}");
+                self.file = None;
+            }
+            self.added += entries.len();
+        }
+        for entry in entries {
+            self.add(entry);
+        }
+        // (what isn't remembered anymore doesn't stay in the file either)
+        if self.added > MAX_ENTRIES
+            && let Err(e) = self.rewrite()
+        {
+            warn!("the history file can't be written again: {e}");
+        }
+        self.next
+    }
+
     fn drop_oldest(&mut self) {
         while self.kept > MAX_SOURCE {
             let Some(old) = self.sources.pop_front() else { break };
@@ -362,7 +404,7 @@ impl State {
         if days == 0 || old == 0 || (old < 1000 && now() < self.pruned + 3600) {
             return Ok(());
         }
-        self.entries.drain(..old);
+        self.games -= self.entries.drain(..old).filter(|e| e.game).count();
         self.drop_oldest();
         self.pruned = now();
         self.start_over()?;
@@ -396,9 +438,13 @@ impl State {
     fn add(&mut self, mut entry: Entry) -> u64 {
         self.next += 1;
         entry.id = self.next;
+        self.games += usize::from(entry.game);
         self.entries.push_back(entry);
         if self.entries.len() > MAX_ENTRIES {
-            self.entries.pop_front();
+            // (a few big games don't push out everything else)
+            let at = if self.games > MAX_ENTRIES / 2 { self.entries.iter().position(|e| e.game) } else { None };
+            let gone = self.entries.remove(at.unwrap_or(0));
+            self.games -= usize::from(gone.is_some_and(|e| e.game));
         }
         self.next
     }
@@ -477,6 +523,31 @@ mod tests {
         for text in [client, dump] {
             assert!(text.matches("http://localhost:3000").count() == 1 && text.matches("\"sb1_...\"").count() == 1);
         }
+    }
+
+    #[test]
+    fn games_count_too() {
+        let path = std::env::temp_dir().join(format!("sunberry-log-{:x}", u64::from_le_bytes(random().unwrap())));
+        let settings = Settings::default();
+        let went = |n: usize| (0..n).map(|i| Went { name: Some(format!("s{i}")), bytes_in: 5, bytes_out: 9, lines: 3, took: Duration::from_millis(2), outcome: if i == 0 { Outcome::Refused } else { Outcome::Exact } }).collect::<Vec<_>>();
+        let history = History::new(Some(&path)).unwrap();
+        history.record(Some("alone"), 1, Duration::ZERO, &done("x"), "a", false, &settings, None);
+        history.record_game(went(4), "a", false, &settings);
+        for history in [&history, &History::new(Some(&path)).unwrap()] {
+            let t = history.totals();
+            assert_eq!((t.day, t.lines, t.exact, t.refused), (5, 13, 4, 1));
+            // (a game's are counted for the limits where games are)
+            assert_eq!(history.today("a").len(), 1);
+        }
+        // what was sent alone stays when there are many games
+        for _ in 0..5 {
+            history.record_game(went(MAX_ENTRIES / 2), "a", false, &settings);
+        }
+        let state = history.lock();
+        assert!(state.entries.len() == MAX_ENTRIES && state.entries[0].name == "alone");
+        assert_eq!(state.games, state.entries.iter().filter(|e| e.game).count());
+        drop(state);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

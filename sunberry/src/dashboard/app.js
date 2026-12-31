@@ -65,7 +65,7 @@ async function refreshNow() {
   const fresh = boot === null || data.entries.length > 0;
   boot = data.boot; info = data.server; info.started = data.started; info.active = data.active; sourceFrom = data.source_from;
   skew = data.now - Date.now() / 1000;
-  for (const [id, time, name, lines, bytesIn, bytesOut, ms, outcome, named, here, account] of data.entries) all.push({ id, time, name: name || "(no name)", lines, bytesIn, bytesOut, ms, outcome, named, here, account });
+  for (const [id, time, name, lines, bytesIn, bytesOut, ms, outcome, named, here, account, game] of data.entries) all.push({ id, time, name: name || "(no name)", lines, bytesIn, bytesOut, ms, outcome, named, here, account, game });
   if (all.length > 20000) all = all.slice(-20000);
   showMe();
   return fresh;
@@ -80,7 +80,7 @@ async function tick() {
     const fresh = await refresh();
     if (key !== mine || !info) return;
     status(info.active ? "busy" : "on", info.active ? "Decompiling " + info.active : "Listening");
-    const count = all.length ? amount(all.length) : "";
+    const alone = all.reduce((n, e) => n + !e.game, 0), count = alone ? amount(alone) : "";
     if (count && $("count").textContent && $("count").textContent !== count) move($("count"), [{ transform: "scale(1)" }, { transform: "scale(1.18)", background: "var(--c4)" }, { transform: "scale(1)" }], 400);
     $("count").textContent = count;
     $("foot").textContent = "sunberry " + info.version;
@@ -155,7 +155,7 @@ const TURNS = {
 };
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-const fits = (e) => (!show.outcome || e.outcome === show.outcome) && (!show.from || e.here === (show.from === "here")) && (!show.who || e.account === show.who);
+const fits = (e) => (!show.outcome || e.outcome === show.outcome) && (!show.from || (e.game ? "game" : e.here ? "here" : "out") === show.from) && (!show.who || e.account === show.who);
 const several = () => info.me.master && (Object.keys(info.people).length > 1 || all.some((e) => e.account !== info.me.id));
 const whose = (e) => info.people[e.account] || (e.account ? "Someone removed" : "From before");
 const whoFilter = () => (several() ? choose("Who", show.who, [["", "Everyone"], ...Object.entries(info.people)], (v) => { show.who = v; table.page = 0; render(true); }) : null);
@@ -234,7 +234,7 @@ function overview() {
     el("div", { class: "filters" },
       choose("Time", show.range, Object.entries(RANGES).map(([k, r]) => [k, r[0]]), (v) => { show.range = v; render(true); }),
       choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; render(true); }),
-      choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"]], (v) => { show.from = v; render(true); }), whoFilter()),
+      choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"], ["game", "In a game"]], (v) => { show.from = v; render(true); }), whoFilter()),
     el("div", { class: "grid" }, total, ring, bars, heat, drop),
   ];
 }
@@ -289,7 +289,7 @@ async function take(files) {
   work.busy = false;
   if (last === null) return;
   await tick();
-  const newest = all[all.length - 1];
+  const newest = all.findLast((e) => !e.game);
   if (!newest || newest.id === before) { toast(said(last), true); return; }
   if (files.length === 1 && newest.here) go("/dashboard/script/" + newest.id);
   else { toast(plural(files.length, "script") + " decompiled"); go("/dashboard/scripts"); }
@@ -315,7 +315,7 @@ const COLUMNS = [["name", "Name"], ["outcome", "Result"], ["who", "Who"], ["line
 
 function scripts() {
   const what = $("search").value.trim().toLowerCase();
-  const list = all.filter((e) => fits(e) && (!what || e.name.toLowerCase().includes(what)));
+  const list = all.filter((e) => fits(e) && (show.from === "game" || !e.game) && (!what || e.name.toLowerCase().includes(what)));
   const by = table.by;
   const words = { name: (e) => e.name, outcome: (e) => e.outcome, who: whose }[by], many = several();
   list.sort((a, b) => (words ? words(a).localeCompare(words(b)) : a[by] - b[by]) || a.id - b.id);
@@ -325,9 +325,9 @@ function scripts() {
   const from = table.page * table.per, rows = list.slice(from, from + table.per);
   const heads = COLUMNS.filter((c) => many || c[0] !== "who").map(([id, name, number]) => el("th", { class: "c-" + id + (number ? " num" : ""), "aria-sort": by === id ? (table.down ? "descending" : "ascending") : null }, el("button", { onclick: () => { if (table.by === id) table.down = !table.down; else { table.by = id; table.down = !["name", "outcome", "who"].includes(id); } table.page = 0; render(true); } }, name + (by === id ? (table.down ? " ↓" : " ↑") : ""))));
   const body = rows.map((e) => {
-    const kept = sourceFrom !== null && e.id >= sourceFrom, open_ = () => go("/dashboard/script/" + e.id);
+    const kept = !e.game && sourceFrom !== null && e.id >= sourceFrom, open_ = () => go("/dashboard/script/" + e.id);
     const row = e.id > newestSeen ? "new " : "";
-    return el("tr", kept ? { class: row + "open", onclick: open_ } : { class: row, title: "Its source isn't kept anymore" },
+    return el("tr", kept ? { class: row + "open", onclick: open_ } : { class: row, title: e.game ? "Its source is with the game" : "Its source isn't kept anymore" },
       el("td", { class: "name", title: e.name }, kept ? el("a", { href: "/dashboard/script/" + e.id }, e.name) : e.name),
       el("td", null, el("span", { class: "state", title: OUTCOMES[e.outcome].about }, el("i", { style: "background:" + OUTCOMES[e.outcome].color }), OUTCOMES[e.outcome].name)), many ? el("td", null, person(e.account, whose(e))) : null,
       el("td", { class: "num c-lines" }, whole.format(e.lines)), el("td", { class: "num c-bytesIn" }, size(e.bytesIn)), el("td", { class: "num c-ms" }, took(e.ms)), el("td", { class: "num" }, when(e.time)));
@@ -338,7 +338,7 @@ function scripts() {
     el("div", { class: "head" }, el("h1", null, what ? "Scripts matching “" + $("search").value.trim() + "”" : "Scripts"), el("button", { class: "button", disabled: !list.length, onclick: () => exportList(list) }, "Export", icon(ICON.save))),
     el("div", { class: "filters" },
       choose("Result", show.outcome, [["", "Every result"], ...Object.entries(OUTCOMES).map(([k, o]) => [k, o.name])], (v) => { show.outcome = v; table.page = 0; render(true); }),
-      choose("Sent from", show.from, [["", "Sent from anywhere"], ["out", "Sent by a script"], ["here", "Sent from this page"]], (v) => { show.from = v; table.page = 0; render(true); }), whoFilter()),
+      choose("Sent from", show.from, [["", "Everything but games"], ["out", "Sent by a script"], ["here", "Sent from this page"], ["game", "In a game"]], (v) => { show.from = v; table.page = 0; render(true); }), whoFilter()),
     list.length
       ? el("div", { class: "scripts" }, el("div", { class: "scroll", style: "background:var(--layer)" }, el("table", null, el("thead", null, el("tr", null, heads)), el("tbody", null, body))),
           el("div", { class: "pager" }, whole.format(from + 1) + " to " + whole.format(from + rows.length) + " of " + whole.format(list.length), turn(-1, "Previous page", "‹"), turn(1, "Next page", "›")))

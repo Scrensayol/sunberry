@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::{
     Job, Outcome, Workers,
     accounts::Book,
+    dashboard::Went,
     saved::{Head, Saved},
     sealed::{now, random},
     visible,
@@ -576,8 +577,9 @@ impl Games {
         }
     }
 
-    /// Starts decompiling a game, in the background: it can take longer than a request may
-    pub fn add(self: &Arc<Self>, account: &str, data: Vec<u8>, job: Job, workers: Arc<Workers>, counted: impl FnOnce(usize) -> Result<(), String>) -> Result<(), String> {
+    /// Starts decompiling a game, in the background: it can take longer than a request may. `went`:
+    /// told about each script when they're done
+    pub fn add(self: &Arc<Self>, account: &str, data: Vec<u8>, job: Job, workers: Arc<Workers>, counted: impl FnOnce(usize) -> Result<(), String>, went: impl FnOnce(Vec<Went>) + Send + 'static) -> Result<(), String> {
         let work = Arc::new(Work { done: AtomicUsize::new(0), total: AtomicUsize::new(0), failed: Mutex::new(None), dropped: AtomicBool::new(false) });
         {
             let mut working = lock(&self.working);
@@ -609,8 +611,9 @@ impl Games {
             let running = games.running();
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let until = Instant::now() + LONGEST;
-                let text = AtomicUsize::new(0);
+                let (text, all) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
                 let run = |bytecode: &[u8], job: &Job| {
+                    let started = Instant::now();
                     let done = match () {
                         _ if work.dropped.load(Ordering::Relaxed) || text.load(Ordering::Relaxed) > MOST_SOURCE => (String::new(), Outcome::Refused),
                         _ if Instant::now() >= until => ("-- sunberry: this game took too long\n".into(), Outcome::Refused),
@@ -618,11 +621,15 @@ impl Games {
                     };
                     text.fetch_add(done.0.len(), Ordering::Relaxed);
                     work.done.fetch_add(1, Ordering::Relaxed);
+                    lock(&all).push(Went { name: job.name.clone(), bytes_in: bytecode.len(), bytes_out: done.0.len(), lines: done.0.lines().count(), took: started.elapsed(), outcome: done.1 });
                     done
                 };
                 let scripts = game::decompile(&game, run, &job);
                 if text.into_inner() > MOST_SOURCE {
                     return Err("That game has too much source.".into());
+                }
+                if !work.dropped.load(Ordering::Relaxed) {
+                    went(all.into_inner().unwrap_or_else(|e| e.into_inner()));
                 }
                 // (counting up would tell how many games others have)
                 let id = u64::from_le_bytes(random().map_err(|e| e.to_string())?) >> 16;
@@ -876,7 +883,7 @@ mod tests {
     }
 
     fn sent(games: &Arc<Games>, who: &str, data: &[u8]) -> Result<u64, String> {
-        games.add(who, data.to_vec(), Job::sample(), Arc::new(Workers::none()), |_| Ok(())).unwrap();
+        games.add(who, data.to_vec(), Job::sample(), Arc::new(Workers::none()), |_| Ok(()), |_| ()).unwrap();
         loop {
             let list = games.list(Some(who), who);
             if let Some(why) = list["failed"].as_str() {
@@ -1034,7 +1041,7 @@ mod tests {
         let data = made(&[(0, "ReplicatedStorage", "ReplicatedStorage", 0), (1, "ModuleScript", "Greeter", 1), (1, "RemoteEvent", "Hi", 0)], &[SAMPLE]);
         let workers = Arc::new(Workers::none());
         let add = |who: &str| {
-            games.add(who, data.clone(), Job::sample(), workers.clone(), |n| if n == 1 { Ok(()) } else { Err("counted wrong".into()) }).unwrap();
+            games.add(who, data.clone(), Job::sample(), workers.clone(), |n| if n == 1 { Ok(()) } else { Err("counted wrong".into()) }, |w| assert_eq!(w.len(), 1)).unwrap();
             while !games.list(Some(who), who)["working"].is_null() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1051,8 +1058,8 @@ mod tests {
         assert!(games.tree(first, Some("a")).is_ok());
         games.clear(Some("a"));
         assert_eq!(games.list(None, "a")["games"].as_array().unwrap().len(), 1);
-        assert!(games.add("a", b"nonsense".to_vec(), Job::sample(), workers.clone(), |_| Ok(())).is_err());
-        assert!(games.add("a", data.clone(), Job::sample(), workers, |_| Err("not today".into())).is_err_and(|e| e == "not today"));
+        assert!(games.add("a", b"nonsense".to_vec(), Job::sample(), workers.clone(), |_| Ok(()), |_| ()).is_err());
+        assert!(games.add("a", data.clone(), Job::sample(), workers, |_| Err("not today".into()), |_| ()).is_err_and(|e| e == "not today"));
         assert!(games.list(None, "a")["working"].is_null());
     }
 
@@ -1063,7 +1070,7 @@ mod tests {
         let data = made(&tree, &[SAMPLE; 200]);
         let workers = Arc::new(Workers::none());
         for who in [None, Some("a")] {
-            games.add("a", data.clone(), Job::sample(), workers.clone(), |_| Ok(())).unwrap();
+            games.add("a", data.clone(), Job::sample(), workers.clone(), |_| Ok(()), |_| ()).unwrap();
             games.clear(who);
             assert!(games.list(None, "a")["working"].is_null());
             while Arc::strong_count(&games) > 1 {

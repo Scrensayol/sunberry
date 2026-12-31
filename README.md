@@ -207,7 +207,7 @@ With "Public stats" on in the settings, `GET /api/stats` gives anyone the totals
 
 The Appearance page has themes, one you can make yourself, and can switch them by the time of day or with your system. Each device remembers its own.
 
-If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. The log has the newest 20,000 scripts. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
+If the server runs in the background, run `sunberry setup` in a terminal first. Accounts and history are kept in `~/.local/share/sunberry` on Linux, or wherever `--data` says. The log has the newest 20,000 scripts, with the ones in games. Source is only kept in memory (the newest 32 MB) and is gone when the server stops.
 
 Whole games are in memory too, until a master turns on "Keep games on the disk" in the settings. Then they stay after a restart, in the folder `games` next to the accounts. There are limits for how many games a day each person can send, how many of theirs are kept and how much space those take, for everyone or for one person, and one for all games together (2 GB unless you change it). When something is full, the oldest games go first.
 

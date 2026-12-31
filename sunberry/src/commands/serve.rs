@@ -604,6 +604,12 @@ impl Server {
         let job = Job { encode_key: query.encode_key, lua51: false, name: None, core, options: me.options.clone(), names: None };
         let limits = (!me.master).then(|| most(me, &book.settings));
         let today = limits.map(|_| self.today(me)).unwrap_or_default();
+        let (history, account, here, settings) = (self.history.clone(), me.id.clone(), who.session.is_some(), book.settings.clone());
+        let went = move |scripts| {
+            if let Some(history) = history {
+                history.record_game(scripts, &account, here, &settings);
+            }
+        };
         let (games, workers, front, id) = (self.games.clone(), self.workers.clone(), self.front.clone(), me.id.clone());
         let add = move || {
             // (reading it takes a while too)
@@ -612,7 +618,7 @@ impl Server {
                 front.count_game(&id, 0, most, || today).map_err(|busy| format!("Not now: {busy}."))?;
             }
             let counted = |scripts| limits.map_or(Ok(()), |most| front.count_game(&id, scripts, most, || today).map_err(|busy| format!("This game has {scripts} scripts, and {busy}.")));
-            games.add(&id, data, job, workers, counted)
+            games.add(&id, data, job, workers, counted, went)
         };
         let went = tokio::task::spawn_blocking(add).await.map_err(|e| e.to_string())?;
         if let Some(id) = &query.send {
