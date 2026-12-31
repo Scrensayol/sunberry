@@ -157,7 +157,7 @@ const Games = (() => {
 
   async function start(id) {
     const { about, tree, others } = await ask("game", { id });
-    const nodes = tree.map(([node, above, cls, name, script, outside]) => ({ node, above, cls, name, script, outside, inside: [] }));
+    const nodes = tree.map(([node, above, cls, name, script, outside, context]) => ({ node, above, cls, name, script, outside, kind: context ? cls + ", RunContext " + context : cls, inside: [] }));
     const tops = [];
     for (const n of nodes) (n.above === null ? tops : nodes[n.above].inside).push(n);
     const rank = (n) => (n.outside ? 99 : (SERVICES.indexOf(n.cls) + 1 || 98));
@@ -197,7 +197,7 @@ const Games = (() => {
       inner.hidden = !on; turn.setAttribute("aria-expanded", on);
     }
     const where = n.script ? path(game.id, n.node) : kind === "folder" ? null : path(game.id, "find", encodeURIComponent(full(game, n)));
-    const label = where ? el("a", { href: where, title: n.cls }, sign(kind), n.name) : el("button", { title: n.cls, onclick: () => toggle_(!!inner.hidden) }, sign("folder"), n.name);
+    const label = where ? el("a", { href: where, title: n.kind }, sign(kind), n.name) : el("button", { title: n.cls, onclick: () => toggle_(!!inner.hidden) }, sign("folder"), n.name);
     const row = el("div", { class: "branch", style: "padding-left:" + level * 14 + "px" }, turn, label);
     game.rows.set(n.node, { row, open: toggle_, reach: (c) => fill(0, c) });
     if (level === 0 && game.tops.length < 2) toggle_(true);
@@ -254,7 +254,7 @@ const Games = (() => {
     if (line !== null) game.shown = () => view.go(line);
     const used = s.used.length ? el("details", { class: "used" }, el("summary", null, "Loaded by " + plural(s.used.length, "script")), el("ul", null, s.used.map(([n, l, p]) => el("li", null, el("a", { href: path(game.id, n, l + 1) }, p))))) : null;
     const copies = s.copies.length ? el("details", { class: "used" }, el("summary", null, "Also in " + plural(s.copies.length, "other place")), el("ul", null, s.copies.map((p) => el("li", null, p)))) : null;
-    return [el("div", { class: "code" }, el("div", { class: "bar" }, el("span", { class: "where" }, s.path), el("span", { class: "state", title: OUTCOMES[s.outcome].about }, el("i", { style: "background:" + OUTCOMES[s.outcome].color }), OUTCOMES[s.outcome].name), el("span", null, plural(view.lines, "line")),
+    return [el("div", { class: "code" }, el("div", { class: "bar" }, el("span", { class: "where" }, s.path), el("span", { class: "state", title: OUTCOMES[s.outcome].about }, el("i", { style: "background:" + OUTCOMES[s.outcome].color }), OUTCOMES[s.outcome].name), el("span", null, plural(view.lines, "line")), el("span", null, s.context ? s.class + ", RunContext " + s.context : s.class),
       el("div", { class: "find" }, text, input, el("button", { class: "tool", "aria-label": "Copy", title: "Copy", onclick: () => copy(s.text) }, icon(ICON.copy)), el("button", { class: "tool", "aria-label": "Save", title: "Save", onclick: () => save(file, s.text) }, icon(ICON.save)))), used, copies, view.box)];
   }
 

@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Game, Id, Script};
+use super::{Context, Game, Id, Script};
 
 /// How long the way to a file can be (Windows takes 260 with the folder all of it is in)
 const LONGEST: usize = 160;
@@ -87,7 +87,11 @@ pub fn layout(game: &Game, shown: &[Id]) -> HashMap<Id, String> {
             let base = file_name(&node.name);
             let kind = match &node.class[..] {
                 "LocalScript" => ".client.luau",
-                "Script" => ".server.luau",
+                "Script" => match node.context {
+                    Some(Context::Client) => ".client.luau",
+                    Some(Context::Plugin) => ".plugin.luau",
+                    Some(Context::Server) | None => ".server.luau",
+                },
                 _ => ".luau",
             };
             // (a folder can be called `Shop.luau` too)

@@ -331,7 +331,7 @@ impl Kept {
                 let n = &self.game.nodes[at];
                 let above = n.parent.map(|p| number[&p]);
                 number.insert(at, out.len());
-                out.push(json!([at, above, n.class, shown(&n.name), is_shown.contains(&at), n.outside]));
+                out.push(json!([at, above, n.class, shown(&n.name), is_shown.contains(&at), n.outside, n.context]));
             }
         }
         out.into()
@@ -367,7 +367,7 @@ impl Kept {
         let uses = self.links.uses.iter().filter(|u| u.how == How::Requires && matches!(u.thing, Thing::Node(n) if self.original(n) == id));
         let copies = self.copies.iter().filter(|c| *c.1 == id).map(|c| self.game.path(*c.0));
         Ok(json!({
-            "node": id, "path": self.game.path(id), "class": self.game.nodes[id].class, "text": script.text, "outcome": script.outcome, "links": lines,
+            "node": id, "path": self.game.path(id), "class": self.game.nodes[id].class, "context": self.game.nodes[id].context, "text": script.text, "outcome": script.outcome, "links": lines,
             "used": uses.take(HITS).map(|u| json!([u.script, u.line, self.game.path(u.script)])).collect::<Vec<_>>(), "copies": copies.take(50).collect::<Vec<_>>(),
         }))
     }

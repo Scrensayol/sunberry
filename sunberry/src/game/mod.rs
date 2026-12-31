@@ -14,6 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::commands::{Job, Outcome};
 use source::Source;
@@ -28,6 +29,14 @@ const LONGEST_NAME: usize = 200;
 
 pub type Id = usize;
 
+/// Where a `Script` runs when that isn't up to where it is (its RunContext)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Context {
+    Server,
+    Client,
+    Plugin,
+}
+
 #[derive(Debug, Clone)]
 pub struct Node {
     /// None for what sits right under the game, and for scripts outside of it
@@ -36,6 +45,7 @@ pub struct Node {
     pub class: String,
     pub name: String,
     pub code: Option<usize>,
+    pub context: Option<Context>,
     pub children: Vec<Id>,
 }
 
@@ -79,6 +89,9 @@ struct Index {
     // (Roblox writes an empty table as [])
     tree: Vec<(i64, String, String, usize)>,
     points: Vec<(usize, usize)>,
+    // (files from before 1.0 don't have it, and Roblox could come up with more of them)
+    #[serde(default)]
+    contexts: Vec<(usize, Value)>,
     sizes: Vec<usize>,
 }
 
@@ -145,7 +158,12 @@ impl Game {
                     }
                 }
             }
-            nodes.push(Node { parent: above, outside: parent < 0, class, name, code: code.checked_sub(1), children: Vec::new() });
+            nodes.push(Node { parent: above, outside: parent < 0, class, name, code: code.checked_sub(1), context: None, children: Vec::new() });
+        }
+        for (id, context) in index.contexts {
+            if let Some(node) = id.checked_sub(1).and_then(|id| nodes.get_mut(id)) {
+                node.context = serde_json::from_value(context).ok();
+            }
         }
         let count = nodes.len();
         let points = index.points.into_iter().filter(|p| p.0 > 0 && p.1 > 0 && p.0 <= count && p.1 <= count).map(|p| (p.0 - 1, p.1 - 1)).collect();
@@ -157,7 +175,8 @@ impl Game {
         let tree = self.nodes.iter().map(|n| (n.parent.map_or(if n.outside { -1 } else { 0 }, |p| p as i64 + 1), n.class.clone(), n.name.clone(), n.code.map_or(0, |c| c + 1)));
         let mut points = self.points.iter().map(|(&from, &to)| (from + 1, to + 1)).collect::<Vec<_>>();
         points.sort_unstable();
-        let index = Index { title: self.title.clone(), place: self.place, version: self.version, time: self.time, tree: tree.collect(), points, sizes: self.codes.iter().map(Vec::len).collect() };
+        let contexts = self.nodes.iter().enumerate().filter_map(|(id, n)| Some((id + 1, serde_json::to_value(n.context?).ok()?))).collect();
+        let index = Index { title: self.title.clone(), place: self.place, version: self.version, time: self.time, tree: tree.collect(), points, contexts, sizes: self.codes.iter().map(Vec::len).collect() };
         let index = serde_json::to_vec(&index).expect("it's all numbers and text");
         let mut out = whole(&index);
         self.codes.iter().for_each(|c| out.extend_from_slice(c));
@@ -221,7 +240,7 @@ impl Game {
     /// and for each of the others the one it's a copy of
     pub fn scripts(&self) -> (Vec<Id>, HashMap<Id, Id>) {
         let mut copies = HashMap::new();
-        let mut first = HashMap::<(&str, &str, usize), Id>::new();
+        let mut first = HashMap::<(&str, &str, Option<Context>, usize), Id>::new();
         let mut shown = Vec::new();
         // (what's under ScriptContext is Roblox's)
         let mut all = (0..self.nodes.len()).filter(|&i| self.nodes[i].code.is_some() && self.nodes[self.way(i)[0]].class != "ScriptContext").collect::<Vec<_>>();
@@ -239,7 +258,7 @@ impl Game {
             }
             // (one with scripts inside is more than its code)
             let alone = !node.children.iter().any(|&c| self.nodes[c].is_script());
-            let key = (&node.name[..], &node.class[..], node.code.unwrap());
+            let key = (&node.name[..], &node.class[..], node.context, node.code.unwrap());
             match first.get(&key) {
                 // (in storage two copies are two packages with the same script in them, say)
                 Some(&other) if alone && world(id) > 0 => {
@@ -356,6 +375,18 @@ pub mod tests {
         assert_eq!(format!("{:?}", first.nodes), format!("{:?}", again.nodes));
         assert!(first.codes == again.codes && first.title == again.title && (again.place, again.version, again.time) == (1, 2, 3));
         assert_eq!(first.data(), again.data());
+    }
+
+    #[test]
+    fn where_scripts_run() {
+        let index = serde_json::json!({ "title": "", "place": 1, "version": 1, "time": 1, "tree": [[0, "Folder", "F", 0], [1, "Script", "A", 1], [1, "Script", "B", 1], [1, "Script", "C", 1]],
+            "points": [], "contexts": [[2, "Client"], [3, "Something new"], [4, "Plugin"], [0, "Client"], [99, "Client"]], "sizes": [1] });
+        let game = Game::read(&[whole(index.to_string().as_bytes()), b"x".to_vec()].concat()).unwrap();
+        let contexts = |g: &Game| g.nodes.iter().map(|n| n.context).collect::<Vec<_>>();
+        assert_eq!(contexts(&game), [None, Some(Context::Client), None, Some(Context::Plugin)]);
+        assert_eq!(contexts(&Game::read(&game.data()).unwrap()), contexts(&game));
+        let files = project::layout(&game, &[1, 2, 3]);
+        assert_eq!([1, 2, 3].map(|i| &files[&i][..]), ["src/F/A.client.luau", "src/F/B.server.luau", "src/F/C.plugin.luau"]);
     }
 
     #[test]

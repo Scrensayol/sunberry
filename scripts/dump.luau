@@ -341,6 +341,8 @@ local codes: { string } = {}
 local codeNumbers: { [string]: number } = {}
 local sizes: { number } = {}
 local values = {}
+-- where Scripts run that say so themselves: [number, RunContext]
+local contexts: { any } = {}
 local scripts, missing = 0, 0
 for _, instance in found do
 	local fine, number = pcall(add, instance)
@@ -355,6 +357,13 @@ for _, instance in found do
 				table.insert(values, { number, value })
 			end
 		elseif instance:IsA("LuaSourceContainer") then
+			local context = "Legacy"
+			pcall(function()
+				context = (instance :: any).RunContext.Name
+			end)
+			if context ~= "Legacy" then
+				table.insert(contexts, { number, context })
+			end
 			local got, code = pcall(bytecodeOf, instance)
 			if got and type(code) == "string" and #code > 0 then
 				scripts += 1
@@ -367,8 +376,8 @@ for _, instance in found do
 					end
 				end
 				tree[number][4] = codeNumbers[code]
-			elseif instance.ClassName ~= "Script" then
-				-- (a Script's code usually stays on the server)
+			elseif instance.ClassName ~= "Script" or context == "Client" then
+				-- (any other Script's code stays on the server)
 				missing += 1
 			end
 		end
@@ -396,6 +405,7 @@ local index = HttpService:JSONEncode({
 	time = os.time(),
 	tree = tree,
 	points = points,
+	contexts = contexts,
 	sizes = sizes,
 })
 local what = `{scripts} scripts ({#codes} different ones)`
